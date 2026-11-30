@@ -1331,12 +1331,14 @@ class Report:
             changed_channels_by_type,
             ChannelType,
             changed_channel_solved_df,
+            solver_config=self.solver.config,
         )
         unchanged_channel_dfs = dispatch_calculated_channels(
             self.spark,
             unchanged_channels_by_type,
             ChannelType,
             unchanged_channel_solved_df,
+            solver_config=self.solver.config,
         )
         self.calculated_channel_dfs = merge_changed_unchanged(
             changed_channel_dfs, unchanged_channel_dfs
@@ -1361,6 +1363,7 @@ class Report:
                 channels_by_type,
                 changed_channel_dfs,
                 ChannelType,
+                solver_config=self.solver.config,
                 attribute_columns=cc.attribute_columns,
                 kpis=cc.kpis,
             )
@@ -1369,6 +1372,7 @@ class Report:
                 channels_by_type,
                 unchanged_channel_dfs,
                 ChannelType,
+                solver_config=self.solver.config,
                 attribute_columns=cc.attribute_columns,
                 kpis=cc.kpis,
             )
