@@ -1,0 +1,383 @@
+# pylint: disable=missing-function-docstring
+"""The benchmark's plan facts (`benchmark_plans`): parsing, aggregation and invariants."""
+
+import json
+import os
+import sys
+
+import pytest
+from pyspark.sql import SparkSession
+
+from impulse_query_engine.analyze.query.solvers.default_solver import DefaultSolver
+from tests.conftest import spark
+from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_condition_pushdown_test import (  # noqa: E501
+    RPM_HIGH,
+)
+from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_pushdown_test import (
+    RATE,
+    SMALL_CHUNKS,
+    _final_plan,
+    _kvs_config,
+    channel_data_scans,
+    shuffles,
+)
+
+# The notebooks import the benchmark modules from their folder.
+sys.path.insert(0, os.path.dirname(__file__))
+import benchmark_plans as bp  # noqa: E402
+
+_CHANNELS = "cat.sch.channels"
+
+# The shape of a pushed solve's final plan as Spark prints it: scans, the chunk shuffle and its
+# reuse, a broadcast, a sort, and the grouped-map UDF.
+_PLAN = """== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=true
++- == Final Plan ==
+   *(5) Project [container_id#1L, x#9]
+   +- FlatMapGroupsInPandas [container_id#1L], solve(container_id#1L, value#5)#8, [x#9]
+      +- *(4) Sort [container_id#1L ASC NULLS FIRST], false, 0
+         +- AQEShuffleRead coalesced
+            +- ShuffleQueryStage 3
+               +- Exchange hashpartitioning(container_id#1L, 200), ENSURE_REQUIREMENTS, [plan_id=40]
+                  +- *(3) BroadcastHashJoin [container_id#1L, _pd_chunk#7L], Inner, BuildRight
+                     :- ShuffleQueryStage 0
+                     :  +- Exchange hashpartitioning(container_id#1L, channel_id#2L, _pd_chunk#7L, 200), ENSURE_REQUIREMENTS, [plan_id=12]
+                     :     +- *(1) FileScan parquet cat.sch.channels[container_id#1L,channel_id#2L,tstart#3L,tend#4L,value#5] Batched: true
+                     +- BroadcastQueryStage 2
+                        +- BroadcastExchange HashedRelationBroadcastMode(List(input[0, bigint, false])), [plan_id=30]
+                           +- *(2) HashAggregate(keys=[container_id#1L], functions=[max(x#6)])
+                              +- ShuffleQueryStage 1
+                                 +- ReusedExchange [container_id#1L, channel_id#2L, tstart#3L, tend#4L, value#5, _pd_chunk#7L], Exchange hashpartitioning(container_id#1L, channel_id#2L, _pd_chunk#7L, 200), ENSURE_REQUIREMENTS, [plan_id=12]
+                     :     +- *(1) FileScan parquet cat.sch.channels[container_id#1L,channel_id#2L,tstart#3L,tend#4L] Batched: true
++- == Initial Plan ==
+   Project [container_id#1L, x#9]
+   +- Exchange hashpartitioning(container_id#1L, 200), ENSURE_REQUIREMENTS, [plan_id=5]
+      +- FileScan parquet cat.sch.channels[container_id#1L,value#5] Batched: true
+"""
+
+
+def test_plan_text_of_a_pushed_solve():
+    plan = bp.parse_spark_plan_text("1", _PLAN)
+    assert plan.complete
+    facts = bp.facts(plan, _CHANNELS)
+    assert facts["channel_scans"] == 2
+    assert (facts["channel_full_scans"], facts["channel_narrow_scans"]) == (1, 1)
+    assert facts["shuffles"] == 2 and facts["chunk_shuffles"] == 1
+    assert facts["reused_exchanges"] == 1 and facts["chunk_reuses"] == 1
+    assert facts["broadcasts"] == 1 and facts["bhj"] == 1 and facts["sorts"] == 1
+    assert facts["python_udf_ops"] == 1
+    # Operators the facts don't know keep their name; the initial plan doesn't count.
+    assert facts["op.raw.AQEShuffleRead"] == 1 and facts["op.raw.HashAggregate"] == 1
+    assert facts["op.raw.Project"] == 1
+
+
+def test_plan_that_is_not_final_is_incomplete():
+    text = _PLAN.replace("isFinalPlan=true", "isFinalPlan=false")
+    assert not bp.parse_spark_plan_text("1", text).complete
+    assert bp.parse_spark_plan_text("1", "").complete is False
+
+
+def test_plan_without_adaptive_execution():
+    text = (
+        "*(1) Sort [a#1 ASC NULLS FIRST], true, 0\n+- FileScan parquet db.other[a#1] Batched: true"
+    )
+    facts = bp.facts(bp.parse_spark_plan_text("1", text), _CHANNELS)
+    assert facts["sorts"] == 1 and facts["channel_scans"] == 0 and facts["op.Scan"] == 1
+
+
+@pytest.mark.parametrize(
+    "raw, name",
+    [
+        ("ArrowEvalPython", bp.PYTHON),
+        ("MapInPandas", bp.PYTHON),
+        ("WindowInPandas", bp.PYTHON),
+        ("Window", bp.WINDOW),
+        ("PhotonShuffleExchangeSink", bp.SHUFFLE),
+        ("PhotonShuffleExchangeSource", "raw.PhotonShuffleExchangeSource"),
+        ("PhotonBroadcastExchange", bp.BROADCAST),
+        ("SortAggregate", "raw.SortAggregate"),
+    ],
+)
+def test_normalized_names(raw, name):
+    assert bp.normalize(raw) == name
+
+
+# The shape of Databricks' formatted plans (Spark UI): a tree of `Name (id)`, then a section per
+# operator; a broadcast is an executor broadcast, a reuse names the operator it reuses.
+_FORMATTED = """== Physical Plan ==
+AdaptiveSparkPlan (9)
++- == Final Plan ==
+   ResultQueryStage (8)
+   +- * Project (7)
+      +- * BroadcastHashJoin Inner BuildRight (6)
+         :- ShuffleQueryStage (3)
+         :  +- Exchange (2)
+         :     +- Scan parquet cat.sch.channels (1)
+         +- ShuffleQueryStage (5)
+            +- ReusedExchange (4)
+
+
+(1) Scan parquet cat.sch.channels
+Output [5]: [container_id#1L, channel_id#2, tstart#3L, tend#4L, value#5]
+Batched: true
+
+(2) Exchange
+Input [6]: [container_id#1L, channel_id#2, tstart#3L, tend#4L, value#5, _pd_chunk#6L]
+Arguments: hashpartitioning(container_id#1L, channel_id#2, _pd_chunk#6L, 200), ENSURE_REQUIREMENTS, [plan_id=12]
+
+(3) ShuffleQueryStage
+Output [6]: [container_id#1L, channel_id#2, tstart#3L, tend#4L, value#5, _pd_chunk#6L]
+Arguments: 0
+
+(4) ReusedExchange [Reuses operator id: 2]
+Output [6]: [container_id#7L, channel_id#8, tstart#9L, tend#10L, value#11, _pd_chunk#12L]
+
+(5) ShuffleQueryStage
+Output [6]: [container_id#7L, channel_id#8, tstart#9L, tend#10L, value#11, _pd_chunk#12L]
+Arguments: 1
+
+(6) BroadcastHashJoin
+Left keys [1]: [container_id#1L]
+
+(7) Project [codegen id : 2]
+Output [1]: [container_id#1L]
+
+(8) ResultQueryStage
+Output [1]: [container_id#1L]
+
+(9) AdaptiveSparkPlan
+Output [1]: [container_id#1L]
+Arguments: isFinalPlan=true
+
+===== Subqueries =====
+
+Subquery:1 Hosting operator id = 1 Hosting Expression = container_id#1L IN dynamicpruning#20
+AdaptiveSparkPlan (12)
++- == Final Plan ==
+   +- Exchange (11)
+      +- Scan parquet cat.sch.channel_metrics (10)
+
+
+(10) Scan parquet cat.sch.channel_metrics
+Output [1]: [container_id#21L]
+
+(11) Exchange
+Input [1]: [container_id#21L]
+Arguments: SinglePartition, EXECUTOR_BROADCAST, [plan_id=30]
+
+(12) AdaptiveSparkPlan
+Output [1]: [container_id#21L]
+Arguments: isFinalPlan=true
+"""
+
+
+def test_formatted_plan_text():
+    plan = bp.parse_spark_plan_text("1", _FORMATTED)
+    assert plan.complete
+    facts = bp.facts(plan, _CHANNELS)
+    assert facts["channel_scans"] == 1 and facts["channel_full_scans"] == 1
+    assert facts["op.Scan"] == 2
+    assert facts["shuffles"] == 1 and facts["chunk_shuffles"] == 1
+    # The reuse of the chunk shuffle, by the operator id it names.
+    assert facts["reused_exchanges"] == 1 and facts["chunk_reuses"] == 1
+    # An executor broadcast (in the subquery) is a broadcast, not a shuffle.
+    assert facts["broadcasts"] == 1 and facts["bhj"] == 1
+    assert facts["op.raw.ShuffleQueryStage"] == 2
+
+
+def test_formatted_plan_that_is_not_final_is_incomplete():
+    text = _FORMATTED.replace("isFinalPlan=true", "isFinalPlan=false", 1)
+    assert not bp.parse_spark_plan_text("1", text).complete
+
+
+def _node(tag, **metadata):
+    return {
+        "id": tag,
+        "tag": tag,
+        "meta_data": [{"key": k, "value": v} for k, v in metadata.items()],
+    }
+
+
+# The shape of a query-history response (serverless): a plan per Spark execution, with nodes by
+# tag and their metadata.
+_PROFILE = {
+    "query_id": "q1",
+    "plans_state": "EXISTS",
+    "plans": [
+        {"nodes": [_node("EXECUTED_COMMAND_EXEC")], "source": "QUERY_EXECUTION_END"},
+        {
+            "nodes": [
+                _node(
+                    "PHOTON_PARQUET_FILE_SCAN_EXEC",
+                    SCAN_IDENTIFIER=_CHANNELS,
+                    OUTPUT=["container_id", "channel_id", "tstart", "tend", "value"],
+                ),
+                _node(
+                    "PHOTON_PARQUET_FILE_SCAN_EXEC",
+                    SCAN_IDENTIFIER=_CHANNELS,
+                    OUTPUT=["container_id", "channel_id", "tstart", "tend"],
+                ),
+                _node(
+                    "UNKNOWN.PhotonShuffleExchangeSink",
+                    PARTITIONING_TYPE="Hash",
+                    SHUFFLE_ATTRIBUTES=["container_id", "channel_id", "_pd_chunk"],
+                ),
+                # Photon's map stage of the same shuffle doesn't count again.
+                _node("PHOTON_SHUFFLE_MAP_STAGE_EXEC", PARTITIONING_TYPE="Hash"),
+                _node("REUSED_EXCHANGE_EXEC", OUTPUT=["container_id", "_pd_chunk"]),
+                _node("UNKNOWN.PhotonShuffleExchangeSink", PARTITIONING_TYPE="Single"),
+                _node("PHOTON_SORT_EXEC"),
+                _node("UNKNOWN.PhotonWindow"),
+                _node("PHOTON_BROADCAST_HASH_JOIN_EXEC"),
+                _node("UNKNOWN.FlatMapGroupsInPandas"),
+            ],
+            "source": "QUERY_EXECUTION_END",
+        },
+    ],
+}
+
+
+def test_query_profile():
+    plan = bp.parse_query_profile("q1", json.dumps(_PROFILE))
+    assert plan.complete
+    facts = bp.facts(plan, _CHANNELS)
+    assert facts["channel_scans"] == 2
+    assert (facts["channel_full_scans"], facts["channel_narrow_scans"]) == (1, 1)
+    assert facts["shuffles"] == 1 and facts["chunk_shuffles"] == 1
+    assert facts["single_exchanges"] == 1
+    assert facts["reused_exchanges"] == 1 and facts["chunk_reuses"] == 1
+    assert facts["sorts"] == 1 and facts["windows"] == 1 and facts["bhj"] == 1
+    assert facts["python_udf_ops"] == 1
+    assert facts["op.raw.PHOTON_SHUFFLE_MAP_STAGE_EXEC"] == 1
+
+
+@pytest.mark.parametrize(
+    "state, complete, final",
+    [
+        ("EMPTY", True, True),
+        ("IGNORED_SMALL_DURATION", True, True),
+        ("IGNORED_LARGE_PLANS_SIZE", False, True),
+        (None, False, False),
+    ],
+)
+def test_query_profile_without_plans(state, complete, final):
+    response = {"query_id": "q1", "plans_state": state}
+    plan = bp.parse_query_profile("q1", response)
+    assert not plan.operators and plan.complete is complete
+    assert bp.profile_is_final(response) is final
+
+
+def _text_plan(query_id, *, chunk=True, udf=False, scans=2):
+    lines = ["*(1) Project [a#1]"]
+    if udf:
+        lines.append("+- FlatMapGroupsInPandas [a#1], f(a#1)#2, [a#1]")
+    if chunk:
+        lines.append("+- Exchange hashpartitioning(container_id#1L, _pd_chunk#2L, 200)")
+        lines.append("+- ReusedExchange [a#1], Exchange hashpartitioning(_pd_chunk#2L, 200)")
+    lines += ["+- FileScan parquet cat.sch.channels[container_id#1L,value#3] Batched"] * scans
+    return bp.parse_spark_plan_text(query_id, "\n".join(lines))
+
+
+def test_aggregate_over_solve_and_chunk_queries():
+    plans = [
+        _text_plan("1"),
+        _text_plan("2", udf=True, scans=3),
+        _text_plan("3", chunk=False, scans=1),
+        _text_plan("4", scans=0),
+    ]
+    plans[3].complete = False
+    columns, plan_map = bp.aggregate(plans, _CHANNELS)
+    assert columns["plan_queries"] == 4 and columns["solve_queries"] == 3
+    assert columns["max_channel_scans"] == 3 and columns["max_python_udf_ops"] == 1
+    assert columns["plan_complete"] == 0 and plan_map["plan_incomplete"] == 1
+    assert plan_map["solve.count"] == 3 and plan_map["chunk.count"] == 2
+    assert plan_map["chunk.min.chunk_reuses"] == 1 and plan_map["chunk.max.chunk_shuffles"] == 1
+    assert plan_map["solve.sum.python_udf_ops"] == 1 and plan_map["solve.min.channel_scans"] == 1
+    # Operator counts: max and sum only.
+    assert plan_map["solve.max.op.raw.Project"] == 1 and "solve.min.op.raw.Project" not in plan_map
+    assert "photon_share" not in columns
+
+
+def test_photon_share_from_the_query_metrics():
+    plans = [_text_plan("1"), _text_plan("2", scans=0)]
+    plans[0].metrics = {"task_time_ms": 100.0, "photon_time_ms": 75.0}
+    plans[1].metrics = {"task_time_ms": 100.0, "photon_time_ms": 25.0}
+    columns, plan_map = bp.aggregate(plans, _CHANNELS)
+    assert columns["photon_share"] == 0.5 and plan_map["solve.photon_share"] == 0.75
+
+
+def test_check_invariants():
+    invariants = [
+        bp.PlanInvariant("solve.count", ">=", 1),
+        bp.PlanInvariant("solve.max.python_udf_ops", "==", 0),
+        bp.PlanInvariant("chunk.min.chunk_reuses", ">=", 1),
+    ]
+    plan_map = {"solve.count": 2.0, "solve.max.python_udf_ops": 1.0}
+    violations, missing = bp.check(invariants, plan_map, complete=True)
+    assert violations == ["solve.max.python_udf_ops = 1, expected == 0"]
+    assert missing == ["chunk.min.chunk_reuses >= 1: chunk.min.chunk_reuses not collected"]
+    # Incomplete facts never pass.
+    violations, missing = bp.check(invariants, plan_map, complete=False)
+    assert not violations and len(missing) == 3
+    assert bp.check(invariants, None, complete=True)[1]
+    assert bp.check([], None, complete=False) == ([], [])
+    with pytest.raises(ValueError):
+        bp.PlanInvariant("solve.count", "<", 1)
+
+
+def test_diff_of_plan_maps():
+    before = {"solve.max.sorts": 2.0, "solve.photon_share": 0.5, "solve.max.op.raw.X": 1.0}
+    after = {"solve.max.sorts": 3.0, "solve.photon_share": 0.6, "solve.max.op.raw.Y": 1.0}
+    assert bp.diff(after, before) == [
+        "solve.max.op.raw.X 1→–",
+        "solve.max.op.raw.Y –→1",
+        "solve.max.sorts 2→3",
+    ]
+    assert bp.diff(after, None) == []
+
+
+# --- the parser on real plans of pushed solves (local Spark) ----------------------------------
+
+
+def _solve(spark, db, selections, enable_pushdown=True):
+    solver = DefaultSolver(
+        spark,
+        enable_pushdown=enable_pushdown,
+        pushdown_chunk_rows=SMALL_CHUNKS,
+        config=_kvs_config(),
+    )
+    df = db.query.select(*selections(db.query)).solve(spark, solver=solver)
+    df.collect()
+    return df, bp.parse_spark_plan_text("1", _final_plan(df))
+
+
+@pytest.mark.parametrize(
+    "selections, native",
+    [
+        (lambda q: [(q.channel(channel_name="Engine RPM") > RPM_HIGH).alias("x")], True),
+        (lambda q: [q.channel(channel_name="Engine RPM").resample(RATE).max().alias("x")], False),
+    ],
+)
+def test_facts_agree_with_the_pushdown_tests(
+    spark: SparkSession, key_value_store_db, selections, native
+):
+    df, plan = _solve(spark, key_value_store_db, selections)
+    facts = bp.facts(plan, "channels")
+    assert plan.complete
+    assert facts["channel_scans"] == len(channel_data_scans(df)) == 2
+    assert facts["shuffles"] == len(shuffles(df))
+    assert facts["chunk_shuffles"] == sum(bp.CHUNK_KEY in s for s in shuffles(df)) == 1
+    assert facts["chunk_reuses"] >= 1
+    assert (facts["python_udf_ops"] == 0) == native
+
+
+def test_facts_without_pushdown(spark: SparkSession, key_value_store_db):
+    df, plan = _solve(
+        spark,
+        key_value_store_db,
+        lambda q: [(q.channel(channel_name="Engine RPM") > RPM_HIGH).alias("x")],
+        enable_pushdown=False,
+    )
+    facts = bp.facts(plan, "channels")
+    assert facts["channel_scans"] == len(channel_data_scans(df)) >= 1
+    assert facts["chunk_shuffles"] == 0 and facts["python_udf_ops"] >= 1

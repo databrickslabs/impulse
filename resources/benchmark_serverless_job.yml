@@ -23,6 +23,9 @@ resources:
         # Comma-separated scenarios to run, e.g. "full,full_pushdown"; empty for all. Tasks
         # without a selected scenario do nothing.
         - {name: scenarios, default: ""}
+        # "true" writes the raw plans behind the plan facts to the volume
+        # <catalog>.<bench_results_schema>.plan_captures, for inspection.
+        - {name: plan_capture, default: "false"}
         - name: compute_overrides
           default: >-
             {"query_engine": {"max_channels_per_batch": 10},
