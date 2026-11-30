@@ -440,7 +440,9 @@ def test_calculated_channel_raw_mode(spark, setup_raw_channels_db):
     # This is the branch that regressed: RAW-mode batched solve must not raise.
     # Exercise the new path: Report-driven batched solve → shaping.
     solved_df = report._solve_calculated_channels_batched([ch.expression])
-    df = CalculatedChannel.determine_calculated_channels(spark, [ch], solved_df=solved_df)
+    df = CalculatedChannel.determine_calculated_channels(
+        spark, [ch], solved_df=solved_df, solver_config=report.solver.config
+    )
     assert df.count() > 0
     # Identity is dimension-only; the fact projection carries just the silver columns.
     assert "identity" not in df.columns
