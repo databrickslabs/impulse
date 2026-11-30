@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     )
     from impulse_query_engine.analyze.query.query_builder import QueryBuilder
     from impulse_query_engine.analyze.query.solvers.query_solver import QuerySolver
+    from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
     from impulse_reporting.config.config_parser import ImpulseConfig
     from impulse_reporting.incremental.definition_hash_comparator import (
         DefinitionHashComparator,
@@ -408,6 +409,8 @@ def dispatch_calculated_channels(
     channels_by_type: dict[str, list],
     type_enum,
     solved_df: DataFrame | None,
+    *,
+    solver_config: SolverConfig,
 ) -> dict:
     """Dispatch ``determine_calculated_channels`` calls per type.
 
@@ -424,6 +427,8 @@ def dispatch_calculated_channels(
     solved_df : DataFrame | None
         The batched narrow solve output (``container_id, channel_id, tstart, tend,
         value, identity``); ``None`` when there were no channels to solve.
+    solver_config : SolverConfig
+        Solver config providing the internal column names of ``solved_df``.
 
     Returns
     -------
@@ -437,7 +442,7 @@ def dispatch_calculated_channels(
             continue
         cls = type_enum[type_name].value
         channel_dfs[type_name] = cls.determine_calculated_channels(
-            spark, channels, solved_df=solved_df
+            spark, channels, solved_df=solved_df, solver_config=solver_config
         )
 
     return channel_dfs
@@ -449,6 +454,7 @@ def dispatch_calculated_channel_metrics(
     fact_dfs_by_type: dict[str, DataFrame | None],
     type_enum,
     *,
+    solver_config: SolverConfig,
     attribute_columns: list[str],
     kpis: list[str],
 ) -> dict:
@@ -473,6 +479,8 @@ def dispatch_calculated_channel_metrics(
     fact_dfs_by_type : dict[str, DataFrame | None]
         Per-type calculated-channel fact df for this bucket (changed or unchanged).
     type_enum : ChannelType enum
+    solver_config : SolverConfig
+        Solver config providing the internal column names of the fact dfs.
     attribute_columns : list[str]
         Attribute keys to surface as columns.
     kpis : list[str]
@@ -496,6 +504,7 @@ def dispatch_calculated_channel_metrics(
             spark,
             channels,
             fact_df,
+            solver_config=solver_config,
             attribute_columns=attribute_columns,
             kpis=kpis,
         )
