@@ -1,6 +1,7 @@
 """Definition hash comparator for incremental processing."""
 
 from pyspark.sql import SparkSession
+from pyspark.sql.types import StringType
 
 from impulse_reporting.aggregations.aggregation import Aggregation
 from impulse_reporting.channels.calculated_channel import CalculatedChannel
@@ -128,9 +129,42 @@ class DefinitionHashComparator:
     ) -> tuple[list[CalculatedChannel], list[CalculatedChannel]]:
         """Split calculated channels into (changed, unchanged) by definition hash.
 
-        Thin wrapper over :meth:`_group_by_hash_change` keyed on ``channel_id``.
+        Thin wrapper over :meth:`_group_by_hash_change` keyed on ``channel_id``. It
+        first checks that the gold dimension stores ``channel_id`` in a type the
+        channels' ids can be compared with.
+
+        Raises
+        ------
+        ValueError
+            If the gold dimension stores string ids and the channels numeric ids, or
+            the other way round (a string- and an int-keyed silver source writing to
+            the same calculated-channel tables).
         """
+        self._check_channel_id_type(channels, dimension_table)
         return self._group_by_hash_change(channels, dimension_table, "channel_id")
+
+    def _check_channel_id_type(
+        self, channels: list[CalculatedChannel], dimension_table: str
+    ) -> None:
+        """Raise if *dimension_table* holds ``channel_id`` in another type family.
+
+        The ids follow the silver ``channel_id`` type (``CalculatedChannel.set_channel_id_type``):
+        integer and long are both stored as ``long``, string as ``string``. A string id
+        never matches a stored numeric one, so a mismatch would recompute every channel
+        on every run; the write would then fail (incremental MERGE) or change the type
+        of the shared table (full overwrite).
+        """
+        if not channels or not self._table_exists(dimension_table):
+            return
+        stored = self.spark.read.table(dimension_table).schema["channel_id"].dataType
+        current = channels[0].expression.channel_id_type
+        if isinstance(stored, StringType) != isinstance(current, StringType):
+            raise ValueError(
+                f"{dimension_table} stores channel_id as {stored.simpleString()}, but the "
+                f"silver channel_id of this report is {current.simpleString()}. The "
+                "calculated-channel tables hold one channel_id type: write this report to "
+                "another table_prefix, or drop the existing calculated-channel tables."
+            )
 
     def _table_exists(self, table_uri: str) -> bool:
         """

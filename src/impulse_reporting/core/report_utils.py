@@ -128,7 +128,7 @@ def split_by_hash_change(
     hash_comparator: DefinitionHashComparator,
     kind: str = "event",
     force_recalc_names: set[str] | None = None,
-) -> tuple[dict[str, list], dict[str, list], dict[str, list[int]]]:
+) -> tuple[dict[str, list], dict[str, list], dict[str, list[int | str]]]:
     """Split items into changed/unchanged using definition-hash comparison.
 
     Parameters
@@ -170,7 +170,7 @@ def split_by_hash_change(
 
     changed_by_type: dict[str, list] = {}
     unchanged_by_type: dict[str, list] = {}
-    changed_ids: dict[str, list[int]] = {}
+    changed_ids: dict[str, list[int | str]] = {}
 
     for type_name, items in items_by_type.items():
         if not items:
@@ -1011,7 +1011,7 @@ def persist_facts_incremental(
     *,
     id_column: str,
     merge_keys: list[str] | Callable[[object], list[str]],
-    changed_ids: dict[str, list[int]],
+    changed_ids: dict[str, list[int | str]],
     has_processed_containers: bool = False,
     updated_container_ids: list | None = None,
     container_id_col: str = "container_id",
@@ -1044,7 +1044,7 @@ def persist_facts_incremental(
     merge_keys : list[str] or Callable
         MERGE keys; a callable is resolved per entity type (mirrors
         ``Report._get_aggregation_merge_keys``).
-    changed_ids : dict[str, list[int]]
+    changed_ids : dict[str, list[int | str]]
         ``{type_name: [ids]}`` with changed definitions recomputed over all
         containers.
     has_processed_containers : bool, optional
@@ -1065,7 +1065,7 @@ def persist_facts_incremental(
     # Group per-type facts by output table so shared-table types persist together.
     changed_by_table: dict[str, list[DataFrame]] = {}
     unchanged_by_table: dict[str, list[DataFrame]] = {}
-    changed_ids_by_table: dict[str, list[int]] = {}
+    changed_ids_by_table: dict[str, list[int | str]] = {}
     for type_name, data in dfs_by_type.items():
         table_name = type_enum[type_name].get_fact_table_name()
         if isinstance(data, dict):

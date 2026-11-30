@@ -145,8 +145,9 @@ Every selection must be a [`CalculatedChannel`](../report/channel.md) (identity 
 need not match across selections), and each wrapped expression must evaluate to a `SampleSeries`. The stage reuses the same
 metadata filter pipeline as `solve()` to resolve the input channels, then runs a grouped-map UDF per
 container. Only `DefaultSolver` implements it — the base `QuerySolver` raises `NotImplementedError`.
-The `channel_id` column of `channels` must be an integer or long column to hold the calculated
-channels' ids.
+The calculated channels' ids are written in the type of the `channel_id` column of `channels`:
+integer and long columns get the deterministic integer id, string columns get the same number as a
+string (e.g. `"374975778"`). Other `channel_id` types are not implemented yet.
 
 ```python
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
