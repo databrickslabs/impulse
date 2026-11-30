@@ -1,5 +1,6 @@
 from pyspark.sql.types import (
     ArrayType,
+    DataType,
     DoubleType,
     IntegerType,
     LongType,
@@ -97,3 +98,31 @@ CALCULATED_CHANNEL_DIMENSION_SCHEMA = StructType(
         StructField("attributes", MapType(StringType(), StringType()), True),
     ]
 )
+
+
+def calculated_channel_dimension_schema(channel_id_type: DataType) -> StructType:
+    """Return the calculated-channel dimension schema for the silver ``channel_id`` type.
+
+    Calculated-channel ids follow the silver ``channel_id`` type (see
+    ``CalculatedChannel.set_channel_id_type``). Integer and long sources keep the
+    ``long`` ``channel_id`` of :data:`CALCULATED_CHANNEL_DIMENSION_SCHEMA`; string
+    sources get a ``string`` ``channel_id``.
+
+    Parameters
+    ----------
+    channel_id_type : pyspark.sql.types.DataType
+        Type of the silver ``channel_id`` column.
+
+    Returns
+    -------
+    StructType
+        The dimension schema with ``channel_id`` typed accordingly.
+    """
+    if not isinstance(channel_id_type, StringType):
+        return CALCULATED_CHANNEL_DIMENSION_SCHEMA
+    return StructType(
+        [
+            StructField(f.name, StringType(), f.nullable) if f.name == "channel_id" else f
+            for f in CALCULATED_CHANNEL_DIMENSION_SCHEMA.fields
+        ]
+    )

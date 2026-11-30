@@ -39,19 +39,52 @@ Keys are sorted so the encoding (and the derived ``channel_id``) is
 independent of kwarg order.
 
 
+#### set\_channel\_id\_type
+
+```python
+def set_channel_id_type(dtype: T.DataType) -> None
+```
+
+Return :attr:`channel_id` in the type of the silver ``channels.channel_id`` column.
+
+The narrow output is typed like the silver ``channels`` table (see
+``QuerySolver._build_calculated_channels_udf_schema``), so the id has to match
+that type. ``Report.add_calculated_channel`` and
+``DefaultSolver.solve_calculated_channels`` set it from the column-mapped silver
+schema before the id is used.
+
+**Arguments**:
+
+- `dtype` (`pyspark.sql.types.DataType`): Type of the silver ``channel_id`` column.
+
+**Raises**:
+
+- `ValueError`: If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+
+#### channel\_id\_type
+
+```python
+def channel_id_type() -> T.DataType
+```
+
+Type of the silver ``channel_id`` column that :attr:`channel_id` follows.
+
+
 #### channel\_id
 
 ```python
-def channel_id() -> int
+def channel_id() -> int | str
 ```
 
 Deterministic output ``channel_id`` derived from the identity.
 
 A CRC32 of :meth:`canonical_identity` masked to a positive int32, so the
 value is stable across runs/processes and fits both ``IntegerType`` and
-``LongType`` source ``channel_id`` columns.  Determinism makes writes
-idempotent and joins predictable; sharing this one derivation across the
-query-engine and reporting layers keeps their ids in lockstep.
+``LongType`` source ``channel_id`` columns.  For a ``StringType`` source
+(see :meth:`set_channel_id_type`) the same number is returned as a string.
+Determinism makes writes idempotent and joins predictable; sharing this one
+derivation across the query-engine and reporting layers keeps their ids in
+lockstep.
 
 
 #### build

@@ -71,13 +71,34 @@ def set_report_id(report_id: int)
 Set the owning report id.
 
 
+#### set\_channel\_id\_type
+
+```python
+def set_channel_id_type(dtype: T.DataType) -> None
+```
+
+Write the channel id in the type of the silver ``channel_id`` column.
+
+Called by :meth:`Report.add_calculated_channel`; delegates to the wrapped
+query-engine channel, see ``CalculatedChannel.set_channel_id_type`` there.
+
+**Arguments**:
+
+- `dtype` (`pyspark.sql.types.DataType`): Type of the silver ``channel_id`` column.
+
+**Raises**:
+
+- `ValueError`: If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+
 #### get\_id
 
 ```python
-def get_id() -> int
+def get_id() -> int | str
 ```
 
 Return the deterministic entity id (also the fact/dimension ``channel_id``).
+
+An ``int``, or the same number as a ``str`` for string silver channel ids.
 
 
 #### get\_expression

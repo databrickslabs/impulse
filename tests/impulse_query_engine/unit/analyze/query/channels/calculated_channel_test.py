@@ -95,6 +95,48 @@ class TestConstruction:
             CalculatedChannel(_StubExpr(), {})
 
 
+class TestChannelIdType:
+    """The id follows the silver channel_id type: an int, or the same number as a str."""
+
+    _IDENTITY = {"channel_name": "power"}
+
+    def _crc(self, cc):
+        return zlib.crc32(cc.canonical_identity().encode()) & 0x7FFFFFFF
+
+    def test_default_is_int_crc(self):
+        cc = CalculatedChannel(_StubExpr(), self._IDENTITY)
+        assert cc.channel_id_type == T.LongType()
+        assert cc.channel_id == self._crc(cc)
+
+    @pytest.mark.parametrize("dtype", [T.IntegerType(), T.LongType()])
+    def test_integer_sources_keep_int_crc(self, dtype):
+        cc = CalculatedChannel(_StubExpr(), self._IDENTITY)
+        cc.set_channel_id_type(dtype)
+        assert cc.channel_id_type == dtype
+        assert cc.channel_id == self._crc(cc)
+        assert isinstance(cc.channel_id, int)
+
+    def test_string_source_gives_same_number_as_str(self):
+        cc = CalculatedChannel(_StubExpr(), self._IDENTITY)
+        cc.set_channel_id_type(T.StringType())
+        assert cc.channel_id == str(self._crc(cc))
+        # The identity encoding, and with it the definition, is unaffected.
+        assert cc.canonical_identity() == "channel_name=power"
+
+    def test_type_survives_alias(self):
+        cc = CalculatedChannel(_StubExpr(), self._IDENTITY)
+        cc.set_channel_id_type(T.StringType())
+        assert cc.alias("renamed").channel_id == str(self._crc(cc))
+
+    @pytest.mark.parametrize("dtype", [T.ShortType(), T.DoubleType(), T.DecimalType(10, 0)])
+    def test_unsupported_type_is_not_implemented_yet(self, dtype):
+        cc = CalculatedChannel(_StubExpr(), self._IDENTITY)
+        with pytest.raises(ValueError, match="not implemented yet"):
+            cc.set_channel_id_type(dtype)
+        # A rejected type leaves the channel unchanged.
+        assert cc.channel_id_type == T.LongType()
+
+
 class TestCanonicalIdentity:
     def test_sorted_and_stable(self):
         cc1 = CalculatedChannel(_StubExpr(), {"channel_name": "s", "data_key": "CALC"})

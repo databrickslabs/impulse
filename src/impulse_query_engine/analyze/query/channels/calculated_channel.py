@@ -61,6 +61,8 @@ class CalculatedChannel(TimeSeriesExpression):
         )
         self.expr = expr
         self.identity = dict(identity)
+        # Set eagerly for the same reason as _alias; see set_channel_id_type.
+        self._channel_id_type: T.DataType = T.LongType()
 
     def __str__(self) -> str:
         return f"<CalculatedChannel identity={self.identity}, expr={self.expr}>"
@@ -75,17 +77,51 @@ class CalculatedChannel(TimeSeriesExpression):
             f"{k}={self.identity[k]}" for k in sorted(self.identity)
         )
 
+    def set_channel_id_type(self, dtype: T.DataType) -> None:
+        """Return :attr:`channel_id` in the type of the silver ``channels.channel_id`` column.
+
+        The narrow output is typed like the silver ``channels`` table (see
+        ``QuerySolver._build_calculated_channels_udf_schema``), so the id has to match
+        that type. ``Report.add_calculated_channel`` and
+        ``DefaultSolver.solve_calculated_channels`` set it from the column-mapped silver
+        schema before the id is used.
+
+        Parameters
+        ----------
+        dtype : pyspark.sql.types.DataType
+            Type of the silver ``channel_id`` column.
+
+        Raises
+        ------
+        ValueError
+            If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+        """
+        if not isinstance(dtype, T.IntegerType | T.LongType | T.StringType):
+            raise ValueError(
+                "Calculated channels support integer, long or string channel_id columns; "
+                f"{dtype.simpleString()} channel_id columns are not implemented yet."
+            )
+        self._channel_id_type = dtype
+
     @property
-    def channel_id(self) -> int:
+    def channel_id_type(self) -> T.DataType:
+        """Type of the silver ``channel_id`` column that :attr:`channel_id` follows."""
+        return self._channel_id_type
+
+    @property
+    def channel_id(self) -> int | str:
         """Deterministic output ``channel_id`` derived from the identity.
 
         A CRC32 of :meth:`canonical_identity` masked to a positive int32, so the
         value is stable across runs/processes and fits both ``IntegerType`` and
-        ``LongType`` source ``channel_id`` columns.  Determinism makes writes
-        idempotent and joins predictable; sharing this one derivation across the
-        query-engine and reporting layers keeps their ids in lockstep.
+        ``LongType`` source ``channel_id`` columns.  For a ``StringType`` source
+        (see :meth:`set_channel_id_type`) the same number is returned as a string.
+        Determinism makes writes idempotent and joins predictable; sharing this one
+        derivation across the query-engine and reporting layers keeps their ids in
+        lockstep.
         """
-        return zlib.crc32(self.canonical_identity().encode()) & 0x7FFFFFFF
+        crc = zlib.crc32(self.canonical_identity().encode()) & 0x7FFFFFFF
+        return str(crc) if isinstance(self._channel_id_type, T.StringType) else crc
 
     def build(self, cache: SeriesCache):
         """Evaluate the wrapped expression and return its raw ``(tstarts, tends, values)``.

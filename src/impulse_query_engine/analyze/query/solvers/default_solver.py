@@ -1759,11 +1759,14 @@ class DefaultSolver(QuerySolver):
             columns[name] = np.concatenate(parts) if parts else np.empty(0)
             parts.clear()
         total = sum(lengths)
+        # Ids are str for string silver channel ids (see set_channel_id_type). Pick the
+        # dtype explicitly: inferring it from an empty list would give float64.
+        id_dtype = object if channel_ids and isinstance(channel_ids[0], str) else np.int64
         return pd.DataFrame(
             {
                 # A scalar broadcast shares one object across rows for string ids.
                 cid_col: pd.Series(container_id, index=pd.RangeIndex(total)),
-                ch_col: np.repeat(np.asarray(channel_ids, dtype=np.int64), lengths),
+                ch_col: np.repeat(np.asarray(channel_ids, dtype=id_dtype), lengths),
                 **columns,
             },
             copy=False,
@@ -1801,7 +1804,12 @@ class DefaultSolver(QuerySolver):
         :meth:`PushdownPlan.native_targets`), the rows are produced in Spark from
         the derived rows and no pandas UDF runs.
         """
-        self._validate_calculated_channel_id_type(query)
+        # Write the ids in the silver channel_id type. The Report sets it at
+        # registration already; setting it here covers the ad-hoc path and rejects an
+        # unsupported type before any Spark job runs.
+        channel_id_type = self.channel_id_type(self.spark, query)
+        for cc in selections:
+            cc.set_channel_id_type(channel_id_type)
         col_map = self.config.col_map
         q, joined_df, container_count, plan, targets = self._prepare_channels_join(
             query, channels_df, calculated_channels=selections
@@ -1837,20 +1845,3 @@ class DefaultSolver(QuerySolver):
         )
 
         return attach_identity(res, selections, self.config.channel_id_col)
-
-    def _validate_calculated_channel_id_type(self, query) -> None:
-        """Raise unless the ``channels`` table's ``channel_id`` can hold calculated-channel ids.
-
-        :attr:`CalculatedChannel.channel_id` is a 31-bit integer, which only fits
-        ``IntegerType`` and ``LongType`` columns.  Only the table schema is read, so
-        the check runs no Spark job.
-        """
-        channels = self._apply_column_mapping(
-            query.db.channels(self.spark), self.config.channels.column_name_mapping
-        )
-        dtype = channels.schema[self.config.channel_id_col].dataType
-        if not isinstance(dtype, T.IntegerType | T.LongType):
-            raise ValueError(
-                "Calculated channels need an integer or long channel_id column, got "
-                f"{dtype.simpleString()}."
-            )
