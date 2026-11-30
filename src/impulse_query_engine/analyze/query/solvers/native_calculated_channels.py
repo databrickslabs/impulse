@@ -21,7 +21,7 @@ from .solver_config import SolverConfig
 
 #: ``{variant: {selector_id: [(channel_id, uses_alias), ...]}}``, as returned by
 #: :meth:`PushdownPlan.native_targets`.
-Targets = Mapping[int, Mapping[int, Sequence[tuple[int, bool]]]]
+Targets = Mapping[int, Mapping[int, Sequence[tuple[int | str, bool]]]]
 
 _CHANNEL_ID, _USES_ALIAS = "_cc_channel_id", "_cc_uses_alias"
 _TARGET_TYPE = T.ArrayType(
@@ -117,7 +117,9 @@ def _targets_by_variant(targets: Targets) -> Column:
     )
 
 
-def _targets_by_selector(by_selector: Mapping[int, Sequence[tuple[int, bool]]]) -> Column:
+def _targets_by_selector(
+    by_selector: Mapping[int, Sequence[tuple[int | str, bool]]],
+) -> Column:
     """One variant's targets as a ``map<selector_id, array<target>>`` literal."""
     return F.create_map(
         *[
@@ -131,7 +133,9 @@ def _targets_by_selector(by_selector: Mapping[int, Sequence[tuple[int, bool]]]) 
     )
 
 
-def _target(channel_id: int, uses_alias: bool) -> Column:
+def _target(channel_id: int | str, uses_alias: bool) -> Column:
+    # A string channel_id is the CRC rendered as text (CalculatedChannel.channel_id), so
+    # it is carried as long here and cast back to the silver type on output.
     return F.struct(
         F.lit(channel_id).cast("long").alias(_CHANNEL_ID), F.lit(uses_alias).alias(_USES_ALIAS)
     )

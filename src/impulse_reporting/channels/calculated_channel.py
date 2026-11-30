@@ -19,7 +19,7 @@ from impulse_reporting.channels.calculated_channel_kpis import (
     DEFAULT_KPIS,
     build_kpi_columns,
 )
-from impulse_reporting.persist.dimension_schema import CALCULATED_CHANNEL_DIMENSION_SCHEMA
+from impulse_reporting.persist.dimension_schema import calculated_channel_dimension_schema
 from impulse_reporting.persist.fact_schema import CALCULATED_CHANNEL_FACT_SCHEMA
 
 
@@ -129,8 +129,29 @@ class CalculatedChannel:
         """Set the owning report id."""
         self.report_id = report_id
 
-    def get_id(self) -> int:
-        """Return the deterministic entity id (also the fact/dimension ``channel_id``)."""
+    def set_channel_id_type(self, dtype: T.DataType) -> None:
+        """Write the channel id in the type of the silver ``channel_id`` column.
+
+        Called by :meth:`Report.add_calculated_channel`; delegates to the wrapped
+        query-engine channel, see ``CalculatedChannel.set_channel_id_type`` there.
+
+        Parameters
+        ----------
+        dtype : pyspark.sql.types.DataType
+            Type of the silver ``channel_id`` column.
+
+        Raises
+        ------
+        ValueError
+            If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+        """
+        self.expression.set_channel_id_type(dtype)
+
+    def get_id(self) -> int | str:
+        """Return the deterministic entity id (also the fact/dimension ``channel_id``).
+
+        An ``int``, or the same number as a ``str`` for string silver channel ids.
+        """
         return self.expression.channel_id
 
     def get_expression(self) -> TimeSeriesExpression:
@@ -225,10 +246,13 @@ class CalculatedChannel:
 
         ``identity`` is a self-describing ``MapType(string, string)`` column,
         which ``createDataFrame`` builds directly from the plain dict returned by
-        :meth:`as_dict`.
+        :meth:`as_dict`. ``channel_id`` is typed like the silver ``channel_id``
+        (all channels of a report share it, see :meth:`set_channel_id_type`).
         """
         rows = [channel.as_spark_row() for channel in channels]
-        return spark.createDataFrame(rows, schema=CALCULATED_CHANNEL_DIMENSION_SCHEMA)
+        channel_id_type = channels[0].expression.channel_id_type if channels else T.LongType()
+        schema = calculated_channel_dimension_schema(channel_id_type)
+        return spark.createDataFrame(rows, schema=schema)
 
     @classmethod
     def determine_channel_metrics(

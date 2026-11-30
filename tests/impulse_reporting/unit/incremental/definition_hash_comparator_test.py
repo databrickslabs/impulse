@@ -1,6 +1,8 @@
 """Unit tests for DefinitionHashComparator."""
 
+import pytest
 from pyspark.sql import Row
+from pyspark.sql.types import IntegerType, LongType, StringType, StructField, StructType
 
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
 from impulse_reporting.aggregations.histogram import HistogramDuration
@@ -396,3 +398,83 @@ def test_changed_calculated_channel_with_different_hash(spark):
         assert unchanged == []
     finally:
         spark.sql("DROP TABLE IF EXISTS spark_catalog.default.test_calc_channel_dim_changed")
+
+
+# ---------------------------------------------------------------------------
+# channel_id type guard for calculated channels (string vs numeric silver ids)
+# ---------------------------------------------------------------------------
+def _save_calc_dimension(spark, table, channel_id, definition_hash, channel_id_type):
+    schema = StructType(
+        [
+            StructField("channel_id", channel_id_type, False),
+            StructField("definition_hash", LongType(), True),
+        ]
+    )
+    spark.createDataFrame([(channel_id, definition_hash)], schema=schema).write.mode(
+        "overwrite"
+    ).saveAsTable(table)
+
+
+def test_string_channel_unchanged_against_string_dimension(spark):
+    """String ids are looked up as strings, so a matching hash means unchanged."""
+    comparator = DefinitionHashComparator(spark)
+    ch = _calc_channel("power")
+    ch.set_channel_id_type(StringType())
+    table = "spark_catalog.default.test_calc_channel_dim_string"
+    _save_calc_dimension(spark, table, ch.get_id(), ch.determine_definition_hash(), StringType())
+    try:
+        changed, unchanged = comparator.group_calculated_channels_by_hash_change(
+            channels=[ch], dimension_table=table
+        )
+        assert changed == []
+        assert unchanged == [ch]
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+def test_string_channels_against_long_dimension_raise(spark):
+    """A string-keyed report can't write to tables that hold numeric channel ids."""
+    comparator = DefinitionHashComparator(spark)
+    ch = _calc_channel("power")
+    ch.set_channel_id_type(StringType())
+    table = "spark_catalog.default.test_calc_channel_dim_long"
+    _save_calc_dimension(spark, table, 1, 1, LongType())
+    try:
+        with pytest.raises(ValueError, match="stores channel_id as bigint.*string"):
+            comparator.group_calculated_channels_by_hash_change(
+                channels=[ch], dimension_table=table
+            )
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+def test_integer_channels_against_string_dimension_raise(spark):
+    comparator = DefinitionHashComparator(spark)
+    ch = _calc_channel("power")
+    ch.set_channel_id_type(IntegerType())
+    table = "spark_catalog.default.test_calc_channel_dim_str_vs_int"
+    _save_calc_dimension(spark, table, "1", 1, StringType())
+    try:
+        with pytest.raises(ValueError, match="stores channel_id as string.*int"):
+            comparator.group_calculated_channels_by_hash_change(
+                channels=[ch], dimension_table=table
+            )
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+def test_integer_channels_against_long_dimension_pass(spark):
+    """Int sources store their ids as long, so int vs long is the same family."""
+    comparator = DefinitionHashComparator(spark)
+    ch = _calc_channel("power")
+    ch.set_channel_id_type(IntegerType())
+    table = "spark_catalog.default.test_calc_channel_dim_int_vs_long"
+    _save_calc_dimension(spark, table, ch.get_id(), ch.determine_definition_hash(), LongType())
+    try:
+        changed, unchanged = comparator.group_calculated_channels_by_hash_change(
+            channels=[ch], dimension_table=table
+        )
+        assert changed == []
+        assert unchanged == [ch]
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")

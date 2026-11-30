@@ -405,3 +405,74 @@ class TestDetermineChannelMetrics:
                 attribute_columns=[],
                 kpis=["bogus"],
             )
+
+
+def _with_string_channel_id(schema: T.StructType) -> T.StructType:
+    """*schema* with only ``channel_id`` retyped to string, as for a string silver source."""
+    return T.StructType(
+        [
+            T.StructField(f.name, T.StringType(), f.nullable) if f.name == "channel_id" else f
+            for f in schema.fields
+        ]
+    )
+
+
+class TestStringChannelIds:
+    """String silver channel ids: the id, fact shaping, the dimension and the metrics."""
+
+    def _string_channel(self, name="power"):
+        ch = _channel(name=name, identity={"channel_name": name})
+        ch.set_channel_id_type(T.StringType())
+        return ch
+
+    def test_get_id_is_the_int_id_as_str(self):
+        int_id = _channel(name="power", identity={"channel_name": "power"}).get_id()
+        assert self._string_channel().get_id() == str(int_id)
+
+    def test_unsupported_type_raises(self):
+        with pytest.raises(ValueError, match="not implemented yet"):
+            _channel().set_channel_id_type(T.ShortType())
+
+    def test_dimension_channel_id_is_string(self, spark):
+        ch = self._string_channel()
+        dim = CalculatedChannel.determine_metadata_df(spark, [ch])
+        assert dim.schema["channel_id"].dataType == T.StringType()
+        assert [r["channel_id"] for r in dim.collect()] == [ch.get_id()]
+
+    @pytest.mark.parametrize("dtype", [T.IntegerType(), T.LongType()])
+    def test_dimension_channel_id_stays_long_for_integer_sources(self, spark, dtype):
+        ch = _channel()
+        ch.set_channel_id_type(dtype)
+        dim = CalculatedChannel.determine_metadata_df(spark, [ch])
+        assert dim.schema["channel_id"].dataType == T.LongType()
+        assert [r["channel_id"] for r in dim.collect()] == [ch.get_id()]
+
+    def test_shaping_filters_string_ids(self, spark):
+        ch = self._string_channel()
+        solved = spark.createDataFrame(
+            [
+                (1, ch.get_id(), 0, 1, 10.0, {"channel_name": "power"}),
+                (1, "Engine_Speed", 0, 1, 99.0, {"channel_name": "other"}),
+            ],
+            schema=_with_string_channel_id(_SOLVED_SCHEMA),
+        )
+        df = CalculatedChannel.determine_calculated_channels(
+            spark, [ch], solved_df=solved, solver_config=_SOLVER_CONFIG
+        )
+        assert df.schema["channel_id"].dataType == T.StringType()
+        assert {r["channel_id"] for r in df.collect()} == {ch.get_id()}
+
+    def test_metrics_join_identity_on_string_ids(self, spark):
+        ch = self._string_channel()
+        fact = spark.createDataFrame(
+            [(1, ch.get_id(), 0, 2, 10.0)], schema=_with_string_channel_id(_FACT_SCHEMA)
+        )
+        out = CalculatedChannel.determine_channel_metrics(
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
+        )
+        assert out.schema["channel_id"].dataType == T.StringType()
+        (row,) = out.collect()
+        assert row["channel_id"] == ch.get_id()
+        # The identity reached the row through the string-keyed join.
+        assert row["channel_name"] == "power"
+        assert row["mean"] == pytest.approx(10.0)

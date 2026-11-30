@@ -281,9 +281,17 @@ def add_calculated_channel(channel)
 
 Add a calculated channel to the report.
 
+The channel's ``channel_id`` is written in the type of the silver
+``channel_id`` column (a string for string silver ids), so the silver
+``channels`` schema is read once, when the first calculated channel is added.
+
 **Arguments**:
 
 - `channel` (`CalculatedChannel`): The calculated channel to add.
+
+**Raises**:
+
+- `ValueError`: If the silver ``channel_id`` column is not an integer, long or string column.
 
 **Returns**:
 

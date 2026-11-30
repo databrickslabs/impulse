@@ -1,11 +1,14 @@
 """Unit tests for dimension schemas with definition_hash field."""
 
-from pyspark.sql.types import LongType
+import pytest
+from pyspark.sql.types import IntegerType, LongType, StringType
 
 from impulse_reporting.persist.dimension_schema import (
+    CALCULATED_CHANNEL_DIMENSION_SCHEMA,
     EVENT_DIMENSION_SCHEMA,
     HISTOGRAM2D_DIMENSION_SCHEMA,
     HISTOGRAM_DIMENSION_SCHEMA,
+    calculated_channel_dimension_schema,
 )
 
 
@@ -69,3 +72,23 @@ class TestEventDimensionSchema:
         """Test that definition_hash field is nullable."""
         field = next(f for f in EVENT_DIMENSION_SCHEMA.fields if f.name == "definition_hash")
         assert field.nullable is True
+
+
+class TestCalculatedChannelDimensionSchema:
+    """``channel_id`` of the calculated-channel dimension follows the silver id type."""
+
+    @pytest.mark.parametrize("dtype", [IntegerType(), LongType()])
+    def test_integer_sources_keep_the_long_schema(self, dtype):
+        assert calculated_channel_dimension_schema(dtype) is CALCULATED_CHANNEL_DIMENSION_SCHEMA
+
+    def test_string_source_retypes_only_channel_id(self):
+        schema = calculated_channel_dimension_schema(StringType())
+        assert schema["channel_id"].dataType == StringType()
+        assert schema["channel_id"].nullable is False
+        others = [f for f in schema.fields if f.name != "channel_id"]
+        assert others == [
+            f for f in CALCULATED_CHANNEL_DIMENSION_SCHEMA.fields if f.name != "channel_id"
+        ]
+        assert schema.fieldNames() == CALCULATED_CHANNEL_DIMENSION_SCHEMA.fieldNames()
+        # The shared constant itself is not modified.
+        assert CALCULATED_CHANNEL_DIMENSION_SCHEMA["channel_id"].dataType == LongType()
