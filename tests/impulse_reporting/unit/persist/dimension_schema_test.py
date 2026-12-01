@@ -79,7 +79,7 @@ class TestCalculatedChannelDimensionSchema:
 
     @pytest.mark.parametrize("dtype", [IntegerType(), LongType()])
     def test_integer_sources_keep_the_long_schema(self, dtype):
-        assert calculated_channel_dimension_schema(dtype) is CALCULATED_CHANNEL_DIMENSION_SCHEMA
+        assert calculated_channel_dimension_schema(dtype) == CALCULATED_CHANNEL_DIMENSION_SCHEMA
 
     def test_string_source_retypes_only_channel_id(self):
         schema = calculated_channel_dimension_schema(StringType())
