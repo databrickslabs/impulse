@@ -149,10 +149,12 @@ class DefinitionHashComparator:
         """Raise if *dimension_table* holds ``channel_id`` in another type family.
 
         The ids follow the silver ``channel_id`` type (``CalculatedChannel.set_channel_id_type``):
-        integer and long are both stored as ``long``, string as ``string``. A string id
-        never matches a stored numeric one, so a mismatch would recompute every channel
-        on every run; the write would then fail (incremental MERGE) or change the type
-        of the shared table (full overwrite).
+        integer and long are both stored as ``long``, string as ``string``. Without this
+        check a mismatch fails silently: an incremental MERGE casts string ids into the
+        numeric columns, so the stored ids never match ``get_id()`` and every channel is
+        recomputed on every run. A full run would overwrite the shared tables with the
+        new type; it is rejected too, so a report switches its id type only through a new
+        ``table_prefix`` or after the calculated-channel tables are dropped.
         """
         if not channels or not self._table_exists(dimension_table):
             return
