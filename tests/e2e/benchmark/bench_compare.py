@@ -108,8 +108,7 @@ def plan_findings(scenario, run, base):
     """The plan line of *scenario*'s run, its broken plan invariants, and its plan changes."""
     invariants = PLAN_INVARIANTS[compute_kind()].get(scenario, [])
     complete = run["plan_complete"] == 1
-    violations, missing = check(invariants, run["plan"], complete)
-    broken = [f"{scenario}: plan {message}" for message in violations + missing]
+    broken = [f"{scenario}: plan {message}" for message in check(invariants, run["plan"])]
     previous = base[0]["plan"] if base else None
     changed = plan_diff(run["plan"], previous) if previous is not None else []
     facts = [

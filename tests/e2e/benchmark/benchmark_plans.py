@@ -13,7 +13,6 @@ chunk shuffle of the pushdown pipeline (`aggregate`), so that bounds hold howeve
 report has. `check` evaluates the invariants a scenario declares (`PlanInvariant`).
 """
 
-import json
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -21,6 +20,8 @@ from dataclasses import dataclass, field
 
 #: Column of the pushdown pipeline's chunk id: its hash shuffles partition by it.
 CHUNK_KEY = "_pd_chunk"
+#: The channel data's value column: scans reading it are full scans.
+VALUE_COLUMN = "value"
 
 #: Normalized names of the operators the facts count. `SINGLE` is an exchange into one partition
 #: (e.g. before a limit); executor broadcasts are `BROADCAST` on the job cluster, but `SINGLE` on
@@ -53,22 +54,6 @@ _NAMES = [
         PYTHON,
     ),
 ]
-# Query-profile tags (serverless) of operators the facts count; tags `UNKNOWN.<name>` carry the
-# Spark name, other `*_SCAN_EXEC` tags are scans.
-_TAGS = {
-    "REUSED_EXCHANGE_EXEC": REUSED,
-    "SHUFFLE_EXCHANGE_EXEC": SHUFFLE,
-    "BROADCAST_EXCHANGE_EXEC": BROADCAST,
-    "PHOTON_BROADCAST_EXCHANGE_EXEC": BROADCAST,
-    "SORT_EXEC": SORT,
-    "PHOTON_SORT_EXEC": SORT,
-    "WINDOW_EXEC": WINDOW,
-    "PHOTON_WINDOW_EXEC": WINDOW,
-    "SORT_MERGE_JOIN_EXEC": SMJ,
-    "PHOTON_SORT_MERGE_JOIN_EXEC": SMJ,
-    "BROADCAST_HASH_JOIN_EXEC": BHJ,
-    "PHOTON_BROADCAST_HASH_JOIN_EXEC": BHJ,
-}
 #: Normalized names that are facts of their own, by fact.
 _COUNTED = {
     "shuffles": SHUFFLE,
@@ -89,7 +74,10 @@ COUNT_FACTS = [
     "chunk_reuses",
 ]
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
-_STATS = ("max", "min", "sum")
+_STATS = {"max": max, "min": min, "sum": sum}
+_OP_STATS = ("max", "sum")
+#: Suffixes of `plan` keys measured from time, which differ between runs: `diff` skips them.
+_VARYING = ("photon_share",)
 #: The query subsets facts are aggregated over.
 SOLVE, CHUNK = "solve", "chunk"
 
@@ -131,13 +119,14 @@ class QueryPlan:
 
     `complete` is false when the plan could not be read in full (still running, not final,
     too large to keep); a query without a plan (e.g. a metadata query) has no operators and is
-    complete. `metrics` holds the query's time metrics where the source has them.
+    complete. The task times are known on serverless only.
     """
 
     id: str
     operators: list[Operator] = field(default_factory=list)
     complete: bool = True
-    metrics: dict[str, float] = field(default_factory=dict)
+    task_time_ms: float = 0.0
+    photon_time_ms: float = 0.0
 
 
 def _same_table(table: str | None, channel_table: str) -> bool:
@@ -148,10 +137,15 @@ def _same_table(table: str | None, channel_table: str) -> bool:
 
 
 def _exchange(partitioning: str) -> str:
-    """The normalized name of an exchange with the given partitioning (Spark's arguments)."""
-    if "EXECUTOR_BROADCAST" in partitioning:
+    """The normalized name of an exchange with the given partitioning.
+
+    Spark's arguments (`hashpartitioning(...)`, `SinglePartition, EXECUTOR_BROADCAST`) or a
+    query profile's `PARTITIONING_TYPE` (`Hash`, `Single`, `Broadcast`).
+    """
+    partitioning = partitioning.lstrip()
+    if "EXECUTOR_BROADCAST" in partitioning or partitioning.startswith("Broadcast"):
         return BROADCAST
-    if partitioning.lstrip().startswith("SinglePartition"):
+    if partitioning.startswith("Single"):
         return SINGLE
     return SHUFFLE
 
@@ -163,7 +157,13 @@ _TREE = re.compile(r"^[\s:|+\-]*(\*\(\d+\)\s*)?")
 _SCAN = re.compile(r"^\w*Scan\s+\w+\s+([\w.`]+)\[([^\]]*)\]")
 # Formatted plans (Databricks): a tree of `Name (id)` lines, then a section per operator.
 _SECTION = re.compile(r"^\((\d+)\) ([^\n]*)\n(.*?)(?=\n\n|\Z)", re.M | re.S)
+_SECTION_START = re.compile(r"^\(\d+\) ")
 _TREE_NODE = re.compile(r"^(?P<indent>[\s:|+\-]*)(?:\*\s*)?\S[^\n]*? \((?P<id>\d+)\)")
+_NAME = re.compile(r"[A-Za-z]\w*")
+_ARGUMENTS = re.compile(r"^Arguments: (.*)$", re.M)
+_SECTION_SCAN = re.compile(r"^\w*Scan \w+ (\S+)$")
+_OUTPUT = re.compile(r"^Output \[\d+\]: \[(.*)\]$", re.M)
+_REUSES = re.compile(r"Reuses operator id: (\d+)")
 
 
 def parse_spark_plan_text(query_id: str, text: str) -> QueryPlan:
@@ -181,12 +181,13 @@ def parse_spark_plan_text(query_id: str, text: str) -> QueryPlan:
 
 def _final_ids(text: str) -> list[str]:
     """Ids of the tree lines of a formatted plan that belong to final plans, in order."""
-    ids, final, in_section = [], True, False
+    ids: dict[str, None] = {}
+    final, in_section = True, False
     for line in text.splitlines():
         if in_section:
             in_section = bool(line.strip())
             continue
-        if re.match(r"^\(\d+\) ", line):
+        if _SECTION_START.match(line):
             in_section = True
             continue
         if "== Final Plan ==" in line:
@@ -201,14 +202,14 @@ def _final_ids(text: str) -> list[str]:
         if not node.group("indent"):
             # A tree of its own (the plan, a subquery): final unless adaptive and not yet.
             final = True
-        if final and node.group("id") not in ids:
-            ids.append(node.group("id"))
-    return ids
+        if final:
+            ids.setdefault(node.group("id"))
+    return list(ids)
 
 
 def _parse_formatted(query_id, text, sections) -> QueryPlan:
     def arguments(body: str) -> str:
-        match = re.search(r"^Arguments: (.*)$", body, re.M)
+        match = _ARGUMENTS.search(body)
         return _IDS.sub("", match.group(1)) if match else ""
 
     operators, complete = [], True
@@ -216,13 +217,13 @@ def _parse_formatted(query_id, text, sections) -> QueryPlan:
         if node_id not in sections:
             continue
         header, body = sections[node_id]
-        raw = re.match(r"[A-Za-z]\w*", header)
+        raw = _NAME.match(header)
         raw = raw.group(0) if raw else "Unknown"
         if raw == "AdaptiveSparkPlan":
             complete = complete and "isFinalPlan=true" in body
-        scan = re.match(r"^\w*Scan \w+ (\S+)$", header)
+        scan = _SECTION_SCAN.match(header)
         if scan:
-            output = re.search(r"^Output \[\d+\]: \[(.*)\]$", body, re.M)
+            output = _OUTPUT.search(body)
             columns = None
             if output:
                 columns = tuple(c.strip() for c in _IDS.sub("", output.group(1)).split(","))
@@ -233,7 +234,7 @@ def _parse_formatted(query_id, text, sections) -> QueryPlan:
         if name == SHUFFLE:
             name = _exchange(detail)
         elif name == REUSED:
-            reused = re.search(r"Reuses operator id: (\d+)", header)
+            reused = _REUSES.search(header)
             if reused and reused.group(1) in sections:
                 detail = arguments(sections[reused.group(1)][1])
         operators.append(Operator(name, detail=detail))
@@ -265,12 +266,12 @@ def _parse_tree(query_id: str, text: str) -> QueryPlan:
     lines, final = _tree_section(text)
     operators = []
     for line in lines:
-        body = _TREE.sub("", line).strip()
-        match = re.match(r"[A-Za-z]\w*", body)
+        body = _IDS.sub("", _TREE.sub("", line).strip())
+        match = _NAME.match(body)
         if not match or body.startswith("=="):
             continue
-        detail = _IDS.sub("", body[match.end() :]).strip()
-        scan = _SCAN.match(_IDS.sub("", body))
+        detail = body[match.end() :].strip()
+        scan = _SCAN.match(body)
         if scan:
             columns = tuple(c.strip() for c in scan.group(2).split(",") if c.strip())
             operators.append(Operator(SCAN, table=scan.group(1), columns=columns, detail=detail))
@@ -305,28 +306,27 @@ def _metadata(node: Mapping) -> dict:
 
 
 def _profile_name(tag: str) -> str:
+    """The normalized name of a query-profile tag.
+
+    Tags `UNKNOWN.<name>` carry the Spark name; others spell it in capitals with an `_EXEC`
+    suffix (`PHOTON_SORT_EXEC` is `PhotonSort`).
+    """
     if tag.startswith("UNKNOWN."):
         return normalize(tag.removeprefix("UNKNOWN."))
-    if tag in _TAGS:
-        return _TAGS[tag]
-    return SCAN if tag.endswith("SCAN_EXEC") else f"raw.{tag}"
+    return normalize("".join(w.capitalize() for w in tag.removesuffix("_EXEC").split("_")))
 
 
 def _names(values) -> tuple[str, ...]:
-    if isinstance(values, str):
-        values = [v.strip(" '\"") for v in values.strip("[]").split(",")]
     return tuple(str(v) for v in values or ())
 
 
-def parse_query_profile(query_id: str, response) -> QueryPlan:
+def parse_query_profile(query_id: str, response: Mapping) -> QueryPlan:
     """The operators of a query from the query history (`include_plans=true`).
 
     Every plan of the query (one per Spark execution) counts. Scans name their table
     (`SCAN_IDENTIFIER`) and columns (`OUTPUT`); a shuffle's partitioning is its
     `PARTITIONING_TYPE` and `SHUFFLE_ATTRIBUTES`; a reused exchange is identified by its output.
     """
-    if isinstance(response, str):
-        response = json.loads(response)
     state = response.get("plans_state")
     if state not in PROFILE_STATES:
         return QueryPlan(query_id, complete=False)
@@ -341,7 +341,7 @@ def parse_query_profile(query_id: str, response) -> QueryPlan:
             detail = ""
             if name == SHUFFLE:
                 kind = str(md.get("PARTITIONING_TYPE") or "")
-                name = {"Single": SINGLE, "Broadcast": BROADCAST}.get(kind, SHUFFLE)
+                name = _exchange(kind)
                 detail = f"{kind} {list(_names(md.get('SHUFFLE_ATTRIBUTES')))}"
             elif name == REUSED:
                 detail = f"output {list(_names(md.get('OUTPUT')))}"
@@ -352,41 +352,37 @@ def parse_query_profile(query_id: str, response) -> QueryPlan:
 # --- facts ------------------------------------------------------------------------------------
 
 
-def facts(plan: QueryPlan, channel_table: str, value_column: str = "value") -> dict[str, float]:
+def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
     """Counts of one query's operators: `COUNT_FACTS`, the channel scans by width and `op.*`.
 
-    `channel_full_scans` (reading *value_column*) and `channel_narrow_scans` are only present
+    `channel_full_scans` (reading `VALUE_COLUMN`) and `channel_narrow_scans` are only present
     when every channel scan's columns are known.
     """
     result = dict.fromkeys(COUNT_FACTS, 0.0)
     scans = [o for o in plan.operators if o.name == SCAN and _same_table(o.table, channel_table)]
     result["channel_scans"] = float(len(scans))
     if scans and all(o.columns is not None for o in scans):
-        full = sum(value_column in o.columns for o in scans)
+        full = sum(VALUE_COLUMN in o.columns for o in scans)
         result["channel_full_scans"] = float(full)
         result["channel_narrow_scans"] = float(len(scans) - full)
     names = Counter(o.name for o in plan.operators)
     for fact, name in _COUNTED.items():
         result[fact] = float(names.get(name, 0))
-    result["chunk_shuffles"] = float(
-        sum(o.name == SHUFFLE and CHUNK_KEY in o.detail for o in plan.operators)
-    )
-    result["chunk_reuses"] = float(
-        sum(o.name == REUSED and CHUNK_KEY in o.detail for o in plan.operators)
-    )
+    for fact, name in (("chunk_shuffles", SHUFFLE), ("chunk_reuses", REUSED)):
+        result[fact] = float(sum(o.name == name and CHUNK_KEY in o.detail for o in plan.operators))
     for name, count in names.items():
         result[f"op.{name}"] = float(count)
     return result
 
 
 def _photon_share(plans: Sequence[QueryPlan]) -> float | None:
-    task = sum(p.metrics.get("task_time_ms", 0.0) for p in plans)
-    photon = sum(p.metrics.get("photon_time_ms", 0.0) for p in plans)
+    task = sum(p.task_time_ms for p in plans)
+    photon = sum(p.photon_time_ms for p in plans)
     return photon / task if task else None
 
 
 def aggregate(
-    plans: Sequence[QueryPlan], channel_table: str, value_column: str = "value"
+    plans: Sequence[QueryPlan], channel_table: str
 ) -> tuple[dict[str, float], dict[str, float]]:
     """A scenario's plan facts: result columns and the `plan` map.
 
@@ -394,7 +390,7 @@ def aggregate(
     the channel data) and `chunk` (of those, the ones with a chunk shuffle), `plan_incomplete`,
     and `solve.photon_share` where the plans carry time metrics.
     """
-    per_query = [(p, facts(p, channel_table, value_column)) for p in plans]
+    per_query = [(p, facts(p, channel_table)) for p in plans]
     solve = [(p, f) for p, f in per_query if f["channel_scans"] > 0]
     chunk = [(p, f) for p, f in solve if f["chunk_shuffles"] > 0]
     plan_map: dict[str, float] = {"plan_incomplete": float(sum(not p.complete for p in plans))}
@@ -403,18 +399,14 @@ def aggregate(
         keys = sorted({k for _, f in members for k in f})
         for key in keys:
             # A fact missing from a query is unknown there, not zero: no statistic then.
-            values = [f[key] for _, f in members if key in f]
             if key.startswith("op."):
-                values = [f.get(key, 0.0) for _, f in members]
-                stats = ("max", "sum")
-            elif len(values) < len(members):
-                continue
+                values, stats = [f.get(key, 0.0) for _, f in members], _OP_STATS
             else:
-                stats = _STATS
+                values, stats = [f[key] for _, f in members if key in f], _STATS
+                if len(values) < len(members):
+                    continue
             for stat in stats:
-                plan_map[f"{subset}.{stat}.{key}"] = float(
-                    {"max": max, "min": min, "sum": sum}[stat](values)
-                )
+                plan_map[f"{subset}.{stat}.{key}"] = float(_STATS[stat](values))
     share = _photon_share([p for p, _ in solve])
     if share is not None:
         plan_map["solve.photon_share"] = share
@@ -464,28 +456,26 @@ class PlanInvariant:
         return f"{self.key} {self.op} {self.bound:g}"
 
 
-def check(
-    invariants: Sequence[PlanInvariant], plan_map: Mapping[str, float] | None, complete: bool
-) -> tuple[list[str], list[str]]:
-    """The violated and the unverifiable invariants, as messages.
+def check(invariants: Sequence[PlanInvariant], plan_map: Mapping[str, float] | None) -> list[str]:
+    """The broken invariants, violated or unverifiable, as messages.
 
-    A plan that isn't complete, or a key the map lacks, makes an invariant unverifiable: a
-    missing fact never passes.
+    Plan facts that are incomplete (`plan_incomplete`), or a key the map lacks, make an
+    invariant unverifiable: a missing fact never passes.
     """
     if not invariants:
-        return [], []
-    if plan_map is None or not complete:
-        return [], [f"{i.describe()}: plan facts incomplete" for i in invariants]
-    violations, missing = [], []
+        return []
+    if plan_map is None or plan_map.get("plan_incomplete", 1) > 0:
+        return [f"{i.describe()}: plan facts incomplete" for i in invariants]
+    broken = []
     for invariant in invariants:
         value = plan_map.get(invariant.key)
         if value is None:
-            missing.append(f"{invariant.describe()}: {invariant.key} not collected")
+            broken.append(f"{invariant.describe()}: {invariant.key} not collected")
         elif not _OPS[invariant.op](value, invariant.bound):
-            violations.append(
+            broken.append(
                 f"{invariant.key} = {value:g}, expected {invariant.op} {invariant.bound:g}"
             )
-    return violations, missing
+    return broken
 
 
 def diff(actual: Mapping[str, float] | None, expected: Mapping[str, float] | None) -> list[str]:
@@ -495,7 +485,9 @@ def diff(actual: Mapping[str, float] | None, expected: Mapping[str, float] | Non
     changed = []
     for key in sorted(set(actual) | set(expected)):
         a, b = expected.get(key), actual.get(key)
-        if a != b and not (key.endswith("photon_share") and a is not None and b is not None):
+        if key.endswith(_VARYING) and a is not None and b is not None:
+            continue
+        if a != b:
             changed.append(f"{key} {_fmt(a)}→{_fmt(b)}")
     return changed
 

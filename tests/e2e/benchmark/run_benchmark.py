@@ -113,15 +113,14 @@ def prepare(scenario):
         )
 
 
-def plan_options(scenario):
+def plan_options(scenario, cfg):
     """What the plan facts of *scenario* need, if its plans are collected (`PLAN_SCENARIOS`)."""
     if scenario not in PLAN_SCENARIOS:
         return None
     capture = None
     if p.plan_capture:
         capture = f"{p.plan_captures}/{p.job_run_id}/{compute_kind()}/{scenario}"
-    # The report config's `channels_uri` (e2e_utils.config).
-    return PlanOptions(channel_table=f"{p.source}channels", capture_dir=capture)
+    return PlanOptions(channel_table=cfg["source"]["channels_uri"], capture_dir=capture)
 
 
 def record(scenario, status, metrics=None, error=None, prints=None, plan=None):
@@ -143,10 +142,11 @@ def record(scenario, status, metrics=None, error=None, prints=None, plan=None):
 
 summary = {}
 for scenario in scenarios:
-    measurement = Measurement(task_run_id, plan_options(scenario))
+    measurement = None
     try:
         cfg = scenario_config(scenario)
         print(scenario, json.dumps(cfg, indent=2))
+        measurement = Measurement(task_run_id, plan_options(scenario, cfg))
         build = builder(scenario, cfg)
         prepare(scenario)
         # A new report object per run, as a scheduled job would build it. Errors in the

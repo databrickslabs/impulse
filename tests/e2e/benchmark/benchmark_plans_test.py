@@ -238,7 +238,7 @@ _PROFILE = {
 
 
 def test_query_profile():
-    plan = bp.parse_query_profile("q1", json.dumps(_PROFILE))
+    plan = bp.parse_query_profile("q1", json.loads(json.dumps(_PROFILE)))
     assert plan.complete
     facts = bp.facts(plan, _CHANNELS)
     assert facts["channel_scans"] == 2
@@ -248,7 +248,8 @@ def test_query_profile():
     assert facts["reused_exchanges"] == 1 and facts["chunk_reuses"] == 1
     assert facts["sorts"] == 1 and facts["windows"] == 1 and facts["bhj"] == 1
     assert facts["python_udf_ops"] == 1
-    assert facts["op.raw.PHOTON_SHUFFLE_MAP_STAGE_EXEC"] == 1
+    # Tags name operators as Spark does, e.g. Photon's map stage of a shuffle.
+    assert facts["op.raw.PhotonShuffleMapStage"] == 1
 
 
 @pytest.mark.parametrize(
@@ -300,8 +301,8 @@ def test_aggregate_over_solve_and_chunk_queries():
 
 def test_photon_share_from_the_query_metrics():
     plans = [_text_plan("1"), _text_plan("2", scans=0)]
-    plans[0].metrics = {"task_time_ms": 100.0, "photon_time_ms": 75.0}
-    plans[1].metrics = {"task_time_ms": 100.0, "photon_time_ms": 25.0}
+    plans[0].task_time_ms, plans[0].photon_time_ms = 100.0, 75.0
+    plans[1].task_time_ms, plans[1].photon_time_ms = 100.0, 25.0
     columns, plan_map = bp.aggregate(plans, _CHANNELS)
     assert columns["photon_share"] == 0.5 and plan_map["solve.photon_share"] == 0.75
 
@@ -312,15 +313,16 @@ def test_check_invariants():
         bp.PlanInvariant("solve.max.python_udf_ops", "==", 0),
         bp.PlanInvariant("chunk.min.chunk_reuses", ">=", 1),
     ]
-    plan_map = {"solve.count": 2.0, "solve.max.python_udf_ops": 1.0}
-    violations, missing = bp.check(invariants, plan_map, complete=True)
-    assert violations == ["solve.max.python_udf_ops = 1, expected == 0"]
-    assert missing == ["chunk.min.chunk_reuses >= 1: chunk.min.chunk_reuses not collected"]
+    plan_map = {"plan_incomplete": 0.0, "solve.count": 2.0, "solve.max.python_udf_ops": 1.0}
+    assert bp.check(invariants, plan_map) == [
+        "solve.max.python_udf_ops = 1, expected == 0",
+        "chunk.min.chunk_reuses >= 1: chunk.min.chunk_reuses not collected",
+    ]
     # Incomplete facts never pass.
-    violations, missing = bp.check(invariants, plan_map, complete=False)
-    assert not violations and len(missing) == 3
-    assert bp.check(invariants, None, complete=True)[1]
-    assert bp.check([], None, complete=False) == ([], [])
+    incomplete = bp.check(invariants, {**plan_map, "plan_incomplete": 1.0})
+    assert len(incomplete) == 3 and all("incomplete" in m for m in incomplete)
+    assert len(bp.check(invariants, None)) == 3
+    assert bp.check([], None) == []
     with pytest.raises(ValueError):
         bp.PlanInvariant("solve.count", "<", 1)
 

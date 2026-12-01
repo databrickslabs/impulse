@@ -124,27 +124,26 @@ class PlanOptions:
         The channel-data table; queries scanning it are solve queries.
     capture_dir : str, optional
         Directory to write each query's raw plan to (`plan_capture`), for inspection.
-    value_column : str
-        The channel data's value column: scans reading it are full scans.
     """
 
     channel_table: str
     capture_dir: str | None = None
-    value_column: str = "value"
 
 
-def _retrying(fetch, attempts=_PLAN_ATTEMPTS):
-    """*fetch()*, retried with backoff; `None` once every attempt failed or returned `None`."""
+def _retrying(fetch, done=lambda result: result is not None, attempts=_PLAN_ATTEMPTS):
+    """*fetch()*, retried with backoff until *done*; the last result (`None` if it failed)."""
+    result = None
     for attempt in range(attempts):
+        if attempt:
+            time.sleep(2 ** (attempt - 1))
         try:
             result = fetch()
         except Exception as e:  # noqa: BLE001  (rate limits, server errors, lag)
             print(f"plan request failed ({attempt + 1}/{attempts}): {e!r}"[:500])
             result = None
-        if result is not None:
+        if result is not None and done(result):
             return result
-        time.sleep(2**attempt)
-    return None
+    return result
 
 
 def _capture(options, query_id, content):
@@ -194,8 +193,9 @@ class _Measurement:
     With *plans*, `metrics` also has the plan facts' columns and `plan` their map.
     """
 
-    plans: PlanOptions | None = None
-    plan: dict[str, float] | None = None
+    def __init__(self, plans: PlanOptions | None = None):
+        self.plans = plans
+        self.plan: dict[str, float] | None = None
 
     def __enter__(self):
         self._sampler = _RssSampler()
@@ -221,19 +221,14 @@ class _Measurement:
     def _plan_metrics(self):
         """The plan facts' columns; sets `plan`. Incomplete rather than failing."""
         try:
-            plans, complete = self._query_plans()
-            columns, self.plan = aggregate(
-                plans, self.plans.channel_table, self.plans.value_column
-            )
+            columns, self.plan = aggregate(self._query_plans(), self.plans.channel_table)
         except Exception as e:  # noqa: BLE001  (plan facts never fail a scenario)
             print(f"plan facts not collected: {e!r}"[:2000])
             return {"plan_complete": 0.0}
-        if not complete:
-            columns["plan_complete"] = 0.0
         return columns
 
-    def _query_plans(self) -> tuple[list[QueryPlan], bool]:
-        """The executed plans of the block's queries, and whether all of them were found."""
+    def _query_plans(self) -> list[QueryPlan]:
+        """The executed plans of the block's queries; incomplete ones for plans not found."""
         raise NotImplementedError
 
 
@@ -241,8 +236,8 @@ class _ClusterMeasurement(_Measurement):
     """Spark metrics from the driver's Spark UI REST API."""
 
     def __init__(self, plans=None):
+        super().__init__(plans)
         self._sc = spark.sparkContext
-        self.plans = plans
 
     def _api(self, path):
         base = f"{self._sc.uiWebUrl}/api/v1/applications/{self._sc.applicationId}"
@@ -286,23 +281,24 @@ class _ClusterMeasurement(_Measurement):
             (e for e in self._executions() if e["id"] > self._last_execution),
             key=lambda e: e["id"],
         )
-        # Executions the Spark UI no longer retains, or still running ones: not all plans.
-        complete = not new or new[0]["id"] == self._last_execution + 1
-        complete = complete and all(e.get("status") != "RUNNING" for e in new)
 
         def plan(execution):
+            if execution.get("status") == "RUNNING":
+                return QueryPlan(str(execution["id"]), complete=False)
             detail = _retrying(
                 lambda: self._api(f"/sql/{execution['id']}?details=false&planDescription=true")
             )
             if detail is None:
                 return QueryPlan(str(execution["id"]), complete=False)
-            text = detail.get("planDescription") or ""
             _capture(self.plans, execution["id"], detail)
-            return parse_spark_plan_text(str(execution["id"]), text)
+            return parse_spark_plan_text(str(execution["id"]), detail.get("planDescription") or "")
 
         with ThreadPoolExecutor(_PLAN_WORKERS) as pool:
             plans = list(pool.map(plan, (e for e in new if e.get("status") != "FAILED")))
-        return plans, complete
+        if new and new[0]["id"] != self._last_execution + 1:
+            # The Spark UI no longer retains the block's first executions.
+            plans.append(QueryPlan("evicted", complete=False))
+        return plans
 
     def _spark_metrics(self):
         # Let the listener process the last stages and executor heartbeats.
@@ -327,9 +323,10 @@ class _ServerlessMeasurement(_Measurement):
     """Spark metrics from the query history of this task run."""
 
     def __init__(self, task_run_id, plans=None):
+        super().__init__(plans)
         self.task_run_id = str(task_run_id)
-        self.plans = plans
-        self._final = None
+        # The block's queries, as `_spark_metrics` found them.
+        self._final = []
 
     def _queries(self):
         """Queries of this task run that started in the block, as returned by the API.
@@ -387,39 +384,34 @@ class _ServerlessMeasurement(_Measurement):
         return result
 
     def _query_plans(self):
-        queries = self._final if self._final is not None else self._final_queries()
+        # After _spark_metrics, which waited for the history's final metrics.
+        queries = self._final
 
         def profile(query):
             query_id = query["query_id"]
             path = f"/api/2.0/sql/history/queries/{query_id}"
-
-            last = {}
-
-            def fetch():
-                last["response"] = ws.api_client.do(
+            # The plans may lag behind the query's final state: retry until they're final.
+            response = _retrying(
+                lambda: ws.api_client.do(
                     "GET", path, query={"include_metrics": "true", "include_plans": "true"}
-                )
-                # The plans may lag behind the query's final state: retry until they're final.
-                if not profile_is_final(last["response"]):
-                    return None
-                return parse_query_profile(query_id, last["response"])
-
-            plan = _retrying(fetch)
-            # Also responses without final plans: they show what the facts miss.
-            if "response" in last:
-                _capture(self.plans, query_id, last["response"])
-            if plan is None:
+                ),
+                done=profile_is_final,
+            )
+            if response is None:
                 return QueryPlan(query_id, complete=False)
+            # Also responses without final plans: they show what the facts miss.
+            _capture(self.plans, query_id, response)
+            plan = parse_query_profile(query_id, response)
             metrics = query.get("metrics") or {}
-            plan.metrics = {
-                "task_time_ms": float(metrics.get("task_total_time_ms") or 0),
-                "photon_time_ms": float(metrics.get("photon_total_time_ms") or 0),
-            }
+            plan.task_time_ms = float(metrics.get("task_total_time_ms") or 0)
+            plan.photon_time_ms = float(metrics.get("photon_total_time_ms") or 0)
+            plan.complete = plan.complete and bool(query.get("is_final"))
             return plan
 
         with ThreadPoolExecutor(_PLAN_WORKERS) as pool:
             plans = list(pool.map(profile, queries))
-        return plans, bool(queries) and all(q.get("is_final") for q in queries)
+        # No query in the history yet: the facts are unknown, not empty.
+        return plans or [QueryPlan("none", complete=False)]
 
 
 def Measurement(task_run_id, plans=None):
