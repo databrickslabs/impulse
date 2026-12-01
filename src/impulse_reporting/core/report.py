@@ -513,8 +513,7 @@ class Report:
         ValueError
             If the silver ``channel_id`` column is not an integer, long or string column.
         """
-        # Set before anything reads get_id(): the incremental hash split looks the id up
-        # in gold before the solve (like TimeWindowEvent.set_channel_time in add_event).
+        # Ids follow the silver channel_id type, so set it before anything reads get_id().
         channel.set_channel_id_type(self._resolve_silver_channel_id_type())
         channel.set_report_id(self.report_id)
         self.calculated_channels.append(channel)

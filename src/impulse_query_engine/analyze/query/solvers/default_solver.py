@@ -1756,9 +1756,7 @@ class DefaultSolver(QuerySolver):
         :meth:`PushdownPlan.native_targets`), the rows are produced in Spark from
         the derived rows and no pandas UDF runs.
         """
-        # Write the ids in the silver channel_id type. The Report sets it at
-        # registration already; setting it here covers the ad-hoc path and rejects an
-        # unsupported type before any Spark job runs.
+        # The output schema takes channel_id's type from the silver channels table
         channel_id_type = self.channel_id_type(self.spark, query)
         for cc in selections:
             cc.set_channel_id_type(channel_id_type)
