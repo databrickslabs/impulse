@@ -3,7 +3,7 @@
 # MAGIC # Benchmark: setup
 # MAGIC Creates the results table (or adds new columns) and the run's schema, drops schemas left over
 # MAGIC from cancelled runs, and checks that the source data is the full dataset. With `plan_capture`,
-# MAGIC creates the volume of the raw plans and drops captures older than 30 days.
+# MAGIC creates the volume of the raw plans; drops the captures of runs older than 30 days.
 
 # COMMAND ----------
 
@@ -21,7 +21,6 @@ whl = max(glob.glob(f"{dbutils.widgets.get('wheel_dir')}/databricks_impulse-*.wh
 import hashlib
 import os
 import shutil
-import time
 
 import pyspark.sql.functions as F
 from bench_utils import RESULTS_SCHEMA, params, spark
@@ -37,14 +36,21 @@ if missing:
     spark.sql(f"ALTER TABLE {p.results} ADD COLUMNS ({ddl(missing)})")
 spark.sql(f"CREATE SCHEMA {p.catalog}.{p.schema}")
 
-# The raw plans of the plan facts (`plan_capture`): one folder per run, kept for 30 days.
+# The raw plans of the plan facts (`plan_capture`): one folder per job run, kept for 30 days after
+# the run's results.
 if p.plan_capture:
     spark.sql(f"CREATE VOLUME IF NOT EXISTS {p.catalog}.{p.results_schema}.plan_captures")
-    cutoff = time.time() - 30 * 24 * 3600
+if os.path.isdir(p.plan_captures):
+    expired = {
+        r.job_run_id
+        for r in spark.sql(
+            f"SELECT DISTINCT job_run_id FROM {p.results} "
+            "WHERE ts < current_timestamp() - INTERVAL 30 DAYS"
+        ).collect()
+    }
     for run_dir in os.listdir(p.plan_captures):
-        path = os.path.join(p.plan_captures, run_dir)
-        if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
-            shutil.rmtree(path)
+        if run_dir in expired:
+            shutil.rmtree(os.path.join(p.plan_captures, run_dir))
 
 # COMMAND ----------
 

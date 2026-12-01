@@ -74,7 +74,61 @@ def test_plan_text_of_a_pushed_solve():
 def test_plan_that_is_not_final_is_incomplete():
     text = _PLAN.replace("isFinalPlan=true", "isFinalPlan=false")
     assert not bp.parse_spark_plan_text("1", text).complete
-    assert bp.parse_spark_plan_text("1", "").complete is False
+
+
+def test_empty_plan_is_read_but_text_without_operators_is_not():
+    # A query without a plan, e.g. a command, has nothing to read.
+    empty = bp.parse_spark_plan_text("1", " \n")
+    assert empty.complete and not empty.operators
+    assert not bp.parse_spark_plan_text("1", "== Physical Plan ==\n").complete
+
+
+def test_nested_adaptive_subquery_in_the_final_plan():
+    text = """AdaptiveSparkPlan isFinalPlan=true
++- == Final Plan ==
+   *(2) Filter (value#5 > Subquery subquery#9)
+   :  +- Subquery subquery#9
+   :     +- AdaptiveSparkPlan isFinalPlan=true
+   :        +- == Final Plan ==
+   :           HashAggregate(keys=[], functions=[max(x#1)])
+   :        +- == Initial Plan ==
+   :           HashAggregate(keys=[], functions=[max(x#1)])
+   +- Exchange hashpartitioning(container_id#1L, channel_id#2, _pd_chunk#6L, 200)
+      +- FileScan parquet cat.sch.channels[container_id#1L,value#5] Batched: true
++- == Initial Plan ==
+   Filter (value#5 > Subquery subquery#9)
+   +- FileScan parquet cat.sch.channels[container_id#1L,value#5] Batched: true
+"""
+    facts = bp.facts(bp.parse_spark_plan_text("1", text), _CHANNELS)
+    # The operators after the subquery's initial plan count; the main initial plan doesn't.
+    assert facts["chunk_shuffles"] == 1 and facts["channel_scans"] == 1
+
+
+def _execution(execution_id, submitted):
+    return {"id": execution_id, "status": "COMPLETED", "submissionTime": submitted}
+
+
+def test_submission_time():
+    # calendar.timegm of 2026-11-27 13:17:43 UTC, plus the milliseconds.
+    assert bp.submission_ms("2026-11-27T13:17:43.164GMT") == 1795785463164
+
+
+def test_block_executions_by_submission_time():
+    start, end = bp.submission_ms("2026-11-27T13:00:00.000GMT"), bp.submission_ms(
+        "2026-11-27T13:10:00.000GMT"
+    )
+    executions = [
+        _execution(1, "2026-11-27T12:59:59.999GMT"),  # before the block (e.g. a DROP TABLE)
+        _execution(2, "2026-11-27T13:00:00.000GMT"),
+        # Ids skip 3 and 4: not an eviction.
+        _execution(5, "2026-11-27T13:05:00.000GMT"),
+        _execution(6, "2026-11-27T13:10:00.001GMT"),  # after the block
+    ]
+    selected, evicted = bp.block_executions(executions, start, end, retained=1000)
+    assert [e["id"] for e in selected] == [2, 5] and not evicted
+    # A full Spark UI whose oldest execution is in the block may have dropped earlier ones.
+    assert bp.block_executions(executions[1:], start, end, retained=3)[1]
+    assert not bp.block_executions(executions, start, end, retained=4)[1]
 
 
 def test_plan_without_adaptive_execution():
@@ -296,7 +350,15 @@ def test_aggregate_over_solve_and_chunk_queries():
     assert plan_map["solve.sum.python_udf_ops"] == 1 and plan_map["solve.min.channel_scans"] == 1
     # Operator counts: max and sum only.
     assert plan_map["solve.max.op.raw.Project"] == 1 and "solve.min.op.raw.Project" not in plan_map
-    assert "photon_share" not in columns
+    assert plan_map["plan_failed"] == 0
+
+
+def test_failed_queries_count_in_the_facts():
+    plans = [_text_plan("1"), _text_plan("2", udf=True)]
+    plans[1].failed = True
+    columns, plan_map = bp.aggregate(plans, _CHANNELS)
+    assert plan_map["plan_failed"] == 1 and columns["plan_complete"] == 1
+    assert plan_map["solve.count"] == 2 and plan_map["solve.max.python_udf_ops"] == 1
 
 
 def test_photon_share_from_the_query_metrics():
@@ -304,7 +366,8 @@ def test_photon_share_from_the_query_metrics():
     plans[0].task_time_ms, plans[0].photon_time_ms = 100.0, 75.0
     plans[1].task_time_ms, plans[1].photon_time_ms = 100.0, 25.0
     columns, plan_map = bp.aggregate(plans, _CHANNELS)
-    assert columns["photon_share"] == 0.5 and plan_map["solve.photon_share"] == 0.75
+    # Of the solve queries; the scenario's share is a serverless metric of its own.
+    assert plan_map["solve.photon_share"] == 0.75 and "photon_share" not in columns
 
 
 def test_check_invariants():

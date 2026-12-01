@@ -24,6 +24,7 @@ import requests
 from benchmark_plans import (
     QueryPlan,
     aggregate,
+    block_executions,
     parse_query_profile,
     parse_spark_plan_text,
     profile_is_final,
@@ -109,9 +110,10 @@ GATED = {
 }
 
 
-# Parallel requests for the plans of a scenario's queries, and attempts per request.
+# Parallel requests for the plans of a scenario's queries, and attempts per request (backoff
+# 1, 2, 4, 8, 16 s: query profiles may lag, and parallel requests may be rate limited).
 _PLAN_WORKERS = 8
-_PLAN_ATTEMPTS = 4
+_PLAN_ATTEMPTS = 6
 
 
 @dataclass(frozen=True)
@@ -147,10 +149,28 @@ def _retrying(fetch, done=lambda result: result is not None, attempts=_PLAN_ATTE
 
 
 def _capture(options, query_id, content):
-    if options.capture_dir:
+    """Writes a query's raw plan to the capture directory; a debugging aid that never fails."""
+    if not options.capture_dir:
+        return
+    try:
         os.makedirs(options.capture_dir, exist_ok=True)
         with open(os.path.join(options.capture_dir, f"{query_id}.json"), "w") as f:
             json.dump(content, f)
+    except Exception as e:  # noqa: BLE001
+        print(f"plan of {query_id} not captured: {e!r}"[:500])
+
+
+def _isolated(query_plan):
+    """*query_plan(query_id, item)* for one query; an incomplete plan if it fails."""
+
+    def plan(query_id, item):
+        try:
+            return query_plan(query_id, item)
+        except Exception as e:  # noqa: BLE001  (one query's plan never fails the others)
+            print(f"plan of {query_id} not read: {e!r}"[:500])
+            return QueryPlan(query_id, complete=False)
+
+    return plan
 
 
 def is_serverless():
@@ -270,33 +290,34 @@ class _ClusterMeasurement(_Measurement):
 
     def __enter__(self):
         self._last_stage = max((s["stageId"] for s in self._stages()), default=-1)
-        if self.plans is not None:
-            # The cluster runs other tasks' scenarios before: only the block's executions count.
-            self._last_execution = max((e["id"] for e in self._executions()), default=-1)
         return super().__enter__()
 
     def _query_plans(self):
-        # After _spark_metrics, which let the listener catch up.
-        new = sorted(
-            (e for e in self._executions() if e["id"] > self._last_execution),
-            key=lambda e: e["id"],
+        # After _spark_metrics, which let the listener catch up. The cluster runs other tasks'
+        # scenarios before: only the executions submitted in the block count.
+        retained = int(spark.conf.get("spark.sql.ui.retainedExecutions", "1000"))
+        executions, evicted = block_executions(
+            self._executions(), self._start_ms, self._end_ms, retained
         )
 
-        def plan(execution):
+        @_isolated
+        def plan(query_id, execution):
             if execution.get("status") == "RUNNING":
-                return QueryPlan(str(execution["id"]), complete=False)
+                return QueryPlan(query_id, complete=False)
             detail = _retrying(
-                lambda: self._api(f"/sql/{execution['id']}?details=false&planDescription=true")
+                lambda: self._api(f"/sql/{query_id}?details=false&planDescription=true")
             )
             if detail is None:
-                return QueryPlan(str(execution["id"]), complete=False)
-            _capture(self.plans, execution["id"], detail)
-            return parse_spark_plan_text(str(execution["id"]), detail.get("planDescription") or "")
+                return QueryPlan(query_id, complete=False)
+            _capture(self.plans, query_id, detail)
+            parsed = parse_spark_plan_text(query_id, detail.get("planDescription") or "")
+            parsed.failed = execution.get("status") == "FAILED"
+            return parsed
 
         with ThreadPoolExecutor(_PLAN_WORKERS) as pool:
-            plans = list(pool.map(plan, (e for e in new if e.get("status") != "FAILED")))
-        if new and new[0]["id"] != self._last_execution + 1:
-            # The Spark UI no longer retains the block's first executions.
+            plans = list(pool.map(lambda e: plan(str(e["id"]), e), executions))
+        if evicted:
+            # The Spark UI may no longer retain the block's first executions.
             plans.append(QueryPlan("evicted", complete=False))
         return plans
 
@@ -381,14 +402,16 @@ class _ServerlessMeasurement(_Measurement):
         }
         for column, (field, scale) in QUERY_SUMS.items():
             result[column] = sum(m.get(field) or 0 for m in metrics) * scale
+        if result["task_time_s"]:
+            result["photon_share"] = result["photon_task_time_s"] / result["task_time_s"]
         return result
 
     def _query_plans(self):
         # After _spark_metrics, which waited for the history's final metrics.
         queries = self._final
 
-        def profile(query):
-            query_id = query["query_id"]
+        @_isolated
+        def profile(query_id, query):
             path = f"/api/2.0/sql/history/queries/{query_id}"
             # The plans may lag behind the query's final state: retry until they're final.
             response = _retrying(
@@ -409,7 +432,7 @@ class _ServerlessMeasurement(_Measurement):
             return plan
 
         with ThreadPoolExecutor(_PLAN_WORKERS) as pool:
-            plans = list(pool.map(profile, queries))
+            plans = list(pool.map(lambda q: profile(q["query_id"], q), queries))
         # No query in the history yet: the facts are unknown, not empty.
         return plans or [QueryPlan("none", complete=False)]
 

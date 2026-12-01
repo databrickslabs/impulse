@@ -49,10 +49,6 @@ resources:
               # The metrics sum the Spark UI's stages; keep all of a run's (default 1000).
               spark.ui.retainedStages: "10000"
               spark.ui.retainedJobs: "10000"
-              # The plan facts read the SQL executions of a run (default 1000) and their plans with
-              # all scan columns (default 25 fields).
-              spark.sql.ui.retainedExecutions: "10000"
-              spark.sql.debug.maxToStringFields: "1000"
             custom_tags:
               project: impulse-benchmark
         - {job_cluster_key: bench_cluster_wide, new_cluster: *bench_cluster}
