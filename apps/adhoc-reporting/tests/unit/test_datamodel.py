@@ -4,7 +4,7 @@ import pytest
 from databricks.sdk.errors import NotFound
 from pydantic import ValidationError
 
-from server.datamodel import DataModel, Source, channels_query, description_text, parse, reference, resolve, uuts_query
+from server.datamodel import TX_PATTERN, DataModel, Source, channels_query, description_text, parse, reference, resolve, uuts_query
 from server.spec import Window
 from server.user import User
 from tests.fixtures import demo
@@ -117,7 +117,13 @@ def test_description_text():
     assert description_text(mdf) == "Rail pressure setpoint & limit"
     assert description_text('<CNcomment><TX/><names><display>DTR_St</display></names><raster>0.1</raster></CNcomment>') == ""
     assert description_text('<CNcomment><TX xml:lang="en">Engine speed</TX></CNcomment>') == "Engine speed"
+    assert description_text("<mdf:CNcomment><mdf:TX>Engine speed</mdf:TX><names><display>nmot</display></names></mdf:CNcomment>") == "Engine speed"
+    assert description_text("<CNcomment><names><display>DTR_St</display></names><raster>0.1</raster></CNcomment>") == ""
+    assert description_text("<TX />") == ""
+    assert description_text("<TXT>Engine speed</TXT>") == "Engine speed"
     assert description_text("<comment><b>Engine</b> speed</comment>") == "Engine speed"
+    assert description_text("<0.5 V: sensor open; >4.5 V: short") == "<0.5 V: sensor open; >4.5 V: short"
+    assert description_text("Rpm < Rpm of MIN") == "Rpm < Rpm of MIN"
     assert description_text("  Engine   speed ") == "Engine speed"
     assert description_text(None) == description_text("") == description_text("<CNcomment/>") == ""
     long = description_text("x" * 1000)
@@ -127,7 +133,7 @@ def test_description_text():
 def test_channels_query_reads_description_column():
     statement, _ = channels_query(DataModel(), wide_source(["container_id", "channel_id", "channel_name", "unit", "description"]), [], Window())
     assert "CAST(m.`description` AS STRING) AS d" in statement
-    assert "MAX_BY(x.d, LENGTH(x.d)) AS description" in statement
+    assert f"MAX_BY(x.d, STRUCT(LENGTH(TRIM(REGEXP_EXTRACT(x.d, '(?is){TX_PATTERN}', 1))), LENGTH(x.d), x.d)) AS description" in statement
 
 
 def test_channels_query_without_descriptions():
@@ -140,4 +146,8 @@ def test_channels_query_pivots_description_tag():
     statement, params = channels_query(DataModel(), source("column"), [], Window())
     assert params["k0"] == "channel_name" and params["k1"] == "unit" and params["k2"] == "description"
     assert "MAX(CASE WHEN t.`key` = :k2 THEN t.`value` END) AS d" in statement
-    assert "MAX_BY(x.d, LENGTH(x.d)) AS description" in statement
+    assert f"MAX_BY(x.d, STRUCT(LENGTH(TRIM(REGEXP_EXTRACT(x.d, '(?is){TX_PATTERN}', 1))), LENGTH(x.d), x.d)) AS description" in statement
+
+
+def test_tx_pattern_fits_in_a_sql_literal():
+    assert "'" not in TX_PATTERN and "\\" not in TX_PATTERN

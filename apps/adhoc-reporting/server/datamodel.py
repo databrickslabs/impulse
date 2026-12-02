@@ -21,8 +21,15 @@ CACHE_SECONDS = 60
 MAX_CHANNELS = 5000
 MAX_DESCRIPTION = 300
 REQUIRED = ("container_metrics", "channel_metrics", "channels")
-_TX = re.compile(r"<TX(?:\s[^>]*)?(?:/>|>(.*?)</TX>)", re.DOTALL | re.IGNORECASE)
+# MDF4 comment text: <TX>…</TX> or an empty <TX/>, optionally namespaced (<mdf:TX>). Python and SQL (channels_query)
+# share the pattern, so it uses no backslashes or quotes.
+TX_PATTERN = "<(?:[A-Za-z_]+:)?TX(?:[^>A-Za-z0-9_:/][^>/]*)?(?:/>|>(.*?)</(?:[A-Za-z_]+:)?TX>)"
+_TX = re.compile(TX_PATTERN, re.DOTALL | re.IGNORECASE)
+_MDF_COMMENT = re.compile(r"<(?:[A-Za-z_]+:)?CNcomment\b")
+_XML_START = re.compile(r"\s*<[A-Za-z]")
 _TAG = re.compile(r"<[^>]*>")
+# Per channel, the recording whose description has the longest TX text, then the longest raw text.
+_DESCRIPTION = f"MAX_BY(x.d, STRUCT(LENGTH(TRIM(REGEXP_EXTRACT(x.d, '(?is){TX_PATTERN}', 1))), LENGTH(x.d), x.d)) AS description"
 
 
 SOLVER_CONFIG_EXAMPLE = """solver_config:
@@ -437,7 +444,7 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
         (key, alias, aggregate)
         for key, alias, aggregate in (
             (model.unit_key, "u", "FIRST(x.u, true) AS unit"),
-            (model.description_key, "d", "MAX_BY(x.d, LENGTH(x.d)) AS description"),
+            (model.description_key, "d", _DESCRIPTION),
         )
         if key and key not in identity and (tags or key in metric_columns)
     ]
@@ -493,13 +500,16 @@ def shorten(text: str, limit: int) -> str:
 
 
 def description_text(raw: str | None) -> str:
-    """Readable text of a channel description: the TX text of an MDF4 XML comment (empty for <TX/>), other XML without its tags, or the raw text."""
+    """Readable text of a channel description: the TX text of an MDF4 comment (empty for <TX/> or a comment without TX),
+    other XML without its tags, or the raw text."""
     if not raw:
         return ""
     found = _TX.search(raw)
     if found:
         text = found.group(1) or ""
-    elif raw.lstrip().startswith("<"):
+    elif _MDF_COMMENT.search(raw):
+        text = ""
+    elif _XML_START.match(raw):
         text = _TAG.sub(" ", raw)
     else:
         text = raw

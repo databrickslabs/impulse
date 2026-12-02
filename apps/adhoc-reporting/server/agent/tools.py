@@ -402,7 +402,11 @@ def set_uuts(ctx: Context, args: UutArgs) -> dict:
 
 
 class SearchArgs(Args):
-    query: str = Field("", description="Words to look for in channel names, for example 'rpm' or 'coolant temp'. Separate alternatives with commas. Empty lists all.")
+    query: str = Field(
+        "",
+        description="Words to look for in channel names and descriptions, for example 'rpm', 'coolant temp' or 'rail pressure'. "
+        "Separate alternatives with commas. Empty lists all.",
+    )
     limit: int = Field(25, ge=1, le=100)
 
 
