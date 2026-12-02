@@ -858,6 +858,17 @@ kbd {
   word-break: break-word;
 }
 
+.channel-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .channel-meta {
   display: flex;
   gap: 10px;

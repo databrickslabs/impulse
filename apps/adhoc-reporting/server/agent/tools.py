@@ -21,6 +21,7 @@ from server.user import User
 
 MAX_ROWS = 50
 CHANNEL_CACHE_SECONDS = 300
+SEARCH_DESCRIPTION = 160
 
 
 class ToolError(Exception):
@@ -407,14 +408,24 @@ class SearchArgs(Args):
 
 @tool(
     "search_channels",
-    "Search the channels recorded for the selected units under test and window. Returns each channel's identity, unit, how many recordings contain it, and its min and max. Only channels returned here can be added.",
+    "Search the channels recorded for the selected units under test and window by name and description. Returns each channel's identity, "
+    "description, unit, how many recordings contain it, and its min and max. Name matches come before description matches. Only channels "
+    "returned here can be added.",
     SearchArgs,
 )
 def search_channels(ctx: Context, args: SearchArgs) -> dict:
     spec = _spec(ctx)
     rows = _channels(ctx, spec)
     alternatives = [t.split() for t in args.query.lower().split(",") if t.strip()]
-    matches = [r for r in rows if not alternatives or any(all(w in r["label"].lower() for w in words) for words in alternatives)]
+
+    def found(text: str) -> bool:
+        return any(all(w in text.lower() for w in words) for words in alternatives)
+
+    if alternatives:
+        by_name = [r for r in rows if found(r["label"])]
+        matches = by_name + [r for r in rows if not found(r["label"]) and found(r.get("description", ""))]
+    else:
+        matches = rows
     if not matches and alternatives:
         labels = [r["label"] for r in rows]
         close = difflib.get_close_matches(args.query, labels, n=8, cutoff=0.3)
@@ -424,7 +435,14 @@ def search_channels(ctx: Context, args: SearchArgs) -> dict:
         "total_channels": len(rows),
         "recordings": recordings,
         "matches": [
-            {"channel": r["channel"], "unit": r["unit"], "recordings": r["containers"], "min": r["min"], "max": r["max"]}
+            {
+                "channel": r["channel"],
+                **({"description": datamodel.shorten(r["description"], SEARCH_DESCRIPTION)} if r.get("description") else {}),
+                "unit": r["unit"],
+                "recordings": r["containers"],
+                "min": r["min"],
+                "max": r["max"],
+            }
             for r in matches[: args.limit]
         ],
         "more": max(0, len(matches) - args.limit),
@@ -471,7 +489,7 @@ def add_channel_signals(ctx: Context, args: ChannelArgs) -> dict:
                 "name": name,
                 "channel": match["channel"],
                 "unit": pick.unit or match["unit"],
-                "desc": "",
+                "desc": match.get("description", ""),
                 "min": match["min"],
                 "max": match["max"],
             }

@@ -103,7 +103,14 @@ export type Source = {
 
 export type Uut = { id: string; containers: number; first: string | null; last: string | null };
 
-export type Channel = { channel: Record<string, string>; unit: string; containers: number; min: number | null; max: number | null };
+export type Channel = {
+  channel: Record<string, string>;
+  unit: string;
+  description: string;
+  containers: number;
+  min: number | null;
+  max: number | null;
+};
 
 export type Me = { email: string; app: string; impulse_version: string; warehouse_configured: boolean };
 

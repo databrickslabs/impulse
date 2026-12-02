@@ -86,3 +86,37 @@ def test_uut_tools_scale_to_large_fleets(monkeypatch):
     assert tools.summary(saved["spec"])["uut_count"] == 120
     with pytest.raises(tools.ToolError, match="Unknown units under test: x"):
         tools.set_uuts(CTX, tools.UutArgs(uuts=["v001", "x"]))
+
+
+def test_channel_search_uses_descriptions(monkeypatch):
+    rows = [
+        {"channel": {"channel_name": name}, "label": name, "description": desc, "unit": unit, "containers": 3, "min": 0.0, "max": 1.0}
+        for name, desc, unit in [
+            ("Fu_pRailSet", "Rail pressure setpoint out of 2-D table", "MPa"),
+            ("Rail_pressure_raw", "", "MPa"),
+            ("MAP_Ems", "Manifold Absolute Pressure " + "x" * 300, "kPa"),
+        ]
+    ]
+    saved = {"spec": ReportSpec(name="r")}
+
+    def change(ctx, mutate):
+        data = saved["spec"].dump()
+        mutate(data)
+        saved["spec"] = ReportSpec.model_validate(data)
+        return saved["spec"]
+
+    monkeypatch.setattr(tools, "_spec", lambda ctx: saved["spec"])
+    monkeypatch.setattr(tools, "_channels", lambda ctx, spec: rows)
+    monkeypatch.setattr(tools, "_change", change)
+
+    found = tools.search_channels(CTX, tools.SearchArgs(query="setpoint"))
+    assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Fu_pRailSet"]
+    assert found["matches"][0]["description"] == "Rail pressure setpoint out of 2-D table"
+
+    found = tools.search_channels(CTX, tools.SearchArgs(query="pressure"))
+    assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Rail_pressure_raw", "Fu_pRailSet", "MAP_Ems"]
+    assert "description" not in found["matches"][0]
+    assert len(found["matches"][2]["description"]) == tools.SEARCH_DESCRIPTION and found["matches"][2]["description"].endswith("…")
+
+    tools.add_channel_signals(CTX, tools.ChannelArgs(channels=[tools.ChannelPick(channel="Fu_pRailSet", name="rail_p")]))
+    assert saved["spec"].signals[0].desc == "Rail pressure setpoint out of 2-D table"

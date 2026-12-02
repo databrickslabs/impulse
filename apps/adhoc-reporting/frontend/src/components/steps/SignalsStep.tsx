@@ -20,7 +20,9 @@ function ChannelPicker() {
   const added = new Set(spec.signals.flatMap((s) => (s.kind === "channel" ? [channelLabel(s.channel)] : [])));
   const all = channels.data?.channels ?? [];
   const needle = query.trim().toLowerCase();
-  const matches = needle ? all.filter((c) => channelLabel(c.channel).toLowerCase().includes(needle)) : all;
+  const named = (c: Channel) => channelLabel(c.channel).toLowerCase().includes(needle);
+  const described = (c: Channel) => !named(c) && c.description.toLowerCase().includes(needle);
+  const matches = needle ? [...all.filter(named), ...all.filter(described)] : all;
   const recordings = Math.max(0, ...all.map((c) => c.containers));
 
   const add = (c: Channel) =>
@@ -30,7 +32,7 @@ function ChannelPicker() {
         name: slug(channelLabel(c.channel), s.signals.map((x) => x.name)),
         channel: c.channel,
         unit: c.unit,
-        desc: "",
+        desc: c.description,
         min: c.min,
         max: c.max,
       };
@@ -48,7 +50,7 @@ function ChannelPicker() {
       </div>
       <div className="search">
         <Search size={14} />
-        <input className="input" placeholder="Search channels" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search channels" />
+        <input className="input" placeholder="Search names and descriptions" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search channels" />
       </div>
       {channels.error && (
         <div className="card-body">
@@ -67,6 +69,11 @@ function ChannelPicker() {
                   <tr key={label}>
                     <td>
                       <div className="channel-name">{label}</div>
+                      {c.description && (
+                        <div className="channel-desc" title={c.description}>
+                          {c.description}
+                        </div>
+                      )}
                       <div className="channel-meta">
                         {c.unit && <span>{c.unit}</span>}
                         {c.min !== null && c.max !== null && (

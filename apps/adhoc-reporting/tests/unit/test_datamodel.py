@@ -4,7 +4,8 @@ import pytest
 from databricks.sdk.errors import NotFound
 from pydantic import ValidationError
 
-from server.datamodel import DataModel, Source, parse, reference, resolve, uuts_query
+from server.datamodel import DataModel, Source, channels_query, description_text, parse, reference, resolve, uuts_query
+from server.spec import Window
 from server.user import User
 from tests.fixtures import demo
 
@@ -100,3 +101,50 @@ def test_reference_documents_every_setting():
     for r in rows.values():
         if r["example"]:
             parse(r["example"])
+
+
+def wide_source(metric_columns: list[str]) -> Source:
+    return Source(
+        catalog="c",
+        schema="s",
+        tables={**TABLES, "container_tags": None, "channel_tags": None},
+        columns={"channel_metrics": metric_columns},
+        data_type="RLE",
+        uut_source="column",
+        uut_key="vehicle_key",
+        issues=[],
+    )
+
+
+def test_description_text():
+    mdf = (
+        '<CNcomment xmlns="http://www.asam.net/mdf/v4"><TX> Rail pressure\n setpoint &amp; limit</TX>'
+        "<names><display>Fu_pRailSet</display></names><raster>0.1</raster></CNcomment>"
+    )
+    assert description_text(mdf) == "Rail pressure setpoint & limit"
+    assert description_text('<CNcomment><TX/><names><display>DTR_St</display></names><raster>0.1</raster></CNcomment>') == ""
+    assert description_text('<CNcomment><TX xml:lang="en">Engine speed</TX></CNcomment>') == "Engine speed"
+    assert description_text("<comment><b>Engine</b> speed</comment>") == "Engine speed"
+    assert description_text("  Engine   speed ") == "Engine speed"
+    assert description_text(None) == description_text("") == description_text("<CNcomment/>") == ""
+    long = description_text("x" * 1000)
+    assert len(long) == 300 and long.endswith("…")
+
+
+def test_channels_query_reads_description_column():
+    statement, _ = channels_query(DataModel(), wide_source(["container_id", "channel_id", "channel_name", "unit", "description"]), [], Window())
+    assert "CAST(m.`description` AS STRING) AS d" in statement
+    assert "MAX_BY(x.d, LENGTH(x.d)) AS description" in statement
+
+
+def test_channels_query_without_descriptions():
+    columns = ["container_id", "channel_id", "channel_name", "unit", "description"]
+    assert "description" not in channels_query(DataModel(description_key=None), wide_source(columns), [], Window())[0]
+    assert "description" not in channels_query(DataModel(), wide_source(columns[:-1]), [], Window())[0]
+
+
+def test_channels_query_pivots_description_tag():
+    statement, params = channels_query(DataModel(), source("column"), [], Window())
+    assert params["k0"] == "channel_name" and params["k1"] == "unit" and params["k2"] == "description"
+    assert "MAX(CASE WHEN t.`key` = :k2 THEN t.`value` END) AS d" in statement
+    assert "MAX_BY(x.d, LENGTH(x.d)) AS description" in statement

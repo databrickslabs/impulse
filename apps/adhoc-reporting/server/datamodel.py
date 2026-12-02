@@ -1,4 +1,6 @@
+import html
 import io
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +19,10 @@ from server.user import User
 
 CACHE_SECONDS = 60
 MAX_CHANNELS = 5000
+MAX_DESCRIPTION = 300
 REQUIRED = ("container_metrics", "channel_metrics", "channels")
+_TX = re.compile(r"<TX(?:\s[^>]*)?(?:/>|>(.*?)</TX>)", re.DOTALL | re.IGNORECASE)
+_TAG = re.compile(r"<[^>]*>")
 
 
 SOLVER_CONFIG_EXAMPLE = """solver_config:
@@ -114,6 +119,11 @@ class DataModel(BaseModel):
         "unit",
         description="Tag key or channel_metrics column holding a channel's unit. Shown in the app and used as the default bins unit. "
         "null: no units.",
+    )
+    description_key: str | None = Field(
+        "description",
+        description="Tag key or channel_metrics column holding a channel's description. Shown in the channel list and searched by "
+        "the assistant; MDF4 XML comments are reduced to their text. null: no descriptions.",
     )
     time_unit: Literal["ns", "us", "ms", "s"] = Field(
         "us",
@@ -421,11 +431,12 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
     identity = model.channel_identity
     aliases = [f"i{i}" for i in range(len(identity))]
     unit = model.unit_key if model.unit_key and model.unit_key not in identity else None
+    desc = model.description_key if model.description_key and model.description_key not in (*identity, unit) else None
     metric_columns = source.columns.get("channel_metrics", [])
 
     if source.tables.get("channel_tags"):
-        keys = [*identity, *([unit] if unit else [])]
-        names = [*aliases, *(["u"] if unit else [])]
+        keys = [*identity, *([unit] if unit else []), *([desc] if desc else [])]
+        names = [*aliases, *(["u"] if unit else []), *(["d"] if desc else [])]
         for i, k in enumerate(keys):
             params[f"k{i}"] = k
         key, value = col("channel_tags", "key"), col("channel_tags", "value")
@@ -442,6 +453,9 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
         if unit_column:
             selected += f", CAST(m.{sql.ident(unit_column)} AS STRING) AS u"
         unit = unit_column
+        desc = desc if desc and desc in metric_columns else None
+        if desc:
+            selected += f", CAST(m.{sql.ident(desc)} AS STRING) AS d"
         where = _where(model, "channel_metrics", "m", params)
         tagged = (
             f"SELECT m.{col('channel_metrics', 'container_id')} AS container_id, m.{col('channel_metrics', 'channel_id')} AS channel_id, {selected} "
@@ -460,6 +474,8 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
     columns = [*(f"x.{a}" for a in aliases), "COUNT(DISTINCT x.container_id) AS containers"]
     if unit:
         columns.append("FIRST(x.u, true) AS unit")
+    if desc:
+        columns.append("MAX_BY(x.d, LENGTH(x.d)) AS description")
     if stats:
         columns += ["MIN(m.`min`) AS min", "MAX(m.`max`) AS max"]
     statement = (
@@ -468,6 +484,24 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
         f"GROUP BY {', '.join(f'x.{a}' for a in aliases)} ORDER BY {', '.join(f'x.{a}' for a in aliases)} LIMIT {MAX_CHANNELS}"
     )
     return statement, params
+
+
+def shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def description_text(raw: str | None) -> str:
+    """Readable text of a channel description: the TX text of an MDF4 XML comment (empty for <TX/>), other XML without its tags, or the raw text."""
+    if not raw:
+        return ""
+    found = _TX.search(raw)
+    if found:
+        text = found.group(1) or ""
+    elif raw.lstrip().startswith("<"):
+        text = _TAG.sub(" ", raw)
+    else:
+        text = raw
+    return shorten(" ".join(html.unescape(text).split()), MAX_DESCRIPTION)
 
 
 def _number(value: str | None) -> float | None:
@@ -485,6 +519,7 @@ def channels(user: User, model: DataModel, source: Source, uuts: list[str], wind
         {
             "channel": {k: r[f"i{i}"] for i, k in enumerate(model.channel_identity)},
             "unit": r.get("unit") or "",
+            "description": description_text(r.get("description")),
             "containers": int(r["containers"]),
             "min": _number(r.get("min")),
             "max": _number(r.get("max")),

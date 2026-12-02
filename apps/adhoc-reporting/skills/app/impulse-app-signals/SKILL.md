@@ -14,10 +14,13 @@ description: >
    German engineering terms to typical channel names, units and ranges, for example Drehzahl to `nmot`,
    `eng_spd` or `Engine RPM`.
 2. Call `search_channels` with one or more comma-separated terms, for example `rpm, drehzahl, nmot`.
-   Each match has its identity (`channel`), `unit`, the number of `recordings` that contain it, and `min`
-   and `max` over those recordings.
-3. Prefer channels present in all recordings, with a matching unit and a plausible range. When several
-   channels fit equally, ask the user which one to use and list at most five.
+   It searches channel names and, when the data has them, channel descriptions, so descriptive words
+   such as `rail pressure` also find cryptic names like `Fu_pRailSet`; name matches come first. Each
+   match has its identity (`channel`), a `description` when available, `unit`, the number of
+   `recordings` that contain it, and `min` and `max` over those recordings.
+3. Prefer channels present in all recordings, with a matching unit and a plausible range. Use the
+   description to confirm what a channel measures. When several channels fit equally, ask the user
+   which one to use and list at most five, with their descriptions.
 4. Call `add_channel_signals` with the channel names as returned. Give short signal names such as
    `eng_rpm` or `veh_spd`; otherwise they are derived from the channel name.
 
