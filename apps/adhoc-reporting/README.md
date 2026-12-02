@@ -16,6 +16,7 @@ FastAPI (app.py, server/)       REST API and assistant, all calls as the user
   agent/                        tools, prompt, loop, skills loader
 skills/impulse/                 Impulse framework skills, copied from the pinned tag
 skills/app/                     skills that teach the assistant to operate the app
+wheels/                         the wheel of the pinned Impulse release, which report jobs install
 ```
 
 ## Development
@@ -27,6 +28,7 @@ Run the commands from this folder. `make test` needs no workspace. The other tar
 | `make test` | Unit tests, including the skills lint, and contract tests that build every generated notebook against the pinned framework wheel |
 | `make test FRAMEWORK=../..` | Same, but the contract tests build against the framework source in this repo |
 | `make check-skills` | Checks that `skills/impulse/` matches the root `skills/` at the pinned tag |
+| `make check-wheel` | Checks that `wheels/` holds exactly the wheel of the pinned GitHub release |
 | `make seed` | Loads the Impulse demo silver tables into the demo catalog and schema |
 | `make live` | Data access tests against the workspace |
 | `make smoke` | Runs the fixture report on serverless without writing gold tables |
@@ -46,6 +48,6 @@ uv run --no-project --python 3.12 python scripts/sync_framework.py vX.Y.Z
 make test smoke eval
 ```
 
-The script updates `impulse.lock`, replaces `skills/impulse/` from the tag with a checksum manifest and lists the upstream commits since the previous pin. Pin released versions only; bump the pin after each framework release.
+The script updates `impulse.lock`, replaces `skills/impulse/` from the tag with a checksum manifest, replaces the wheel in `wheels/` with the one from the GitHub release and lists the upstream commits since the previous pin. Pin released versions only; bump the pin after each framework release.
 
 Don't edit `skills/impulse/` by hand: edit the framework skills in the root `skills/` folder of this repo, and they reach the app with the next pin. `make check-skills`, which CI runs, fails if the copy differs from `skills/` at the pinned tag.

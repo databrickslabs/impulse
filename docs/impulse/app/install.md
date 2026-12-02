@@ -77,21 +77,6 @@ Without Git and the CLI, create the app from GitHub in the workspace:
 Then grant the service principal access as in [step 3](#3-grant-the-service-principal-access).
 Keep managing an app installed this way in the UI; the deploy command manages only apps it created.
 
-## Serverless without GitHub access
-
-Report jobs install the Impulse wheel pinned in `impulse.lock` from its GitHub release. If
-serverless compute can't reach GitHub, upload that wheel to a Unity Catalog volume, grant the app's
-service principal `READ VOLUME` on the volume (and `USE CATALOG` and `USE SCHEMA` on its catalog
-and schema), and add its path to `impulse.lock` before deploying:
-
-```toml
-wheel_override = "/Volumes/<catalog>/<schema>/<volume>/databricks_impulse-<version>-py3-none-any.whl"
-```
-
-The wheel's dependencies still come from PyPI or the workspace's package repository. Upload the
-new wheel and update the path with each upgrade. This needs the deploy command without `-t github`:
-deployments from GitHub, including those from the UI, use the unchanged `impulse.lock`.
-
 ## Data model
 
 Schemas in the Impulse layout need no configuration. Otherwise an admin edits the shared data model

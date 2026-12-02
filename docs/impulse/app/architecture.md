@@ -67,6 +67,7 @@ flowchart LR
 | Each user's settings (SQL warehouse, chat model) | `/Users/<user>/Impulse/settings.json` |
 | The shared data model | `/Workspace/Shared/Impulse/config.yaml` |
 | Generated notebooks | `/Users/<service principal>/Impulse/<user>/<report>/report` |
+| The Impulse wheel that report jobs install | `/Users/<service principal>/Impulse/wheels/` |
 | Report jobs | `Impulse <report> (<user>)`, tagged with the app, report, user and Impulse version |
 | Results | Gold tables `<catalog>.<schema>.<table prefix>_*` in Unity Catalog (the prefix defaults to the report name), see [Gold Layer Schema](/docs/data_model/gold_layer_event_normalized) |
 
@@ -75,3 +76,7 @@ flowchart LR
 `impulse.lock` pins one Impulse release: the wheel that report jobs install, the serverless
 environment version, and the framework skills the assistant reads. The app's tests check every
 generated notebook against the same release.
+
+The wheel comes with the app, in `wheels/`. Before its first report run, the app copies the wheel
+to its service principal's workspace folder, and report jobs install it from there, so they don't
+need access to GitHub.

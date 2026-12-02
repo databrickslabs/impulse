@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 
 from server import runs
 from server.errors import ApiError
 from server.runs import grant_script
+from server.settings import ROOT, settings
 
 CONFIG = {"source": {"containers": "c.silver.container_metrics"}, "unity_sink": {"catalog": "c", "schema": "gold"}}
 GRANTS = [
@@ -76,3 +79,26 @@ def test_grant_reports_the_denial_when_the_app_still_lacks_access(monkeypatch, a
     with pytest.raises(ApiError, match="MANAGE on Catalog"):
         runs.grant(object(), CONFIG)
     assert executed == GRANTS
+
+
+def test_report_jobs_install_the_wheel_that_ships_with_the_app(monkeypatch):
+    uploads = {}
+
+    class Workspace:
+        def mkdirs(self, path):
+            pass
+
+        def upload(self, path, content, format=None, overwrite=False):
+            uploads[path] = content.read()
+
+    monkeypatch.setattr(runs, "runner_identity", lambda: ("app-sp", "Impulse App"))
+    monkeypatch.setattr(runs, "runner", lambda: SimpleNamespace(workspace=Workspace()))
+    runs.framework_wheel.cache_clear()
+    try:
+        job = runs._job_settings("someone@example.com", "r", "/Users/app-sp/Impulse/someone@example.com/r/report")
+    finally:
+        runs.framework_wheel.cache_clear()
+
+    name = f"databricks_impulse-{settings.framework['version']}-py3-none-any.whl"
+    assert job.environments[0].spec.dependencies == [f"/Workspace/Users/app-sp/Impulse/wheels/{name}"]
+    assert uploads == {f"/Users/app-sp/Impulse/wheels/{name}": (ROOT / "wheels" / name).read_bytes()}
