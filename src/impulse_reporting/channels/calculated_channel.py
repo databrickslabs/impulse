@@ -13,12 +13,13 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 from impulse_query_engine.analyze.query.channels.calculated_channel import (
     CalculatedChannel as QeCalculatedChannel,
 )
+from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 from impulse_query_engine.model.series.sample_series import SampleSeries
 from impulse_reporting.channels.calculated_channel_kpis import (
     DEFAULT_KPIS,
     build_kpi_columns,
 )
-from impulse_reporting.persist.dimension_schema import CALCULATED_CHANNEL_DIMENSION_SCHEMA
+from impulse_reporting.persist.dimension_schema import calculated_channel_dimension_schema
 from impulse_reporting.persist.fact_schema import CALCULATED_CHANNEL_FACT_SCHEMA
 
 
@@ -128,8 +129,29 @@ class CalculatedChannel:
         """Set the owning report id."""
         self.report_id = report_id
 
-    def get_id(self) -> int:
-        """Return the deterministic entity id (also the fact/dimension ``channel_id``)."""
+    def set_channel_id_type(self, dtype: T.DataType) -> None:
+        """Write the channel id in the type of the silver ``channel_id`` column.
+
+        Called by :meth:`Report.add_calculated_channel`; delegates to the wrapped
+        query-engine channel, see ``CalculatedChannel.set_channel_id_type`` there.
+
+        Parameters
+        ----------
+        dtype : pyspark.sql.types.DataType
+            Type of the silver ``channel_id`` column.
+
+        Raises
+        ------
+        ValueError
+            If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+        """
+        self.expression.set_channel_id_type(dtype)
+
+    def get_id(self) -> int | str:
+        """Return the deterministic entity id (also the fact/dimension ``channel_id``).
+
+        An ``int``, or the same number as a ``str`` for string silver channel ids.
+        """
         return self.expression.channel_id
 
     def get_expression(self) -> TimeSeriesExpression:
@@ -180,6 +202,7 @@ class CalculatedChannel:
         channels: list[CalculatedChannel],
         *,
         solved_df: DataFrame = None,
+        solver_config: SolverConfig,
     ) -> DataFrame | None:
         """Shape the already-solved narrow rows into this type's fact rows.
 
@@ -200,6 +223,8 @@ class CalculatedChannel:
         solved_df : DataFrame, optional
             Narrow batched solve output (``container_id, channel_id, tstart, tend,
             value, identity``). ``None`` (no channels solved) returns ``None``.
+        solver_config : SolverConfig
+            Solver config providing the internal ``channel_id`` column name.
 
         Returns
         -------
@@ -211,7 +236,7 @@ class CalculatedChannel:
             return None
 
         channel_ids = [channel.get_id() for channel in channels]
-        return solved_df.filter(F.col("channel_id").isin(channel_ids)).select(
+        return solved_df.filter(F.col(solver_config.channel_id_col).isin(channel_ids)).select(
             *CALCULATED_CHANNEL_FACT_SCHEMA.fieldNames()
         )
 
@@ -221,10 +246,13 @@ class CalculatedChannel:
 
         ``identity`` is a self-describing ``MapType(string, string)`` column,
         which ``createDataFrame`` builds directly from the plain dict returned by
-        :meth:`as_dict`.
+        :meth:`as_dict`. ``channel_id`` is typed like the silver ``channel_id``
+        (all channels of a report share it, see :meth:`set_channel_id_type`).
         """
         rows = [channel.as_spark_row() for channel in channels]
-        return spark.createDataFrame(rows, schema=CALCULATED_CHANNEL_DIMENSION_SCHEMA)
+        channel_id_type = channels[0].expression.channel_id_type if channels else T.LongType()
+        schema = calculated_channel_dimension_schema(channel_id_type)
+        return spark.createDataFrame(rows, schema=schema)
 
     @classmethod
     def determine_channel_metrics(
@@ -233,6 +261,7 @@ class CalculatedChannel:
         channels: list[CalculatedChannel],
         fact_df: DataFrame | None,
         *,
+        solver_config: SolverConfig,
         attribute_columns: list[str] | None = None,
         kpis: list[str] | None = None,
     ) -> DataFrame | None:
@@ -262,6 +291,8 @@ class CalculatedChannel:
         fact_df : DataFrame or None
             Narrow fact DataFrame (output of :meth:`determine_calculated_channels`).
             ``None`` returns ``None``.
+        solver_config : SolverConfig
+            Solver config providing the internal column names of the fact rows.
         attribute_columns : list of str, optional
             Attribute keys to surface as columns.  Default/empty → no attribute
             columns.  A key no channel defines yields an all-null column.
@@ -284,7 +315,10 @@ class CalculatedChannel:
 
         # KPI aggregations are built from the registry (single extension point), so
         # the computed columns and the projection below both follow ``kpis``.
-        agg_df = fact_df.groupBy("container_id", "channel_id").agg(*build_kpi_columns(kpis))
+        channel_id_col = solver_config.channel_id_col
+        agg_df = fact_df.groupBy(*solver_config.channel_id_cols).agg(
+            *build_kpi_columns(kpis, solver_config)
+        )
 
         # Union of identity keys (stable order); attribute columns lose to identity
         # on a key collision.
@@ -293,15 +327,15 @@ class CalculatedChannel:
 
         # Per-channel metadata frame. channel_id is cast to the fact's channel_id
         # type so the join keys line up regardless of int/long width.
-        channel_id_type = fact_df.schema["channel_id"].dataType
+        channel_id_type = fact_df.schema[channel_id_col].dataType
         meta_schema = T.StructType(
-            [T.StructField("channel_id", channel_id_type, False)]
+            [T.StructField(channel_id_col, channel_id_type, False)]
             + [T.StructField(k, T.StringType(), True) for k in identity_keys]
             + [T.StructField(k, T.StringType(), True) for k in effective_attribute_keys]
         )
         meta_rows = []
         for channel in channels:
-            row: dict = {"channel_id": channel.get_id()}
+            row: dict = {channel_id_col: channel.get_id()}
             for key in identity_keys:
                 row[key] = channel.identity.get(key)
             for key in effective_attribute_keys:
@@ -309,12 +343,12 @@ class CalculatedChannel:
             meta_rows.append(Row(**row))
         meta_df = spark.createDataFrame(meta_rows, schema=meta_schema)
 
-        result = agg_df.join(meta_df, on="channel_id", how="left").withColumn(
+        result = agg_df.join(meta_df, on=channel_id_col, how="left").withColumn(
             "value_type", F.lit("double")
         )
 
         ordered_columns = (
-            ["container_id", "channel_id"]
+            solver_config.channel_id_cols
             + identity_keys
             + effective_attribute_keys
             + ["value_type"]

@@ -61,6 +61,7 @@ def spark(tmp_path_factory, worker_id) -> SparkSession:
     spark.sql("CREATE SCHEMA IF NOT EXISTS spark_catalog.silver_key_value_store")
     spark.sql("CREATE SCHEMA IF NOT EXISTS spark_catalog.silver_key_value_store_alias")
     spark.sql("CREATE SCHEMA IF NOT EXISTS spark_catalog.silver_raw")
+    spark.sql("CREATE SCHEMA IF NOT EXISTS spark_catalog.silver_string_ids")
     spark.sql("CREATE SCHEMA IF NOT EXISTS spark_catalog.gold")
     return spark
 
@@ -253,6 +254,24 @@ def setup_raw_channels_db(spark):
     )
 
 
+@pytest.fixture(scope="session")
+def setup_string_channel_id_db(spark, setup_basic_db):
+    """Setup silver tables whose ``channel_id`` is a string column.
+
+    A copy of the ``basic_narrow_csv`` tables in ``spark_catalog.silver`` with
+    ``channel_id`` cast to string, as in sources whose ``channel_id`` is a signal
+    name. The data is otherwise identical, so results on string and integer channel
+    ids can be compared directly.
+    """
+    for name in ("container_metrics", "channel_metrics", "channels"):
+        df = spark.read.table(f"spark_catalog.silver.{name}")
+        if "channel_id" in df.columns:
+            df = df.withColumn("channel_id", f.col("channel_id").cast("string"))
+        df.write.format("delta").mode("overwrite").saveAsTable(
+            f"spark_catalog.silver_string_ids.{name}"
+        )
+
+
 @pytest.fixture(scope="function", autouse=True)
 def cleanup_gold(request, spark):
     """Drop all gold tables after each test function."""
@@ -276,6 +295,7 @@ def cleanup_schemas(request, spark):
         spark.sql("DROP SCHEMA IF EXISTS spark_catalog.silver_key_value_store CASCADE")
         spark.sql("DROP SCHEMA IF EXISTS spark_catalog.silver_key_value_store_alias CASCADE")
         spark.sql("DROP SCHEMA IF EXISTS spark_catalog.silver_raw CASCADE")
+        spark.sql("DROP SCHEMA IF EXISTS spark_catalog.silver_string_ids CASCADE")
         spark.sql("DROP SCHEMA IF EXISTS spark_catalog.gold CASCADE")
 
     request.addfinalizer(remove_test_dir)

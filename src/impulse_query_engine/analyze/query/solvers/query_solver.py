@@ -183,6 +183,30 @@ class QuerySolver(ABC):
             ]
         )
 
+    def channel_id_type(self, spark, query) -> T.DataType:
+        """Return the type of the silver ``channels.channel_id`` column after column mapping.
+
+        Calculated channels write their ids in this type (see
+        :meth:`CalculatedChannel.set_channel_id_type`). Only the table schema is read,
+        so no Spark job runs.
+
+        Parameters
+        ----------
+        spark : SparkSession
+            Spark session used to read the channels table.
+        query : QueryBuilder
+            Query whose measurement DB provides the channels table.
+
+        Returns
+        -------
+        pyspark.sql.types.DataType
+            Type of the column-mapped ``channel_id`` column.
+        """
+        channels = self._apply_column_mapping(
+            query.db.channels(spark), self.config.channels.column_name_mapping
+        )
+        return channels.schema[self.config.channel_id_col].dataType
+
     def _empty_channel_match_df(self, spark, db: MeasurementDB) -> DataFrame:
         """Return an empty ``(container_id, channel_id, selector_ids)`` DataFrame.
 

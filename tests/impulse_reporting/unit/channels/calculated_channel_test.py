@@ -5,10 +5,12 @@ import pytest
 import pyspark.sql.types as T
 
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
+from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 from impulse_reporting.channels.calculated_channel import CalculatedChannel
 from tests.conftest import spark  # noqa: F401  (pytest fixtures)
 
 _IDENTITY = {"channel_name": "speed_kmh", "data_key": "CALC"}
+_SOLVER_CONFIG = SolverConfig()
 
 
 def _channel(name="speed_kmh", identity=None):
@@ -154,11 +156,21 @@ class TestDetermineCalculatedChannels:
     the already-solved narrow DataFrame (filter by channel_id + project)."""
 
     def test_returns_none_when_no_channels(self, spark):
-        assert CalculatedChannel.determine_calculated_channels(spark, [], solved_df=None) is None
+        assert (
+            CalculatedChannel.determine_calculated_channels(
+                spark, [], solved_df=None, solver_config=_SOLVER_CONFIG
+            )
+            is None
+        )
 
     def test_returns_none_when_no_solved_df(self, spark):
         ch = _channel()
-        assert CalculatedChannel.determine_calculated_channels(spark, [ch], solved_df=None) is None
+        assert (
+            CalculatedChannel.determine_calculated_channels(
+                spark, [ch], solved_df=None, solver_config=_SOLVER_CONFIG
+            )
+            is None
+        )
 
     def test_filters_by_channel_id_and_projects_to_fact_schema(self, spark):
         ch = CalculatedChannel(
@@ -176,7 +188,9 @@ class TestDetermineCalculatedChannels:
             ],
             schema=_SOLVED_SCHEMA,
         )
-        df = CalculatedChannel.determine_calculated_channels(spark, [ch], solved_df=solved)
+        df = CalculatedChannel.determine_calculated_channels(
+            spark, [ch], solved_df=solved, solver_config=_SOLVER_CONFIG
+        )
         # Identity dropped; only the fact columns remain.
         assert df.columns == ["container_id", "channel_id", "tstart", "tend", "value"]
         # Unrelated channel's rows are filtered out.
@@ -198,7 +212,9 @@ _FACT_SCHEMA = T.StructType(
 class TestDetermineChannelMetrics:
     def test_returns_none_when_fact_none(self, spark):
         assert (
-            CalculatedChannel.determine_channel_metrics(spark, [], None, attribute_columns=[])
+            CalculatedChannel.determine_channel_metrics(
+                spark, [], None, solver_config=_SOLVER_CONFIG, attribute_columns=[]
+            )
             is None
         )
 
@@ -210,7 +226,9 @@ class TestDetermineChannelMetrics:
         fact = spark.createDataFrame(
             [(1, cid, 0, 1, 10.0), (1, cid, 1, 3, 20.0)], schema=_FACT_SCHEMA
         )
-        out = CalculatedChannel.determine_channel_metrics(spark, [ch], fact, attribute_columns=[])
+        out = CalculatedChannel.determine_channel_metrics(
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
+        )
         rows = out.collect()
         assert len(rows) == 1
         r = rows[0]
@@ -232,7 +250,7 @@ class TestDetermineChannelMetrics:
             [(1, cid, 0, 1, 10.0), (1, cid, 1, 2, float("nan"))], schema=_FACT_SCHEMA
         )
         r = CalculatedChannel.determine_channel_metrics(
-            spark, [ch], fact, attribute_columns=[]
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
         ).collect()[0]
         assert r["min"] == 10.0
         assert r["max"] == 10.0
@@ -249,7 +267,7 @@ class TestDetermineChannelMetrics:
             [(1, cid, 5, 5, 10.0), (1, cid, 7, 7, 20.0)], schema=_FACT_SCHEMA
         )
         r = CalculatedChannel.determine_channel_metrics(
-            spark, [ch], fact, attribute_columns=[]
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
         ).collect()[0]
         assert r["duration"] == 2  # max(tend) - min(tstart) = 7 - 5
         assert r["mean"] is None
@@ -269,7 +287,7 @@ class TestDetermineChannelMetrics:
             schema=_FACT_SCHEMA,
         )
         out = CalculatedChannel.determine_channel_metrics(
-            spark, [ch1, ch2], fact, attribute_columns=[]
+            spark, [ch1, ch2], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
         )
         assert "channel_name" in out.columns
         assert "data_key" in out.columns
@@ -292,7 +310,7 @@ class TestDetermineChannelMetrics:
             schema=_FACT_SCHEMA,
         )
         out = CalculatedChannel.determine_channel_metrics(
-            spark, [ch1, ch2], fact, attribute_columns=["unit"]
+            spark, [ch1, ch2], fact, solver_config=_SOLVER_CONFIG, attribute_columns=["unit"]
         )
         assert "unit" in out.columns
         assert "scale" not in out.columns  # not configured
@@ -305,7 +323,9 @@ class TestDetermineChannelMetrics:
             "a", TimeSeriesSelector(None) * 1.0, {"channel_name": "s"}, attributes={"unit": "kmh"}
         )
         fact = spark.createDataFrame([(1, ch.get_id(), 0, 1, 1.0)], schema=_FACT_SCHEMA)
-        out = CalculatedChannel.determine_channel_metrics(spark, [ch], fact, attribute_columns=[])
+        out = CalculatedChannel.determine_channel_metrics(
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
+        )
         assert out.columns == [
             "container_id",
             "channel_id",
@@ -328,7 +348,7 @@ class TestDetermineChannelMetrics:
         )
         fact = spark.createDataFrame([(1, ch.get_id(), 0, 1, 1.0)], schema=_FACT_SCHEMA)
         out = CalculatedChannel.determine_channel_metrics(
-            spark, [ch], fact, attribute_columns=["unit"]
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=["unit"]
         )
         assert out.columns.count("unit") == 1
         assert out.collect()[0]["unit"] == "identity_unit"
@@ -339,7 +359,7 @@ class TestDetermineChannelMetrics:
         ch = CalculatedChannel("a", TimeSeriesSelector(None) * 1.0, {"channel_name": "s"})
         fact = spark.createDataFrame([(1, ch.get_id(), 0, 2, 10.0)], schema=_FACT_SCHEMA)
         out = CalculatedChannel.determine_channel_metrics(
-            spark, [ch], fact, attribute_columns=[], kpis=["mean"]
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[], kpis=["mean"]
         )
         assert out.columns == [
             "container_id",
@@ -355,7 +375,12 @@ class TestDetermineChannelMetrics:
         ch = CalculatedChannel("a", TimeSeriesSelector(None) * 1.0, {"channel_name": "s"})
         fact = spark.createDataFrame([(1, ch.get_id(), 0, 2, 10.0)], schema=_FACT_SCHEMA)
         out = CalculatedChannel.determine_channel_metrics(
-            spark, [ch], fact, attribute_columns=[], kpis=["max", "min", "duration"]
+            spark,
+            [ch],
+            fact,
+            solver_config=_SOLVER_CONFIG,
+            attribute_columns=[],
+            kpis=["max", "min", "duration"],
         )
         assert out.columns[-3:] == ["max", "min", "duration"]
 
@@ -363,7 +388,9 @@ class TestDetermineChannelMetrics:
         # kpis=None → default duration, min, max, mean (in order).
         ch = CalculatedChannel("a", TimeSeriesSelector(None) * 1.0, {"channel_name": "s"})
         fact = spark.createDataFrame([(1, ch.get_id(), 0, 2, 10.0)], schema=_FACT_SCHEMA)
-        out = CalculatedChannel.determine_channel_metrics(spark, [ch], fact, attribute_columns=[])
+        out = CalculatedChannel.determine_channel_metrics(
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
+        )
         assert out.columns[-4:] == ["duration", "min", "max", "mean"]
 
     def test_unknown_kpi_raises(self, spark):
@@ -371,5 +398,81 @@ class TestDetermineChannelMetrics:
         fact = spark.createDataFrame([(1, ch.get_id(), 0, 2, 10.0)], schema=_FACT_SCHEMA)
         with pytest.raises(ValueError, match="Unknown calculated-channel KPI"):
             CalculatedChannel.determine_channel_metrics(
-                spark, [ch], fact, attribute_columns=[], kpis=["bogus"]
+                spark,
+                [ch],
+                fact,
+                solver_config=_SOLVER_CONFIG,
+                attribute_columns=[],
+                kpis=["bogus"],
             )
+
+
+def _with_string_channel_id(schema: T.StructType) -> T.StructType:
+    """*schema* with only ``channel_id`` retyped to string, as for a string silver source."""
+    return T.StructType(
+        [
+            T.StructField(f.name, T.StringType(), f.nullable) if f.name == "channel_id" else f
+            for f in schema.fields
+        ]
+    )
+
+
+class TestStringChannelIds:
+    """String silver channel ids: the id, fact shaping, the dimension and the metrics."""
+
+    def _string_channel(self, name="power"):
+        ch = _channel(name=name, identity={"channel_name": name})
+        ch.set_channel_id_type(T.StringType())
+        return ch
+
+    def test_get_id_is_the_int_id_as_str(self):
+        int_id = _channel(name="power", identity={"channel_name": "power"}).get_id()
+        assert self._string_channel().get_id() == str(int_id)
+
+    def test_unsupported_type_raises(self):
+        with pytest.raises(ValueError, match="not implemented yet"):
+            _channel().set_channel_id_type(T.ShortType())
+
+    def test_dimension_channel_id_is_string(self, spark):
+        ch = self._string_channel()
+        dim = CalculatedChannel.determine_metadata_df(spark, [ch])
+        assert dim.schema["channel_id"].dataType == T.StringType()
+        assert [r["channel_id"] for r in dim.collect()] == [ch.get_id()]
+
+    @pytest.mark.parametrize("dtype", [T.IntegerType(), T.LongType()])
+    def test_dimension_channel_id_stays_long_for_integer_sources(self, spark, dtype):
+        ch = _channel()
+        ch.set_channel_id_type(dtype)
+        dim = CalculatedChannel.determine_metadata_df(spark, [ch])
+        assert dim.schema["channel_id"].dataType == T.LongType()
+        assert [r["channel_id"] for r in dim.collect()] == [ch.get_id()]
+
+    def test_shaping_filters_string_ids(self, spark):
+        ch = self._string_channel()
+        solved = spark.createDataFrame(
+            [
+                (1, ch.get_id(), 0, 1, 10.0, {"channel_name": "power"}),
+                (1, "Engine_Speed", 0, 1, 99.0, {"channel_name": "other"}),
+            ],
+            schema=_with_string_channel_id(_SOLVED_SCHEMA),
+        )
+        df = CalculatedChannel.determine_calculated_channels(
+            spark, [ch], solved_df=solved, solver_config=_SOLVER_CONFIG
+        )
+        assert df.schema["channel_id"].dataType == T.StringType()
+        assert {r["channel_id"] for r in df.collect()} == {ch.get_id()}
+
+    def test_metrics_join_identity_on_string_ids(self, spark):
+        ch = self._string_channel()
+        fact = spark.createDataFrame(
+            [(1, ch.get_id(), 0, 2, 10.0)], schema=_with_string_channel_id(_FACT_SCHEMA)
+        )
+        out = CalculatedChannel.determine_channel_metrics(
+            spark, [ch], fact, solver_config=_SOLVER_CONFIG, attribute_columns=[]
+        )
+        assert out.schema["channel_id"].dataType == T.StringType()
+        (row,) = out.collect()
+        assert row["channel_id"] == ch.get_id()
+        # The identity reached the row through the string-keyed join.
+        assert row["channel_name"] == "power"
+        assert row["mean"] == pytest.approx(10.0)

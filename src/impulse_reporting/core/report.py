@@ -6,7 +6,7 @@ from typing import Any
 from databricks.sdk import WorkspaceClient
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import StructType
+from pyspark.sql.types import DataType, StructType
 
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
@@ -135,6 +135,8 @@ class Report:
         self.channel_mapping_resolution_dimension_df = None
         self._is_incremental = None
         self._changed_channel_ids = {}
+        # Silver channel_id type, read once when the first calculated channel is added.
+        self._silver_channel_id_type: DataType | None = None
 
         if config:
             self.config = Report.load_config_from_dict(config)
@@ -493,6 +495,10 @@ class Report:
         """
         Add a calculated channel to the report.
 
+        The channel's ``channel_id`` is written in the type of the silver
+        ``channel_id`` column (a string for string silver ids), so the silver
+        ``channels`` schema is read once, when the first calculated channel is added.
+
         Parameters
         ----------
         channel : CalculatedChannel
@@ -501,9 +507,22 @@ class Report:
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If the silver ``channel_id`` column is not an integer, long or string column.
         """
-        self.calculated_channels.append(channel)
+        # Ids follow the silver channel_id type, so set it before anything reads get_id().
+        channel.set_channel_id_type(self._resolve_silver_channel_id_type())
         channel.set_report_id(self.report_id)
+        self.calculated_channels.append(channel)
+
+    def _resolve_silver_channel_id_type(self) -> DataType:
+        """Return the silver ``channel_id`` type, reading the channels schema once."""
+        if self._silver_channel_id_type is None:
+            self._silver_channel_id_type = self.solver.channel_id_type(self.spark, self.query)
+        return self._silver_channel_id_type
 
     def get_calculated_channels(self) -> list:
         """
@@ -744,7 +763,7 @@ class Report:
         self,
         changed_aggregation_ids: dict[str, list[int]],
         changed_event_ids: dict[str, list[int]],
-        changed_channel_ids: dict[str, list[int]] = None,
+        changed_channel_ids: dict[str, list[int | str]] = None,
     ):
         """
         Persist results using incremental strategy.
@@ -757,7 +776,7 @@ class Report:
             Mapping of aggregation type to list of visual_ids with changed definitions.
         changed_event_ids : dict[str, list[int]]
             Mapping of event type to list of event_ids with changed definitions.
-        changed_channel_ids : dict[str, list[int]], optional
+        changed_channel_ids : dict[str, list[int | str]], optional
             Mapping of channel type to list of channel_ids with changed definitions.
 
         Returns
@@ -1331,12 +1350,14 @@ class Report:
             changed_channels_by_type,
             ChannelType,
             changed_channel_solved_df,
+            solver_config=self.solver.config,
         )
         unchanged_channel_dfs = dispatch_calculated_channels(
             self.spark,
             unchanged_channels_by_type,
             ChannelType,
             unchanged_channel_solved_df,
+            solver_config=self.solver.config,
         )
         self.calculated_channel_dfs = merge_changed_unchanged(
             changed_channel_dfs, unchanged_channel_dfs
@@ -1361,6 +1382,7 @@ class Report:
                 channels_by_type,
                 changed_channel_dfs,
                 ChannelType,
+                solver_config=self.solver.config,
                 attribute_columns=cc.attribute_columns,
                 kpis=cc.kpis,
             )
@@ -1369,6 +1391,7 @@ class Report:
                 channels_by_type,
                 unchanged_channel_dfs,
                 ChannelType,
+                solver_config=self.solver.config,
                 attribute_columns=cc.attribute_columns,
                 kpis=cc.kpis,
             )

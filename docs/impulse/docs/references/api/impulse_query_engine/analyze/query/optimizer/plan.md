@@ -105,7 +105,7 @@ Matched by identity, not structure.
 ```python
 def native_targets(
     selections: Iterable[Any]
-) -> dict[int, dict[int, list[tuple[int, bool]]]] | None
+) -> dict[int, dict[int, list[tuple[int | str, bool]]]] | None
 ```
 
 Sources of calculated channels that are pushed down as a whole.

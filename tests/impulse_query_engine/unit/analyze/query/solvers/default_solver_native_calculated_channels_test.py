@@ -8,6 +8,7 @@ NaNs.
 
 import pandas as pd
 import pyspark.sql.functions as F
+import pyspark.sql.types as T
 import pytest
 from pyspark.sql import DataFrame
 
@@ -330,9 +331,28 @@ class TestNativeCalculatedChannels:
         pd.testing.assert_frame_equal(by_channel[0], by_channel[1], check_exact=True)
 
 
-@pytest.mark.parametrize("channel_id_type", ["short", "string"])
+def _kvs_db_with_channel_id(spark, ws, channel_id_type=None) -> MeasurementDB:
+    """The key-value-store tables, with ``channel_id`` cast to *channel_id_type* if given."""
+    tables = {
+        name: spark.read.table(f"{_KVS_SCHEMA}.{name}")
+        for name in ("container_tags", "container_metrics", "channel_metrics", "channels")
+    }
+    if channel_id_type is not None:
+        for name in ("channel_metrics", "channels"):
+            tables[name] = tables[name].withColumn(
+                "channel_id", F.col("channel_id").cast(channel_id_type)
+            )
+    return MeasurementDB(MeasurementDBConfig.for_debug(tables), ws=ws)
+
+
+def _resampled_rpm(q):
+    rpm = q.channel(channel_name="Engine RPM")
+    return [CalculatedChannel(rpm.resample(RATE), {"channel_name": "rpm"})]
+
+
+@pytest.mark.parametrize("channel_id_type", ["short", "double"])
 @pytest.mark.parametrize("enable_pushdown", [False, True])
-def test_channel_id_must_be_integer_or_long(
+def test_unsupported_channel_id_type_raises_before_prelude(
     spark,
     setup_key_value_store_db,
     mock_workspace_client,
@@ -345,19 +365,31 @@ def test_channel_id_must_be_integer_or_long(
 
     # The check reads only the schema, before the prelude runs its first Spark job.
     monkeypatch.setattr(DefaultSolver, "_prepare_channels_join", _prelude)
-    tables = {
-        name: spark.read.table(f"{_KVS_SCHEMA}.{name}")
-        for name in ("container_tags", "container_metrics", "channel_metrics", "channels")
-    }
-    for name in ("channel_metrics", "channels"):
-        tables[name] = tables[name].withColumn(
-            "channel_id", F.col("channel_id").cast(channel_id_type)
-        )
-    db = MeasurementDB(MeasurementDBConfig.for_debug(tables), ws=mock_workspace_client)
+    db = _kvs_db_with_channel_id(spark, mock_workspace_client, channel_id_type)
 
-    def channels(q):
-        rpm = q.channel(channel_name="Engine RPM")
-        return [CalculatedChannel(rpm.resample(RATE), {"channel_name": "rpm"})]
+    with pytest.raises(ValueError, match="not implemented yet"):
+        _solve(spark, db, _resampled_rpm, enable_pushdown, config=_kvs_config())
 
-    with pytest.raises(ValueError, match="integer or long channel_id"):
-        _solve(spark, db, channels, enable_pushdown, config=_kvs_config())
+
+def test_string_channel_id_matches_long_source(
+    spark, setup_key_value_store_db, mock_workspace_client, udf_calls
+):
+    """String silver ids give the long-source rows, with the id as a string, on both paths."""
+    string_db = _kvs_db_with_channel_id(spark, mock_workspace_client, "string")
+    string_rows, native = _solve_both(
+        spark, string_db, _resampled_rpm, udf_calls, config=_kvs_config()
+    )
+    # Pushdown off ran the pandas UDF, pushdown on solved natively; both agree.
+    assert udf_calls == [1, 0]
+    assert native.schema["channel_id"].dataType == T.StringType()
+
+    long_db = _kvs_db_with_channel_id(spark, mock_workspace_client)
+    long_rows = _rows(_solve(spark, long_db, _resampled_rpm, False, config=_kvs_config()))
+    (crc,) = set(long_rows["channel_id"])
+    assert pd.api.types.is_integer(crc)
+    assert set(string_rows["channel_id"]) == {str(crc)}
+    pd.testing.assert_frame_equal(
+        string_rows.drop(columns="channel_id"),
+        long_rows.drop(columns="channel_id"),
+        check_exact=True,
+    )
