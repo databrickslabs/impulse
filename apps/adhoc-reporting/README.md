@@ -51,3 +51,12 @@ make test smoke eval
 The script updates `impulse.lock`, replaces `skills/impulse/` from the tag with a checksum manifest, replaces the wheel in `wheels/` with the one from the GitHub release and lists the upstream commits since the previous pin. Pin released versions only; bump the pin after each framework release.
 
 Don't edit `skills/impulse/` by hand: edit the framework skills in the root `skills/` folder of this repo, and they reach the app with the next pin. `make check-skills`, which CI runs, fails if the copy differs from `skills/` at the pinned tag.
+
+## Releasing
+
+App releases are tags named `adhoc-reporting-vX.Y.Z` on `main`, separate from the framework's `vX.Y.Z` tags; the install docs point users to them. To release, pin the latest framework release as described above and merge it, then tag that commit on `main` once its app CI has passed:
+
+```
+git tag adhoc-reporting-vX.Y.Z <commit>
+git push origin adhoc-reporting-vX.Y.Z
+```

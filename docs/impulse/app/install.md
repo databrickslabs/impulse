@@ -16,7 +16,8 @@ git clone https://github.com/databrickslabs/impulse.git
 cd impulse/apps/adhoc-reporting
 ```
 
-Use `main` or check out a release tag (`git checkout vX.Y.Z`). Either way, `impulse.lock` pins the
+Use `main` or check out an app release tag (`git checkout adhoc-reporting-vX.Y.Z`); the app is
+released separately from the framework's `vX.Y.Z` tags. Either way, `impulse.lock` pins the
 Impulse release that report jobs install.
 
 ## 2. Deploy
@@ -38,8 +39,8 @@ The bundle has these variables:
 
 If the workspace only allows app deployments from Git, add `-t github` to the command, also for
 later updates. The app then deploys the checked-out commit from GitHub instead of the uploaded
-folder, so that commit must be in github.com/databrickslabs/impulse, for example a release tag. To
-switch an app that was deployed without `-t github`, first run
+folder, so that commit must be in github.com/databrickslabs/impulse, for example an app release
+tag. To switch an app that was deployed without `-t github`, first run
 `databricks bundle deployment bind impulse_app <app name> -t github --var warehouse_id=<warehouse id> -p <profile>`.
 
 ## 3. Grant the service principal access
@@ -66,8 +67,9 @@ Without Git and the CLI, create the app from GitHub in the workspace:
 1. Open **Databricks Apps** from the app switcher, click **Create app** and **Create a custom app**,
    and enter a name, for example `impulse-app`.
 2. Under **Configure Git repository**, enter `https://github.com/databrickslabs/impulse` with the
-   provider **GitHub**, a release tag with the reference type **Tag**, and the source code path
-   `apps/adhoc-reporting`. Click **Next: Configure**; **Create app** on this page skips the next step.
+   provider **GitHub**, an app release tag `adhoc-reporting-vX.Y.Z` with the reference type
+   **Tag**, and the source code path `apps/adhoc-reporting`. Click **Next: Configure**; **Create
+   app** on this page skips the next step.
 3. Under **Configure**, add the resource **SQL warehouse** with the permission **Can use** and keep
    its resource key `sql-warehouse`. Add the user authorization scopes `sql`, `workspace.workspace`,
    `model-serving`, `catalog.catalogs:read`, `catalog.schemas:read` and `catalog.tables:read`.
@@ -102,8 +104,8 @@ meaning, and tests the configuration against a schema with the admin's permissio
 
 ## Upgrade
 
-Pull the new version or check out a newer release tag and run the deploy command again. For an app
-installed from the UI, open the menu next to **Deploy** on the app's page, choose **Deploy using a
-different source**, and deploy the new tag from Git with the source code path
+Pull the new version or check out a newer app release tag and run the deploy command again. For an
+app installed from the UI, open the menu next to **Deploy** on the app's page, choose **Deploy
+using a different source**, and deploy the new tag from Git with the source code path
 `apps/adhoc-reporting`. Reports are stored in each user's workspace folder and keep working; each
 report job uses the Impulse version pinned by the deployed app.
