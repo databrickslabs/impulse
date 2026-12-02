@@ -1,5 +1,5 @@
 import { Check, Flag, Plus, Search, Trash2, Waves } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../../api";
 import { channelLabel, renameEvent, renameSignal, signalUses } from "../../edits";
 import { useAsync } from "../../hooks";
@@ -9,6 +9,7 @@ import type { Channel, ChannelSignal, ReportEvent, Signal } from "../../types";
 import { Banner, Empty, NameInput, Problems, SkeletonRows, StepHead, TextInput, useSlow } from "../ui";
 
 const LIMIT = 200;
+const NO_CHANNELS: Channel[] = [];
 
 function ChannelPicker() {
   const { spec, update } = useReport();
@@ -18,11 +19,18 @@ function ChannelPicker() {
   const slow = useSlow(channels.loading);
   const [query, setQuery] = useState("");
   const added = new Set(spec.signals.flatMap((s) => (s.kind === "channel" ? [channelLabel(s.channel)] : [])));
-  const all = channels.data?.channels ?? [];
+  const all = channels.data?.channels ?? NO_CHANNELS;
   const needle = query.trim().toLowerCase();
-  const named = (c: Channel) => channelLabel(c.channel).toLowerCase().includes(needle);
-  const described = (c: Channel) => !named(c) && c.description.toLowerCase().includes(needle);
-  const matches = needle ? [...all.filter(named), ...all.filter(described)] : all;
+  const matches = useMemo(() => {
+    if (!needle) return all;
+    const byName: Channel[] = [];
+    const byDescription: Channel[] = [];
+    for (const c of all) {
+      if (channelLabel(c.channel).toLowerCase().includes(needle)) byName.push(c);
+      else if (c.description.toLowerCase().includes(needle)) byDescription.push(c);
+    }
+    return [...byName, ...byDescription];
+  }, [all, needle]);
   const recordings = Math.max(0, ...all.map((c) => c.containers));
 
   const add = (c: Channel) =>

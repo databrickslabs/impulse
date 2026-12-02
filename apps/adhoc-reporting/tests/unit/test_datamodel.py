@@ -104,15 +104,8 @@ def test_reference_documents_every_setting():
 
 
 def wide_source(metric_columns: list[str]) -> Source:
-    return Source(
-        catalog="c",
-        schema="s",
-        tables={**TABLES, "container_tags": None, "channel_tags": None},
-        columns={"channel_metrics": metric_columns},
-        data_type="RLE",
-        uut_source="column",
-        uut_key="vehicle_key",
-        issues=[],
+    return source("column").model_copy(
+        update={"tables": {**TABLES, "container_tags": None, "channel_tags": None}, "columns": {"channel_metrics": metric_columns}}
     )
 
 

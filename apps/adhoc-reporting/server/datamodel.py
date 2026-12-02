@@ -430,13 +430,21 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
     containers = _containers(model, source, uuts, window, params)
     identity = model.channel_identity
     aliases = [f"i{i}" for i in range(len(identity))]
-    unit = model.unit_key if model.unit_key and model.unit_key not in identity else None
-    desc = model.description_key if model.description_key and model.description_key not in (*identity, unit) else None
     metric_columns = source.columns.get("channel_metrics", [])
+    tags = bool(source.tables.get("channel_tags"))
+    # Optional per-channel attributes: (tag key or channel_metrics column, alias in x, aggregate over recordings).
+    extras = [
+        (key, alias, aggregate)
+        for key, alias, aggregate in (
+            (model.unit_key, "u", "FIRST(x.u, true) AS unit"),
+            (model.description_key, "d", "MAX_BY(x.d, LENGTH(x.d)) AS description"),
+        )
+        if key and key not in identity and (tags or key in metric_columns)
+    ]
 
-    if source.tables.get("channel_tags"):
-        keys = [*identity, *([unit] if unit else []), *([desc] if desc else [])]
-        names = [*aliases, *(["u"] if unit else []), *(["d"] if desc else [])]
+    if tags:
+        keys = [*identity, *(k for k, _, _ in extras)]
+        names = [*aliases, *(a for _, a, _ in extras)]
         for i, k in enumerate(keys):
             params[f"k{i}"] = k
         key, value = col("channel_tags", "key"), col("channel_tags", "value")
@@ -448,14 +456,12 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
             f"WHERE {' AND '.join(where)} GROUP BY 1, 2"
         )
     else:
-        unit_column = unit if unit and unit in metric_columns else None
-        selected = ", ".join(f"CAST(m.{col('channel_metrics', k)} AS STRING) AS {a}" for k, a in zip(identity, aliases))
-        if unit_column:
-            selected += f", CAST(m.{sql.ident(unit_column)} AS STRING) AS u"
-        unit = unit_column
-        desc = desc if desc and desc in metric_columns else None
-        if desc:
-            selected += f", CAST(m.{sql.ident(desc)} AS STRING) AS d"
+        selected = ", ".join(
+            [
+                *(f"CAST(m.{col('channel_metrics', k)} AS STRING) AS {a}" for k, a in zip(identity, aliases)),
+                *(f"CAST(m.{sql.ident(k)} AS STRING) AS {a}" for k, a, _ in extras),
+            ]
+        )
         where = _where(model, "channel_metrics", "m", params)
         tagged = (
             f"SELECT m.{col('channel_metrics', 'container_id')} AS container_id, m.{col('channel_metrics', 'channel_id')} AS channel_id, {selected} "
@@ -471,11 +477,7 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
             f" AND m.{col('channel_metrics', 'channel_id')} = x.channel_id"
         )
     filters = [f"x.{a} IS NOT NULL" for a in aliases]
-    columns = [*(f"x.{a}" for a in aliases), "COUNT(DISTINCT x.container_id) AS containers"]
-    if unit:
-        columns.append("FIRST(x.u, true) AS unit")
-    if desc:
-        columns.append("MAX_BY(x.d, LENGTH(x.d)) AS description")
+    columns = [*(f"x.{a}" for a in aliases), "COUNT(DISTINCT x.container_id) AS containers", *(aggregate for _, _, aggregate in extras)]
     if stats:
         columns += ["MIN(m.`min`) AS min", "MAX(m.`max`) AS max"]
     statement = (

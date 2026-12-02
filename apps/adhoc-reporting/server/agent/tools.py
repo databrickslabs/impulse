@@ -421,11 +421,10 @@ def search_channels(ctx: Context, args: SearchArgs) -> dict:
     def found(text: str) -> bool:
         return any(all(w in text.lower() for w in words) for words in alternatives)
 
+    matches = rows
     if alternatives:
-        by_name = [r for r in rows if found(r["label"])]
-        matches = by_name + [r for r in rows if not found(r["label"]) and found(r.get("description", ""))]
-    else:
-        matches = rows
+        # Name matches first, then description-only matches; sorted() is stable.
+        matches = sorted((r for r in rows if found(r["label"]) or found(r["description"])), key=lambda r: not found(r["label"]))
     if not matches and alternatives:
         labels = [r["label"] for r in rows]
         close = difflib.get_close_matches(args.query, labels, n=8, cutoff=0.3)
@@ -437,7 +436,7 @@ def search_channels(ctx: Context, args: SearchArgs) -> dict:
         "matches": [
             {
                 "channel": r["channel"],
-                **({"description": datamodel.shorten(r["description"], SEARCH_DESCRIPTION)} if r.get("description") else {}),
+                "description": datamodel.shorten(r["description"], SEARCH_DESCRIPTION),
                 "unit": r["unit"],
                 "recordings": r["containers"],
                 "min": r["min"],
@@ -489,7 +488,7 @@ def add_channel_signals(ctx: Context, args: ChannelArgs) -> dict:
                 "name": name,
                 "channel": match["channel"],
                 "unit": pick.unit or match["unit"],
-                "desc": match.get("description", ""),
+                "desc": match["description"],
                 "min": match["min"],
                 "max": match["max"],
             }

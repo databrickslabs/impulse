@@ -61,8 +61,9 @@ def test_clip_marks_truncation():
     assert clip("abcdef", 3) == "abc [truncated]"
 
 
-def test_uut_tools_scale_to_large_fleets(monkeypatch):
-    rows = [{"id": f"v{i:03}", "containers": 1, "first": "2026-01-01 00:00:00", "last": "2026-01-02 00:00:00"} for i in range(120)]
+@pytest.fixture
+def saved(monkeypatch):
+    """A report spec the tools read and change in memory instead of in the workspace."""
     saved = {"spec": ReportSpec(name="r")}
 
     def change(ctx, mutate):
@@ -72,9 +73,14 @@ def test_uut_tools_scale_to_large_fleets(monkeypatch):
         return saved["spec"]
 
     monkeypatch.setattr(tools, "_spec", lambda ctx: saved["spec"])
+    monkeypatch.setattr(tools, "_change", change)
+    return saved
+
+
+def test_uut_tools_scale_to_large_fleets(monkeypatch, saved):
+    rows = [{"id": f"v{i:03}", "containers": 1, "first": "2026-01-01 00:00:00", "last": "2026-01-02 00:00:00"} for i in range(120)]
     monkeypatch.setattr(tools, "_source", lambda ctx, spec: (None, SimpleNamespace(issues=[])))
     monkeypatch.setattr(tools.datamodel, "uuts", lambda user, model, found: rows)
-    monkeypatch.setattr(tools, "_change", change)
 
     listed = tools.list_uuts(CTX, tools.UutQuery())
     assert (listed["total"], len(listed["uuts"]), listed["more"]) == (120, tools.MAX_ROWS, 120 - tools.MAX_ROWS)
@@ -88,7 +94,7 @@ def test_uut_tools_scale_to_large_fleets(monkeypatch):
         tools.set_uuts(CTX, tools.UutArgs(uuts=["v001", "x"]))
 
 
-def test_channel_search_uses_descriptions(monkeypatch):
+def test_channel_search_uses_descriptions(monkeypatch, saved):
     rows = [
         {"channel": {"channel_name": name}, "label": name, "description": desc, "unit": unit, "containers": 3, "min": 0.0, "max": 1.0}
         for name, desc, unit in [
@@ -97,17 +103,7 @@ def test_channel_search_uses_descriptions(monkeypatch):
             ("MAP_Ems", "Manifold Absolute Pressure " + "x" * 300, "kPa"),
         ]
     ]
-    saved = {"spec": ReportSpec(name="r")}
-
-    def change(ctx, mutate):
-        data = saved["spec"].dump()
-        mutate(data)
-        saved["spec"] = ReportSpec.model_validate(data)
-        return saved["spec"]
-
-    monkeypatch.setattr(tools, "_spec", lambda ctx: saved["spec"])
     monkeypatch.setattr(tools, "_channels", lambda ctx, spec: rows)
-    monkeypatch.setattr(tools, "_change", change)
 
     found = tools.search_channels(CTX, tools.SearchArgs(query="setpoint"))
     assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Fu_pRailSet"]
@@ -115,7 +111,7 @@ def test_channel_search_uses_descriptions(monkeypatch):
 
     found = tools.search_channels(CTX, tools.SearchArgs(query="pressure"))
     assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Rail_pressure_raw", "Fu_pRailSet", "MAP_Ems"]
-    assert "description" not in found["matches"][0]
+    assert found["matches"][0]["description"] == ""
     assert len(found["matches"][2]["description"]) == tools.SEARCH_DESCRIPTION and found["matches"][2]["description"].endswith("…")
 
     tools.add_channel_signals(CTX, tools.ChannelArgs(channels=[tools.ChannelPick(channel="Fu_pRailSet", name="rail_p")]))
