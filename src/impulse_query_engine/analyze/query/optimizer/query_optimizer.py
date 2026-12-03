@@ -116,13 +116,28 @@ class QueryOptimizer:
 
 
 def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownContext) -> bool:
-    """Whether the pipeline can compute *pushdown* for *node* on the channel data."""
-    if pushdown.source is not None:
-        # Computing on another pushdown's result needs a pipeline stage per rule.
+    """Whether the pipeline can compute *pushdown* for *node* on the channel data.
+
+    The pipeline computes chains on one channel (:attr:`Pushdown.chain`): the
+    producer's pass, with the row-local steps of the links above it applied to its
+    rows; only the last link may finish them.
+    """
+    chain = pushdown.chain
+    if chain is None:
+        # Several sources need their channels synchronized, which no pass does yet.
         return False
-    if any(s.selector_id != pushdown.selector.selector_id for s in pushdown.consumed):
+    sid = pushdown.selector.selector_id
+    if any(s.selector_id != sid for s in pushdown.consumed):
         return False
-    return pushdown.rule.supports(pushdown, context) and _has_result_type(node, pushdown)
+    if any(link.selector.selector_id != sid for link in chain):
+        return False
+    if not all(link.rule.has_step(link) for link in chain[1:]):
+        return False
+    if any(link.rule.finishes for link in chain[:-1]):
+        return False
+    return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
+        node, pushdown
+    )
 
 
 def _has_result_type(node: TimeSeriesExpression, pushdown: Pushdown) -> bool:

@@ -1,0 +1,141 @@
+# pylint: disable=missing-function-docstring
+"""Chains: a producer's pass with the row-local steps of the links above it.
+
+The test-only :class:`ScaleRule` is a step only, so these tests cover the chain
+mechanism itself, independently of the built-in rules.
+"""
+
+import numpy as np
+import numpy.testing as nptest
+import pyspark.sql.types as T
+import pytest
+
+from impulse_query_engine.analyze.query.optimizer import (
+    Classifier,
+    ConditionPushdownRule,
+    Pushdown,
+    PushdownContext,
+    QueryOptimizer,
+    ResamplePushdownRule,
+)
+from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
+from tests.conftest import spark
+from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test import (
+    _X,
+    _assert_parity,
+    _evaluate,
+)
+from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
+    DiffRule,
+    OffsetRule,
+    ScaleRule,
+    random_series,
+    run,
+)
+
+_CH = 7
+_LONG = PushdownContext(T.LongType(), T.LongType())
+_RULES = [ResamplePushdownRule(), ScaleRule(), ConditionPushdownRule()]
+
+
+def _series(seed: int, sizes=(1, 2, 30, 45)) -> dict:
+    rng = np.random.default_rng(seed)
+    return {cid: random_series(rng, n) for cid, n in enumerate(sizes)}
+
+
+def _assert_scaled(result, scaled_vid, source_vid, factor):
+    for (cid, ch, vid), source in result.items():
+        if vid != source_vid:
+            continue
+        scaled = result[(cid, ch, scaled_vid)]
+        nptest.assert_array_equal(scaled.tstarts, source.tstarts)
+        nptest.assert_array_equal(scaled.tends, source.tends)
+        nptest.assert_array_equal(scaled.values, source.values * factor)
+
+
+@pytest.mark.parametrize("chunk_size", [None, 2])
+def test_step_on_an_ordered_producer(spark, chunk_size):
+    diff = Pushdown(rule=DiffRule(), selector=_X, params=(), consumed=(_X,))
+    scaled = ScaleRule().pushdown(diff, -2.5)
+    series = {(cid, _CH, vid): s for cid, s in _series(3).items() for vid in (1, 2)}
+    result = run(spark, series, {1: scaled, 2: diff}, chunk_size=chunk_size, include_raw=False)
+    assert {vid for _, _, vid in result} == {1, 2}
+    _assert_scaled(result, scaled_vid=1, source_vid=2, factor=-2.5)
+
+
+def test_step_on_a_per_sample_producer_runs_in_the_row_branch(spark):
+    offset = Pushdown(rule=OffsetRule(), selector=_X, params=(("offset", 1.0),), consumed=(_X,))
+    scaled = ScaleRule().pushdown(offset, 3.0)
+    series = {(cid, _CH, vid): s for cid, s in _series(5).items() for vid in (0, 1, 2)}
+    result = run(spark, series, {1: scaled, 2: offset})
+    _assert_scaled(result, scaled_vid=1, source_vid=2, factor=3.0)
+    # The raw rows pass unchanged.
+    for (cid, ch, vid), raw in result.items():
+        if vid == 0:
+            nptest.assert_array_equal(result[(cid, ch, 2)].values, raw.values + 1.0)
+
+
+@pytest.mark.parametrize("chunk_rows", [None, 1, 3])
+def test_two_steps_then_the_finishing_pass(spark, chunk_rows):
+    # resample -> scale -> condition: the condition steps on the scaled resampled rows,
+    # then merges them.
+    expr = (_X.resample(2) * -1.0) > -1.5
+    outcome = _evaluate(spark, expr, _series(7), chunk_rows=chunk_rows, rules=_RULES)
+    (pushdown,) = outcome.plan.pushdowns_by_variant.values()
+    assert [link.rule.name for link in pushdown.chain] == ["resample", "scale", "condition"]
+    _assert_parity(outcome, str(chunk_rows))
+
+
+def test_steps_compose_with_plain_variants_of_the_channel(spark):
+    # The resample on its own, the comparison on it and on its scaled rows share the
+    # resample's pass; each variant gets its own steps.
+    exprs = [_X.resample(2), _X.resample(2) > 1, (_X.resample(2) * 2.0) > 1]
+    plan = QueryOptimizer(_RULES).optimize([e.alias(f"s{i}") for i, e in enumerate(exprs)], _LONG)
+    chains = [[link.rule.name for link in p.chain] for p in plan.pushdowns_by_variant.values()]
+    assert chains == [["resample"], ["resample", "condition"], ["resample", "scale", "condition"]]
+    ((rule, variants),) = plan.variants_by_producer()
+    assert rule.name == "resample" and sorted(variants) == [1, 2, 3]
+    for expr in exprs[1:]:
+        _assert_parity(_evaluate(spark, expr, _series(11), chunk_rows=3, rules=_RULES), str(expr))
+
+
+class TestAcceptance:
+    def test_chain_of_steps_is_accepted(self):
+        expr = (_X.resample(2) * 2.0) > 1
+        pushdown = Classifier(_RULES)(expr)
+        assert _accepted(expr, pushdown, _LONG)
+
+    def test_unsupported_link_rejects_the_chain(self):
+        # The resample cannot grid a fractional rate on integral times.
+        expr = _X.resample(2.5) > 1
+        assert not _accepted(expr, Classifier(_RULES)(expr), _LONG)
+
+    def test_link_without_a_step_rejects_the_chain(self):
+        resampled = Classifier(_RULES)(_X.resample(2))
+        no_step = Pushdown(
+            rule=ResamplePushdownRule(),
+            selector=_X,
+            params=(("sample_rate", 1.0),),
+            consumed=(_X,),
+            sources=(resampled,),
+        )
+        # A node of the pushdown's result type, so only the missing step rejects it.
+        assert not _accepted(_X.resample(1), no_step, _LONG)
+
+    def test_only_the_last_link_may_finish(self):
+        # A step above a comparison would run before the comparison's finishing pass.
+        condition = Classifier(_RULES)(_X > 1)
+        above = Pushdown(
+            rule=ConditionPushdownRule(),
+            selector=_X,
+            params=condition.params,
+            consumed=(_X,),
+            sources=(condition,),
+        )
+        # A node of the pushdown's result type, so only the finishing link rejects it.
+        assert ConditionPushdownRule().has_step(above)
+        assert not _accepted(_X > 2, above, _LONG)
+
+    def test_scale_of_a_comparison_is_not_matched(self):
+        # Its rows are intervals, not samples (emits_result_rows).
+        assert Classifier(_RULES)((_X > 1) * 2.0) is None

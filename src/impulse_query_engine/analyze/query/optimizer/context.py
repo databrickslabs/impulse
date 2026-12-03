@@ -333,6 +333,34 @@ class SeriesContext:
         return F.col(BLOCK_END)
 
 
+class StepContext:
+    """What a rule's row-local :meth:`~.pushdown.PushdownRule.step` sees besides its rows.
+
+    Parameters
+    ----------
+    converts : bool
+        Whether the step computes on converted values (its rule's
+        :meth:`~.pushdown.PushdownRule.needs_factor`) and the rows carry the
+        channel's conversion factor (:data:`FACTOR_COL`).
+    """
+
+    def __init__(self, converts: bool):
+        self._converts = converts
+
+    def converted(self, value: Column) -> Column:
+        """*value* (an emitted row's) as the UDF's cache converts the channel's values.
+
+        Multiplied by the channel's conversion factor where the step's rule
+        :meth:`~.pushdown.PushdownRule.needs_factor`, unless the factor is null or
+        NaN; otherwise *value* unchanged.
+        """
+        if not self._converts:
+            return value
+        return converted(value, F.col(FACTOR_COL).cast("double"), F.lit(True))
+
+    element = staticmethod(element)
+
+
 #: Columns of the finishing pass, shared by all finishing rules.
 ROW_TS, ROW_TE, ROW_VALUE = "_pd_row_ts", "_pd_row_te", "_pd_row_value"
 ROW_PREV_TS, ROW_PREV_TE, ROW_PREV_VALUE = (

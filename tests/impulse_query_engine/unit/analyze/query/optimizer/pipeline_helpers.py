@@ -1,5 +1,6 @@
 """Helpers for pushdown pipeline tests: a runner and test-only rules."""
 
+import operator
 from collections.abc import Callable
 
 import numpy as np
@@ -20,6 +21,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownPlan,
     PushdownRule,
     SeriesContext,
+    StepContext,
     apply_pushdowns,
 )
 from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
@@ -185,6 +187,56 @@ class OffsetRule(_SampleRows, PushdownRule):
 
     def emit(self, ctx: SeriesContext) -> Column:
         return F.array(ctx.element(value=ctx.value + ctx.param("offset")))
+
+
+class ScaleRule(_SampleRows, PushdownRule):
+    """Test-only row-local ``x * factor`` on a pushed ``x`` whose rows are its samples.
+
+    Only a step (:meth:`PushdownRule.step`): it never reads a channel's samples itself.
+    """
+
+    name = "scale"
+
+    def match(self, node, operand):
+        if (
+            type(node) is not TimeSeriesOp
+            or node.optype != "builtin"
+            or node.operation is not operator.mul
+            or len(node.args) != 2
+            or node.kwargs
+        ):
+            return None
+        series, factor = node.args
+        source = operand(series)
+        if (
+            isinstance(factor, bool)
+            or not isinstance(factor, (int, float))
+            or not isinstance(source, Pushdown)
+            or not source.rule.emits_result_rows(source)
+        ):
+            return None
+        return self.pushdown(source, float(factor))
+
+    def has_step(self, pushdown):
+        return True
+
+    def step(self, pushdown, rows: Column, ctx: StepContext) -> Column:
+        factor = F.lit(dict(pushdown.params)["factor"])
+        return F.transform(
+            rows, lambda e: ctx.element(e["tstart"], e["tend"], e["value"] * factor)
+        )
+
+    def emit(self, ctx: SeriesContext) -> Column:
+        raise AssertionError("scale only runs as a step")
+
+    def pushdown(self, source: Pushdown, factor: float) -> Pushdown:
+        return Pushdown(
+            rule=self,
+            selector=source.selector,
+            params=(("factor", factor),),
+            consumed=source.consumed,
+            sources=(source,),
+        )
 
 
 class ProbeRule(_SampleRows, PushdownRule):

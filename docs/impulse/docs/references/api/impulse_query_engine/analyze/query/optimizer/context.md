@@ -315,6 +315,31 @@ def block_end() -> Column
 ``nanmax`` of the ``tend`` values of the sample's block (kept samples only).
 
 
+## StepContext
+
+```python
+class StepContext()
+```
+
+What a rule's row-local :meth:`~.pushdown.PushdownRule.step` sees besides its rows.
+
+**Arguments**:
+
+- `converts` (`bool`): Whether the step computes on converted values (its rule's
+:meth:`~.pushdown.PushdownRule.needs_factor`) and the rows carry the
+channel's conversion factor (:data:`FACTOR_COL`).
+
+#### converted
+
+```python
+def converted(value: Column) -> Column
+```
+
+*value* (an emitted row's) as the UDF's cache converts the channel's values.
+
+Multiplied by the channel's conversion factor where the step's rule
+
+
 ## RowsContext
 
 ```python

@@ -66,7 +66,9 @@ own runs, on its own series.
 
 **Arguments**:
 
-- `rules` (`Sequence of (PushdownRule, Mapping[int, Pushdown])`): Ordered rules with their variants in this solve.
+- `rules` (`Sequence of (PushdownRule, Mapping[int, Pushdown])`): Producer rules with their variants in this solve: each variant's pushdown is
+its chain (:attr:`~.pushdown.Pushdown.chain`), whose first link is the
+rule's.
 - `config` (`SolverConfig`): Provides the internal column names.
 - `chunk_rows` (`int`): Average number of rows per chunk of a channel, counting a sample once per variant.
 

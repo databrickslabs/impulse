@@ -19,7 +19,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 )
 from impulse_query_engine.model.series.intervals import Intervals
 
-from .context import RowsContext, SeriesContext, nan_to_null
+from .context import RowsContext, SeriesContext, StepContext, nan_to_null
 from .pushdown import (
     VALUE_TYPES,
     Operand,
@@ -52,8 +52,9 @@ _FLIPPED = {"gt": "lt", "ge": "le", "lt": "gt", "le": "ge", "eq": "eq", "ne": "n
 class ConditionPushdownRule(PushdownRule):
     """Pushes ``channel op scalar`` (``>``, ``>=``, ``<``, ``<=``, ``==``, ``!=``) down to Spark.
 
-    The channel is a continuous physical or aliased selection; the scalar may come
-    first (``500 < rpm``).  The result is what pandas computes,
+    The series is a continuous physical or aliased selection, or a pushdown whose
+    derived rows are its samples (e.g. ``rpm.resample(1e6) > 4000``); the scalar may
+    come first (``500 < rpm``).  The result is what pandas computes,
     ``Intervals(tstarts[holds], tends[holds], merge_overlaps=True)``: the samples
     where the comparison holds, merged where one starts at or before the previous
     one's ``tend``.  Comparisons follow numpy: NaN and null values satisfy only
@@ -72,6 +73,10 @@ class ConditionPushdownRule(PushdownRule):
        comparisons pandas makes between their samples, including its rules for a
        trailing zero-duration interval and for dropping empty intervals.
 
+    On a pushdown, the comparison is a row-local :meth:`step` on the rows its
+    source emits, in the source's pass: the rows where it holds go to the merge as
+    pieces of their own.  The source's limits apply as well.
+
     Exact unless two selected samples share a ``tstart``: Spark orders them by
     ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'
     merge depends on the order.
@@ -82,43 +87,27 @@ class ConditionPushdownRule(PushdownRule):
     finishes = True
 
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
-        if (
-            type(node) is not TimeSeriesOp
-            or node.optype != "builtin"
-            or node.kwargs
-            or len(node.args) != 2
-            or not callable(node.operation)
-        ):
+        comparison = _comparison(node)
+        if comparison is None:
             return None
-        op = _OP_NAMES.get(node.operation)
-        if op is None:
-            return None
-        first, second = node.args
-        if isinstance(first, TimeSeriesExpression) and not isinstance(
-            second, TimeSeriesExpression
-        ):
-            series, other = first, second
-        elif isinstance(second, TimeSeriesExpression) and not isinstance(
-            first, TimeSeriesExpression
-        ):
-            series, other, op = second, first, _FLIPPED[op]
+        series, op, threshold = comparison
+        classified = operand(series)
+        if isinstance(classified, TimeSeriesSelector):
+            selector, consumed, sources = classified, (classified,), ()
+        elif isinstance(classified, Pushdown) and classified.rule.emits_result_rows(classified):
+            # Computed on the source's rows (step).
+            selector, consumed, sources = classified.selector, classified.consumed, (classified,)
         else:
-            return None
-        threshold = real_scalar(other)
-        selector = operand(series)
-        if threshold is None or not isinstance(selector, TimeSeriesSelector):
             return None
         if selector.series_type is not SeriesType.CONTINUOUS:
             return None
-        # One NaN object, so equal comparisons have equal variant keys.
-        if math.isnan(threshold):
-            threshold = math.nan
         return Pushdown(
             rule=self,
             selector=selector,
             # The alias flag is part of the variant key: the selector id ignores it.
             params=((_OP, op), (_THRESHOLD, threshold), (_ALIAS, bool(selector.uses_alias))),
-            consumed=(selector,),
+            consumed=consumed,
+            sources=sources,
         )
 
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
@@ -164,6 +153,16 @@ class ConditionPushdownRule(PushdownRule):
     def emit(self, ctx: SeriesContext) -> Column:
         # The piece ends at its last sample's own tend.
         return F.array(ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None)))
+
+    # --- on a source's rows -----------------------------------------------------------
+
+    def has_step(self, pushdown: Pushdown) -> bool:
+        return True
+
+    def step(self, pushdown: Pushdown, rows: Column, ctx: StepContext) -> Column:
+        # The rows where the comparison holds, each a piece of its own for the merge.
+        held = F.filter(rows, lambda e: _holds(pushdown, ctx.converted(e["value"])))
+        return F.transform(held, lambda e: ctx.element(tstart=e["tstart"], tend=e["tend"]))
 
     # --- pass 2: merge ---------------------------------------------------------------
 
@@ -214,6 +213,36 @@ class ConditionPushdownRule(PushdownRule):
         return F.transform(
             rows, lambda r: F.array(nan_to_null(r["tstart"]), nan_to_null(r["tend"]))
         )
+
+
+def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, float] | None:
+    """``(series, op, threshold)`` if *node* compares a series with a real scalar.
+
+    A scalar first (``500 < rpm``) is flipped to the series first.  NaN thresholds
+    are one NaN object, so equal comparisons have equal variant keys.
+    """
+    if (
+        type(node) is not TimeSeriesOp
+        or node.optype != "builtin"
+        or node.kwargs
+        or len(node.args) != 2
+        or not callable(node.operation)
+    ):
+        return None
+    op = _OP_NAMES.get(node.operation)
+    if op is None:
+        return None
+    first, second = node.args
+    if isinstance(first, TimeSeriesExpression) and not isinstance(second, TimeSeriesExpression):
+        series, other = first, second
+    elif isinstance(second, TimeSeriesExpression) and not isinstance(first, TimeSeriesExpression):
+        series, other, op = second, first, _FLIPPED[op]
+    else:
+        return None
+    threshold = real_scalar(other)
+    if threshold is None:
+        return None
+    return series, op, math.nan if math.isnan(threshold) else threshold
 
 
 def _holds(pushdown: Pushdown, value: Column) -> Column:

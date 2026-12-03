@@ -1,5 +1,13 @@
 from .condition_rule import ConditionPushdownRule
-from .context import ELEMENT_TYPE, RowsContext, Run, RunBreak, Sample, SeriesContext
+from .context import (
+    ELEMENT_TYPE,
+    RowsContext,
+    Run,
+    RunBreak,
+    Sample,
+    SeriesContext,
+    StepContext,
+)
 from .pipeline import (
     CHUNK_ROWS,
     SeriesPipeline,
@@ -48,6 +56,7 @@ __all__ = [
     "Sample",
     "SeriesContext",
     "SeriesPipeline",
+    "StepContext",
     "apply_pushdowns",
     "builtin_rules",
     "default_rules",

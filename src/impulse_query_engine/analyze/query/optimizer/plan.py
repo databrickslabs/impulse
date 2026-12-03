@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,8 +79,8 @@ class PushdownPlan:
         Raises
         ------
         ValueError
-            If a pushdown computes on another pushdown's result (``source``),
-            which the pipeline cannot compute.
+            If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
+            cannot compute a pushdown with several sources.
         """
         variant_ids: dict[tuple, int] = {}
         pushdowns_by_variant: dict[int, Pushdown] = {}
@@ -88,8 +88,8 @@ class PushdownPlan:
         by_node: dict[int, tuple[Pushdown, int]] = {}
         pushed_nodes: list[PushedNode] = []
         for node, pushdown in nodes:
-            if pushdown.source is not None:
-                raise ValueError(f"pushdown {pushdown.describe()} has a source")
+            if pushdown.chain is None:
+                raise ValueError(f"pushdown {pushdown.describe()} has several sources")
             key = pushdown.variant_key
             if key not in variant_ids:
                 variant_ids[key] = len(variant_ids) + 1
@@ -123,7 +123,7 @@ class PushdownPlan:
         return frozenset(self.variants_by_selector)
 
     def variants_by_rule(self) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-        """Group the variants by the rule that computes them.
+        """Group the variants by the rule that computes their result (a chain's last link).
 
         Raises
         ------
@@ -131,14 +131,21 @@ class PushdownPlan:
             If two different rules share a name: their pipeline columns would
             collide.
         """
-        groups: dict[str, tuple[PushdownRule, dict[int, Pushdown]]] = {}
-        for variant, pushdown in self.pushdowns_by_variant.items():
-            rule = pushdown.rule
-            group = groups.setdefault(rule.name, (rule, {}))
-            if group[0] is not rule:
-                raise ValueError(f"two different pushdown rules are named {rule.name!r}")
-            group[1][variant] = pushdown
-        return list(groups.values())
+        return _grouped(self.pushdowns_by_variant, lambda pushdown: pushdown.rule)
+
+    def variants_by_producer(self) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
+        """Group the variants by the rule of their producer (a chain's first link).
+
+        The pipeline runs the producer's hooks for every variant of the group; the
+        variants' pushdowns are the whole chains.
+
+        Raises
+        ------
+        ValueError
+            If two different rules share a name: their pipeline columns would
+            collide.
+        """
+        return _grouped(self.pushdowns_by_variant, lambda pushdown: pushdown.chain[0].rule)
 
     def variant_of(self, node: TimeSeriesExpression) -> tuple[Pushdown, int] | None:
         """``(pushdown, variant)`` if the node object *node* is pushed down, else ``None``.
@@ -263,3 +270,17 @@ class PushdownPlan:
             f"variants [{variants}]; pushed selectors {sorted(self.pushed_selector_ids)}; "
             f"raw selectors {sorted(self.raw_selector_ids)}"
         )
+
+
+def _grouped(
+    pushdowns: Mapping[int, Pushdown], rule_of: Callable[[Pushdown], PushdownRule]
+) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
+    """The variants of *pushdowns* grouped by ``rule_of(pushdown)``, in variant order."""
+    groups: dict[str, tuple[PushdownRule, dict[int, Pushdown]]] = {}
+    for variant, pushdown in pushdowns.items():
+        rule = rule_of(pushdown)
+        group = groups.setdefault(rule.name, (rule, {}))
+        if group[0] is not rule:
+            raise ValueError(f"two different pushdown rules are named {rule.name!r}")
+        group[1][variant] = pushdown
+    return list(groups.values())
