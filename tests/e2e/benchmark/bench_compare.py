@@ -6,7 +6,10 @@
 # MAGIC verdict in `gate_passed` and sets the task value `regressions` for `gate`. Warns when gold
 # MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
-# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression.
+# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression. Reports the plan
+# MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
+# MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
+# MAGIC facts that differ from the baseline's.
 
 # COMMAND ----------
 
@@ -27,7 +30,15 @@ import statistics
 import pyspark.sql.functions as F
 from bench_utils import params, spark
 from benchmark_metrics import GATED, METRICS, compute_kind
-from benchmark_report import COMPUTE_SCENARIOS, PUSHDOWN_PAIRS
+from benchmark_plans import check
+from benchmark_plans import diff as plan_diff
+from benchmark_report import (
+    COMPUTE_SCENARIOS,
+    PLAN_INVARIANTS,
+    PLAN_INVARIANTS_GATED,
+    PLAN_SCENARIOS,
+    PUSHDOWN_PAIRS,
+)
 
 p = params()
 BASELINE_RUNS = 5
@@ -70,6 +81,8 @@ def fmt(metric, value):
         return f"{value / 2**30:.2f} GiB"
     if metric.endswith("_s"):
         return f"{value:.1f} s"
+    if metric.endswith("_share"):
+        return f"{value:.0%}"
     return f"{value:,.0f}"
 
 
@@ -89,6 +102,30 @@ def fingerprint_diff(actual, expected, rtol=FINGERPRINT_RTOL, exact_hashes=False
         or (k.endswith("_hash") and actual[k] != expected[k])
         or abs(actual[k] - expected[k]) > rtol * max(abs(expected[k]), 1.0)
     ]
+
+
+def plan_findings(scenario, run, base):
+    """The plan line of *scenario*'s run, its broken plan invariants, and its plan changes."""
+    invariants = PLAN_INVARIANTS[compute_kind()].get(scenario, [])
+    complete = run["plan_complete"] == 1
+    broken = [f"{scenario}: plan {message}" for message in check(invariants, run["plan"])]
+    previous = base[0]["plan"] if base else None
+    changed = plan_diff(run["plan"], previous) if previous is not None else []
+    facts = [
+        f"{fmt('', run['solve_queries'])} solve queries of {fmt('', run['plan_queries'])}",
+        f"per solve query at most {fmt('', run['max_channel_scans'])} channel scans, "
+        f"{fmt('', run['max_shuffles'])} shuffles, "
+        f"{fmt('', run['max_python_udf_ops'])} Python UDF operators",
+    ]
+    if run["photon_share"] is not None:
+        facts.append(f"Photon {fmt('photon_share', run['photon_share'])} of the task time")
+    text = f"Plan: {'; '.join(facts)}" + ("" if complete else " (incomplete)") + "."
+    lines = [text]
+    if invariants and not broken:
+        lines.append(
+            "✅ Plan invariants hold: " + ", ".join(f"`{i.describe()}`" for i in invariants) + "."
+        )
+    return lines, broken, changed
 
 
 lines = [
@@ -136,6 +173,12 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         diff = fingerprint_diff(run.fingerprint, base[0].fingerprint)
         if diff:
             warnings.append(f"{scenario}: gold tables differ from the baseline: {diff[:10]}")
+    if scenario in PLAN_SCENARIOS:
+        plan_lines, broken, changed = plan_findings(scenario, run, base)
+        lines += ["", *plan_lines]
+        (regressions if PLAN_INVARIANTS_GATED[compute_kind()] else warnings).extend(broken)
+        if changed:
+            warnings.append(f"{scenario}: plan facts differ from the baseline: {changed[:10]}")
 
 # Re-ingested trips give the same gold tables again.
 full, delta = current.get("full"), current.get("incremental_delta")

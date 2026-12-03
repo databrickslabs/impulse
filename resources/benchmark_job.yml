@@ -23,6 +23,9 @@ resources:
         # Comma-separated scenarios to run, e.g. "full,full_pushdown"; empty for all. Tasks
         # without a selected scenario do nothing.
         - {name: scenarios, default: ""}
+        # "true" writes the raw plans behind the plan facts to the volume
+        # <catalog>.<bench_results_schema>.plan_captures, for inspection.
+        - {name: plan_capture, default: "false"}
 
       # A fixed-size cluster, so that runs are comparable: no autoscaling, on-demand nodes only (no
       # spot losses during a measurement), no Photon. Each run task has its own identical cluster,
@@ -46,6 +49,9 @@ resources:
               # The metrics sum the Spark UI's stages; keep all of a run's (default 1000).
               spark.ui.retainedStages: "10000"
               spark.ui.retainedJobs: "10000"
+              # The plan facts read a scenario's SQL executions from the Spark UI, which keeps only
+              # 100 on Databricks; `full_pushdown` runs ~150.
+              spark.sql.ui.retainedExecutions: "1000"
             custom_tags:
               project: impulse-benchmark
         - {job_cluster_key: bench_cluster_wide, new_cluster: *bench_cluster}

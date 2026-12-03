@@ -18,6 +18,7 @@ import math
 
 import benchmark_udfs as udfs
 import numpy as np
+from benchmark_plans import PlanInvariant
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesExpression
 from impulse_query_engine.analyze.query.aggregations.custom_statistic import (
     CrossChannelStatistic,
@@ -70,6 +71,42 @@ PUSHDOWN_PAIRS = {
     "limits_pushdown": "limits",
     "limits_debounced_pushdown": "limits_debounced",
 }
+
+# Scenarios whose executed plans are collected (`benchmark_plans`): the pushdown scenarios and their
+# pairs, so that a run shows what pushdown changes in the plans.
+PLAN_SCENARIOS = {*PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
+
+# Every pushed solve: one shuffle of the samples by chunk, which the chunk summaries reuse, and
+# one narrow read of the channel data for the series boundaries. The count guards keep the bounds
+# from holding because no solve query was detected.
+_PUSHED_PLAN = [
+    PlanInvariant("solve.count", ">=", 1),
+    PlanInvariant("chunk.count", ">=", 1),
+    PlanInvariant("chunk.max.chunk_shuffles", "<=", 1),
+    PlanInvariant("chunk.min.chunk_reuses", ">=", 1),
+    PlanInvariant("chunk.max.channel_narrow_scans", "<=", 1),
+]
+# Plan invariants of a scenario: bounds on keys of its `plan` map, per solve query (`solve.*`) or
+# per solve query with a chunk shuffle (`chunk.*`). A pushed channel is read once in full (and
+# narrowly); channels the solve also uses raw add a full read.
+_PLAN_INVARIANTS = {
+    "full_pushdown": [*_PUSHED_PLAN, PlanInvariant("solve.max.channel_full_scans", "<=", 2)],
+    "limits_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        # Every solve holds comparisons only: no pandas UDF.
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
+    ],
+    "limits_debounced_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+    ],
+}
+# By compute; both computes' plans show the same facts for these scenarios.
+PLAN_INVARIANTS = {"cluster": _PLAN_INVARIANTS, "serverless": _PLAN_INVARIANTS}
+# Whether a broken or unverifiable plan invariant fails the gate, by compute; otherwise it's a
+# warning. Turn a compute off while its plan facts are being worked out (e.g. a new runtime).
+PLAN_INVARIANTS_GATED = {"cluster": True, "serverless": True}
 
 # Report config of a scenario, by compute, merged per section after the compute's overrides and
 # before the run's (`report_config`); `None` removes a setting. With pushdown, most of the

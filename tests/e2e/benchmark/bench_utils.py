@@ -35,6 +35,7 @@ PARAMS = [
     "job_run_id",
     "task_key",
     "scenarios",
+    "plan_capture",
 ]
 
 RESULTS_SCHEMA = T.StructType(
@@ -55,6 +56,8 @@ RESULTS_SCHEMA = T.StructType(
         # Set by `compare`: only runs that passed the gate are part of a baseline.
         T.StructField("gate_passed", T.BooleanType()),
         T.StructField("fingerprint", T.MapType(T.StringType(), T.DoubleType())),
+        # Facts about the executed plans of the scenario's queries (`benchmark_plans.aggregate`).
+        T.StructField("plan", T.MapType(T.StringType(), T.DoubleType())),
     ]
 )
 
@@ -72,6 +75,9 @@ class Params:
         self.max_regression = float(self.max_regression)
         # Comma-separated scenarios to run; empty for all.
         self.scenarios = {s.strip() for s in self.scenarios.split(",") if s.strip()}
+        # Writes the raw plans of the plan facts to `plan_captures`, for inspection.
+        self.plan_capture = self.plan_capture.strip().lower() == "true"
+        self.plan_captures = f"/Volumes/{self.catalog}/{self.results_schema}/plan_captures"
 
     def selected(self, scenarios):
         """`scenarios` without those the `scenarios` parameter leaves out."""
