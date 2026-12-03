@@ -115,7 +115,7 @@ For the pushdown scenarios and their pairs (`PLAN_SCENARIOS` in `benchmark_repor
 |---|---|
 | `plan_queries`, `solve_queries` | The scenario's queries, and of those the solve queries |
 | `max_channel_scans`, `max_shuffles`, `max_python_udf_ops` | The most scans of the channel data, shuffles and Python UDF operators (pandas UDF, Arrow evaluation) of one solve query |
-| `plan_complete` | 1 if every plan was read in full (final, retained by the Spark UI, kept by the query history), else 0. Queries without a plan, e.g. metadata queries, count as read; failed queries count in the facts like the others |
+| `plan_complete` | 1 if every plan was read in full (final, retained by the Spark UI, kept by the query history), else 0. On serverless, queries without a plan, e.g. metadata queries, count as read. Failed queries are counted (`plan_failed`) but not part of the facts: their plans may not be final, and their retries are measured |
 | `photon_share` | Serverless, every scenario: Photon's share of the task time (`photon_task_time_s / task_time_s`) |
 | `plan` | All facts as a map: `<subset>.count`, and `<subset>.<max, min or sum>.<fact>` for the facts `channel_scans`, `channel_full_scans` (reading the values) and `channel_narrow_scans`, `shuffles` (hash or range partitioned), `chunk_shuffles`, `single_exchanges` (into one partition; on serverless, executor broadcasts too), `broadcasts`, `reused_exchanges`, `chunk_reuses`, `sorts`, `windows`, `smj`, `bhj`, `python_udf_ops`, plus `op.<operator>` per operator (`op.raw.<name>` for operators the facts don't know yet), `plan_incomplete`, `plan_failed` (failed queries) and, on serverless, `solve.photon_share` |
 

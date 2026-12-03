@@ -119,9 +119,9 @@ class QueryPlan:
     """The executed plan of one query (SQL execution or query-history query).
 
     `complete` is false when the plan could not be read in full (still running, not final,
-    too large to keep); a query without a plan (e.g. a metadata query) has no operators and is
-    complete. `failed` marks a query that failed; its operators count like any other's. The
-    task times are known on serverless only.
+    too large to keep); a query-history query without a plan (e.g. a metadata query) has no
+    operators and is complete. `failed` marks a query that failed: it is counted, but its plan
+    is not part of the facts (its retry is). The task times are known on serverless only.
     """
 
     id: str
@@ -174,11 +174,9 @@ def parse_spark_plan_text(query_id: str, text: str) -> QueryPlan:
 
     Formatted plans (as the Databricks Spark UI prints them) are read from their operator
     sections, other plans from their tree. Only the final plans of adaptive query execution
-    count, subqueries included; a plan that isn't final is incomplete. An empty plan (a query
-    without one) is complete; text without any operator is not.
+    count, subqueries included; a plan that isn't final, or text without any operator (e.g. a
+    plan the Spark UI didn't return), is incomplete.
     """
-    if not text.strip():
-        return QueryPlan(query_id)
     sections = {m.group(1): (m.group(2), m.group(3)) for m in _SECTION.finditer(text)}
     if sections:
         return _parse_formatted(query_id, text, sections)
@@ -262,17 +260,24 @@ def _tree_section(text: str) -> tuple[list[str], bool]:
     if start is None:
         return lines, False
     # The plan's own initial plan is at the column of its final plan; nested adaptive subqueries
-    # have theirs further in.
+    # have theirs further in, and their operators below it until the tree moves back out.
     column = lines[start].index("== Final Plan ==")
-    stop = next(
-        (
-            i
-            for i, line in enumerate(lines)
-            if i > start and line.find("== Initial Plan ==") == column
-        ),
-        len(lines),
-    )
-    return lines[start + 1 : stop], final
+    section, nested = [], None
+    for line in lines[start + 1 :]:
+        marker = line.find("== Initial Plan ==")
+        if marker == column:
+            break
+        if nested is not None and _content_column(line) >= nested:
+            continue
+        nested = marker if marker >= 0 else None
+        if nested is None:
+            section.append(line)
+    return section, final
+
+
+def _content_column(line: str) -> int:
+    """Column of the first character of a tree line after its tree prefix (`:`, `+-`, spaces)."""
+    return len(line) - len(line.lstrip(" :|+-"))
 
 
 def _parse_tree(query_id: str, text: str) -> QueryPlan:
@@ -307,14 +312,16 @@ def block_executions(
 ) -> tuple[list[Mapping], bool]:
     """The Spark UI's SQL executions submitted in a measured block, and whether some may be gone.
 
-    *executions* are all the Spark UI retains, at most *retained*. When it holds that many and
-    the oldest one was submitted in the block, earlier executions of the block may have been
-    dropped.
+    *executions* are all the Spark UI retains, at most *retained*. Spark drops the executions
+    that finished first: when it holds that many and none of them finished before the block
+    started, executions of the block may have been dropped.
     """
     times = [(submission_ms(e["submissionTime"]), e) for e in executions]
     selected = [e for t, e in sorted(times, key=lambda x: x[0]) if start_ms <= t <= end_ms]
-    oldest = min((t for t, _ in times), default=None)
-    evicted = len(executions) >= retained and oldest is not None and oldest >= start_ms
+    finished_before = any(
+        e.get("status") != "RUNNING" and t + (e.get("duration") or 0) < start_ms for t, e in times
+    )
+    evicted = len(executions) >= retained and not finished_before
     return selected, evicted
 
 
@@ -425,12 +432,14 @@ def aggregate(
     the channel data) and `chunk` (of those, the ones with a chunk shuffle), `plan_incomplete`,
     `plan_failed`, and `solve.photon_share` where the plans carry time metrics.
     """
-    per_query = [(p, facts(p, channel_table)) for p in plans]
+    # Failed queries are counted only: their plans may not be final, their retries are measured.
+    measured = [p for p in plans if not p.failed]
+    per_query = [(p, facts(p, channel_table)) for p in measured]
     solve = [(p, f) for p, f in per_query if f["channel_scans"] > 0]
     chunk = [(p, f) for p, f in solve if f["chunk_shuffles"] > 0]
     plan_map: dict[str, float] = {
-        "plan_incomplete": float(sum(not p.complete for p in plans)),
-        "plan_failed": float(sum(p.failed for p in plans)),
+        "plan_incomplete": float(sum(not p.complete for p in measured)),
+        "plan_failed": float(len(plans) - len(measured)),
     }
     for subset, members in ((SOLVE, solve), (CHUNK, chunk)):
         plan_map[f"{subset}.count"] = float(len(members))
@@ -451,7 +460,7 @@ def aggregate(
     columns = {
         "plan_queries": float(len(plans)),
         "solve_queries": float(len(solve)),
-        "plan_complete": float(all(p.complete for p in plans)),
+        "plan_complete": float(all(p.complete for p in measured)),
     }
     for column, key in (
         ("max_channel_scans", "solve.max.channel_scans"),

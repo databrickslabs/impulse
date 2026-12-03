@@ -76,11 +76,10 @@ def test_plan_that_is_not_final_is_incomplete():
     assert not bp.parse_spark_plan_text("1", text).complete
 
 
-def test_empty_plan_is_read_but_text_without_operators_is_not():
-    # A query without a plan, e.g. a command, has nothing to read.
-    empty = bp.parse_spark_plan_text("1", " \n")
-    assert empty.complete and not empty.operators
-    assert not bp.parse_spark_plan_text("1", "== Physical Plan ==\n").complete
+def test_plan_text_without_operators_is_incomplete():
+    # E.g. a plan the Spark UI didn't return: it may have been a solve query.
+    for text in ("", " \n", "== Physical Plan ==\n"):
+        assert not bp.parse_spark_plan_text("1", text).complete
 
 
 def test_nested_adaptive_subquery_in_the_final_plan():
@@ -93,6 +92,8 @@ def test_nested_adaptive_subquery_in_the_final_plan():
    :           HashAggregate(keys=[], functions=[max(x#1)])
    :        +- == Initial Plan ==
    :           HashAggregate(keys=[], functions=[max(x#1)])
+   :           +- Exchange hashpartitioning(container_id#1L, channel_id#2, _pd_chunk#6L, 200)
+   :              +- FileScan parquet cat.sch.channels[container_id#1L,value#5] Batched: true
    +- Exchange hashpartitioning(container_id#1L, channel_id#2, _pd_chunk#6L, 200)
       +- FileScan parquet cat.sch.channels[container_id#1L,value#5] Batched: true
 +- == Initial Plan ==
@@ -100,12 +101,18 @@ def test_nested_adaptive_subquery_in_the_final_plan():
    +- FileScan parquet cat.sch.channels[container_id#1L,value#5] Batched: true
 """
     facts = bp.facts(bp.parse_spark_plan_text("1", text), _CHANNELS)
-    # The operators after the subquery's initial plan count; the main initial plan doesn't.
+    # The operators after the subquery's initial plan count; neither initial plan does.
     assert facts["chunk_shuffles"] == 1 and facts["channel_scans"] == 1
+    assert facts["op.raw.HashAggregate"] == 1
 
 
-def _execution(execution_id, submitted):
-    return {"id": execution_id, "status": "COMPLETED", "submissionTime": submitted}
+def _execution(execution_id, submitted, duration=0, status="COMPLETED"):
+    return {
+        "id": execution_id,
+        "status": status,
+        "submissionTime": submitted,
+        "duration": duration,
+    }
 
 
 def test_submission_time():
@@ -126,9 +133,16 @@ def test_block_executions_by_submission_time():
     ]
     selected, evicted = bp.block_executions(executions, start, end, retained=1000)
     assert [e["id"] for e in selected] == [2, 5] and not evicted
-    # A full Spark UI whose oldest execution is in the block may have dropped earlier ones.
-    assert bp.block_executions(executions[1:], start, end, retained=3)[1]
+    # A full Spark UI keeping an execution that finished before the block dropped none of it:
+    # Spark drops the executions that finished first.
     assert not bp.block_executions(executions, start, end, retained=4)[1]
+    # Without one, it may have dropped executions of the block.
+    assert bp.block_executions(executions[1:], start, end, retained=3)[1]
+    # An older execution that finished only in the block, or still runs, proves nothing.
+    late = [_execution(0, "2026-11-27T12:00:00.000GMT", duration=3_700_000), *executions[1:]]
+    running = [_execution(0, "2026-11-27T12:00:00.000GMT", status="RUNNING"), *executions[1:]]
+    assert bp.block_executions(late, start, end, retained=4)[1]
+    assert bp.block_executions(running, start, end, retained=4)[1]
 
 
 def test_plan_without_adaptive_execution():
@@ -353,12 +367,13 @@ def test_aggregate_over_solve_and_chunk_queries():
     assert plan_map["plan_failed"] == 0
 
 
-def test_failed_queries_count_in_the_facts():
-    plans = [_text_plan("1"), _text_plan("2", udf=True)]
-    plans[1].failed = True
-    columns, plan_map = bp.aggregate(plans, _CHANNELS)
-    assert plan_map["plan_failed"] == 1 and columns["plan_complete"] == 1
-    assert plan_map["solve.count"] == 2 and plan_map["solve.max.python_udf_ops"] == 1
+def test_failed_queries_are_counted_but_not_measured():
+    # A failed query's plan may not be final; its retry is measured instead.
+    failed = bp.QueryPlan("2", complete=False, failed=True)
+    columns, plan_map = bp.aggregate([_text_plan("1"), failed], _CHANNELS)
+    assert plan_map["plan_failed"] == 1 and plan_map["plan_incomplete"] == 0
+    assert columns["plan_complete"] == 1 and columns["plan_queries"] == 2
+    assert plan_map["solve.count"] == 1
 
 
 def test_photon_share_from_the_query_metrics():

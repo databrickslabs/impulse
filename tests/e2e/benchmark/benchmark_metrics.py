@@ -30,6 +30,7 @@ from benchmark_plans import (
     profile_is_final,
 )
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import NotFound
 from pyspark.sql import SparkSession
 
 spark = SparkSession.builder.getOrCreate()
@@ -133,7 +134,10 @@ class PlanOptions:
 
 
 def _retrying(fetch, done=lambda result: result is not None, attempts=_PLAN_ATTEMPTS):
-    """*fetch()*, retried with backoff until *done*; the last result (`None` if it failed)."""
+    """*fetch()*, retried with backoff until *done*; the last result (`None` if it failed).
+
+    A missing resource (HTTP 404) isn't retried.
+    """
     result = None
     for attempt in range(attempts):
         if attempt:
@@ -142,10 +146,20 @@ def _retrying(fetch, done=lambda result: result is not None, attempts=_PLAN_ATTE
             result = fetch()
         except Exception as e:  # noqa: BLE001  (rate limits, server errors, lag)
             print(f"plan request failed ({attempt + 1}/{attempts}): {e!r}"[:500])
+            if _not_found(e):
+                return None
             result = None
         if result is not None and done(result):
             return result
     return result
+
+
+def _not_found(error: Exception) -> bool:
+    """Whether a request failed because what it asked for doesn't exist (HTTP 404)."""
+    if isinstance(error, NotFound):
+        return True
+    response = getattr(error, "response", None)
+    return isinstance(error, requests.HTTPError) and getattr(response, "status_code", None) == 404
 
 
 def _capture(options, query_id, content):
@@ -295,13 +309,16 @@ class _ClusterMeasurement(_Measurement):
     def _query_plans(self):
         # After _spark_metrics, which let the listener catch up. The cluster runs other tasks'
         # scenarios before: only the executions submitted in the block count.
-        retained = int(spark.conf.get("spark.sql.ui.retainedExecutions", "1000"))
+        retained = _retained_executions()
         executions, evicted = block_executions(
             self._executions(), self._start_ms, self._end_ms, retained
         )
 
         @_isolated
         def plan(query_id, execution):
+            if execution.get("status") == "FAILED":
+                # Counted only (`QueryPlan.failed`): its plan may not be final.
+                return QueryPlan(query_id, failed=True)
             if execution.get("status") == "RUNNING":
                 return QueryPlan(query_id, complete=False)
             detail = _retrying(
@@ -310,9 +327,7 @@ class _ClusterMeasurement(_Measurement):
             if detail is None:
                 return QueryPlan(query_id, complete=False)
             _capture(self.plans, query_id, detail)
-            parsed = parse_spark_plan_text(query_id, detail.get("planDescription") or "")
-            parsed.failed = execution.get("status") == "FAILED"
-            return parsed
+            return parse_spark_plan_text(query_id, detail.get("planDescription") or "")
 
         with ThreadPoolExecutor(_PLAN_WORKERS) as pool:
             plans = list(pool.map(lambda e: plan(str(e["id"]), e), executions))
@@ -412,6 +427,9 @@ class _ServerlessMeasurement(_Measurement):
 
         @_isolated
         def profile(query_id, query):
+            if query.get("status") in _FAILED_QUERIES:
+                # Counted only (`QueryPlan.failed`): its plan may not be final.
+                return QueryPlan(query_id, failed=True)
             path = f"/api/2.0/sql/history/queries/{query_id}"
             # The plans may lag behind the query's final state: retry until they're final.
             response = _retrying(
@@ -435,6 +453,21 @@ class _ServerlessMeasurement(_Measurement):
             plans = list(pool.map(lambda q: profile(q["query_id"], q), queries))
         # No query in the history yet: the facts are unknown, not empty.
         return plans or [QueryPlan("none", complete=False)]
+
+
+#: Query-history statuses of queries that didn't finish.
+_FAILED_QUERIES = {"FAILED", "CANCELED"}
+
+
+def _retained_executions() -> int:
+    """How many SQL executions the Spark UI keeps (`spark.sql.ui.retainedExecutions`).
+
+    Read without a fallback, so the runtime's own default applies when the key isn't set.
+    """
+    try:
+        return int(spark.conf.get("spark.sql.ui.retainedExecutions"))
+    except Exception:  # noqa: BLE001  (not readable: Spark's default)
+        return 1000
 
 
 def Measurement(task_run_id, plans=None):
