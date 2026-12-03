@@ -205,7 +205,7 @@ _cache_lock = threading.Lock()
 def _source(ctx: Context, spec: ReportSpec):
     if not (spec.source.catalog and spec.source.schema_):
         raise ToolError("Choose the data first with set_data")
-    model = datamodel.load(ctx.user)
+    model = datamodel.load()
     found = datamodel.resolve(ctx.user, model, spec.source.catalog, spec.source.schema_)
     return model, found
 
@@ -244,7 +244,7 @@ def list_reports(ctx: Context, args: NoArgs) -> dict:
 def create_report(ctx: Context, args: NewReport) -> dict:
     if not NAME_RE.match(args.name):
         raise ToolError("Report names use lowercase letters, digits and underscores and start with a letter")
-    model = datamodel.load(ctx.user)
+    model = datamodel.load()
     spec = ReportSpec.model_validate(
         {
             "name": args.name,
@@ -305,7 +305,7 @@ class DataArgs(Args):
     DataArgs,
 )
 def set_data(ctx: Context, args: DataArgs) -> dict:
-    model = datamodel.load(ctx.user)
+    model = datamodel.load()
     found = datamodel.resolve(ctx.user, model, args.catalog, args.schema_)
 
     def mutate(d: dict) -> None:
@@ -705,7 +705,7 @@ def remove_aggregation(ctx: Context, args: NamedArgs) -> dict:
 @tool("validate_report", "Check the whole report against the data and the framework rules. Returns the open issues per step; an empty list means it can run.")
 def validate_report(ctx: Context, args: NoArgs) -> dict:
     spec = _spec(ctx)
-    model = datamodel.load(ctx.user)
+    model = datamodel.load()
     found = datamodel.resolve(ctx.user, model, spec.source.catalog, spec.source.schema_) if spec.source.catalog else None
     issues = codegen.issues(spec, found, model)
     return {"ready": not issues, "issues": [{"step": i.step, "item": i.item, "message": i.message} for i in issues]}
@@ -755,7 +755,7 @@ def get_run_status(ctx: Context, args: RunStatusArgs) -> dict:
 
 @tool("get_results", "Summarize the report's gold-layer results: events, histogram bins, heatmap cells and statistics.")
 def get_results(ctx: Context, args: NoArgs) -> dict:
-    found = results.results(ctx.user, _spec(ctx), datamodel.load(ctx.user))
+    found = results.results(ctx.user, _spec(ctx), datamodel.load())
     if not found["available"]:
         return {"available": False}
     compact = []
