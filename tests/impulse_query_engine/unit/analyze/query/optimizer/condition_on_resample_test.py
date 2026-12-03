@@ -311,14 +311,18 @@ def test_native_value_is_the_udf_encoding(spark):
     assert outcome.native[1] == _udf_encoded(outcome.expected[1]) == [[0.0, 1.0], [2.0, 4.0]]
 
 
-def _optimized_plan(spark, exprs) -> str:
+def _shipped(spark, exprs):
+    """The rows Spark ships for the selections *exprs* of a two-sample channel."""
     plan = QueryOptimizer().optimize(
         [e.alias(f"s{i}") for i, e in enumerate(exprs)],
         PushdownContext(T.LongType(), T.LongType()),
     )
     df, variants = channel_rows(spark, {(1, _CH, 1): ([0, 1], [1, 2], [1.0, 2.0])})
-    result = apply_pushdowns(df, variants, plan, CONFIG, include_raw=False, chunk_rows=CHUNK_ROWS)
-    result = result.where(F.col(VARIANT_COL) != PRESENCE_VARIANT)
+    return apply_pushdowns(df, variants, plan, CONFIG, include_raw=False, chunk_rows=CHUNK_ROWS)
+
+
+def _optimized_plan(spark, exprs) -> str:
+    result = _shipped(spark, exprs).where(F.col(VARIANT_COL) != PRESENCE_VARIANT)
     return result._jdf.queryExecution().executedPlan().toString()
 
 
@@ -338,12 +342,7 @@ def test_no_sort_beyond_the_resample_alone(spark):
 
 
 def test_keep_filter_does_not_inline_the_rule_columns(spark):
-    plan = QueryOptimizer().optimize(
-        [(_X.resample(1) > 1).alias("a"), (_X.resample(2) > 1).alias("b")],
-        PushdownContext(T.LongType(), T.LongType()),
-    )
-    df, variants = channel_rows(spark, {(1, _CH, 1): ([0, 1], [1, 2], [1.0, 2.0])})
-    result = apply_pushdowns(df, variants, plan, CONFIG, include_raw=False)
+    result = _shipped(spark, [_X.resample(1) > 1, _X.resample(2) > 1])
     optimized = result._jdf.queryExecution().optimizedPlan().toString()
     conditions = re.findall(r"Filter (.*)", optimized)
     assert conditions and max(len(c) for c in conditions) < 1_000

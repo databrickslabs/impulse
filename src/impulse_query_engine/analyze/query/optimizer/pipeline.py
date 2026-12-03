@@ -92,6 +92,7 @@ from .context import (
     run_col,
 )
 from .context import ELEMENT_TYPE as _ELEMENT_TYPE
+from .context import _per_variant
 from .plan import PushdownPlan
 from .pushdown import (
     FACTOR_COL,
@@ -157,9 +158,7 @@ def apply_pushdowns(
         :data:`PRESENCE_VARIANT`.  Rules that finish
         (:attr:`~.pushdown.PushdownRule.finishes`) still need :func:`finish_rows`.
     """
-    groups = plan.variants_by_producer()
-    ordered = _split(groups, in_ordered_pass=True)
-    per_sample = _split(groups, in_ordered_pass=False)
+    ordered, per_sample = _partition(plan.variants_by_producer())
     key = [config.container_id_col, config.channel_id_col]
     schema = _output_schema(rows)
     parts = []
@@ -184,31 +183,32 @@ def _variant_ids(groups: Sequence[tuple[PushdownRule, Mapping[int, Pushdown]]]) 
     return sorted(vid for _, variants in groups for vid in variants)
 
 
-def _links(groups: Sequence[tuple[PushdownRule, Mapping[int, Pushdown]]]) -> list[Pushdown]:
-    """Every link of every variant's chain in *groups*."""
-    return [link for _, variants in groups for p in variants.values() for link in p.chain]
+def _may_emit_nothing(pushdown: Pushdown) -> bool:
+    """Whether a link of the variant's chain may emit nothing, so it ships presence rows."""
+    return any(link.rule.may_emit_nothing for link in pushdown.chain)
 
 
-def _in_ordered_pass(pushdown: Pushdown) -> bool:
-    """Whether a variant's chain runs in the ordered pass.
+_Groups = list[tuple[PushdownRule, dict[int, Pushdown]]]
 
-    Its producer needs the series in order, or a link may emit nothing: presence
-    rows come from the ordered pass.
+
+def _partition(
+    groups: Sequence[tuple[PushdownRule, Mapping[int, Pushdown]]],
+) -> tuple[_Groups, _Groups]:
+    """The variants of *groups* (by producer rule) in the ordered pass, and the others.
+
+    A chain runs in the ordered pass if its producer needs the series in order, or a
+    link may emit nothing: presence rows come from the ordered pass.
     """
-    chain = pushdown.chain
-    return chain[0].rule.ordered or any(link.rule.may_emit_nothing for link in chain)
-
-
-def _split(
-    groups: Sequence[tuple[PushdownRule, Mapping[int, Pushdown]]], in_ordered_pass: bool
-) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-    """The variants of *groups* whose chain runs in the ordered pass, or the others."""
-    split = []
+    ordered: _Groups = []
+    per_sample: _Groups = []
     for rule, variants in groups:
-        chosen = {vid: p for vid, p in variants.items() if _in_ordered_pass(p) == in_ordered_pass}
-        if chosen:
-            split.append((rule, chosen))
-    return split
+        split: tuple[dict[int, Pushdown], dict[int, Pushdown]] = ({}, {})
+        for vid, p in variants.items():
+            split[0 if rule.ordered or _may_emit_nothing(p) else 1][vid] = p
+        for target, chosen in zip((ordered, per_sample), split, strict=True):
+            if chosen:
+                target.append((rule, chosen))
+    return ordered, per_sample
 
 
 def _producers(variants: Mapping[int, Pushdown]) -> dict[int, Pushdown]:
@@ -216,11 +216,17 @@ def _producers(variants: Mapping[int, Pushdown]) -> dict[int, Pushdown]:
     return {vid: p.chain[0] for vid, p in variants.items()}
 
 
-def _steps(
-    groups: Sequence[tuple[PushdownRule, Mapping[int, Pushdown]]],
-) -> dict[int, tuple[Pushdown, ...]]:
-    """The links above the producer of each chained variant, in order."""
-    return {vid: p.chain[1:] for _, variants in groups for vid, p in variants.items() if p.sources}
+def _chained(groups: Sequence[tuple[PushdownRule, Mapping[int, Pushdown]]]) -> dict[int, Pushdown]:
+    """The variants of *groups* whose chain has links above the producer."""
+    return {vid: p for _, variants in groups for vid, p in variants.items() if p.sources}
+
+
+def _stepped(pushdown: Pushdown, rows: Column, has_factor: bool) -> Column:
+    """*rows* the producer of *pushdown*'s chain emits, through the steps of its other links."""
+    for link in pushdown.chain[1:]:
+        converts = has_factor and link.rule.needs_factor(link)
+        rows = link.rule.step(link, rows, StepContext(converts))
+    return rows
 
 
 def _shipped(ids: Sequence[int]) -> Column:
@@ -325,10 +331,15 @@ class SeriesPipeline:
             vid
             for _, variants in self.rules
             for vid, p in variants.items()
-            if any(link.rule.may_emit_nothing for link in p.chain)
+            if _may_emit_nothing(p)
         )
-        self.converts = any(link.rule.needs_factor(link) for link in _links(self.rules))
-        self.steps = _steps(self.rules)
+        self.converts = any(
+            link.rule.needs_factor(link)
+            for _, variants in self.rules
+            for p in variants.values()
+            for link in p.chain
+        )
+        self.chained = _chained(self.rules)
         self.runs = [_Run(BLOCK, block_break)]
         self.rule_runs: dict[str, dict[str, str]] = {}
         for rule, _ in self.rules:
@@ -396,7 +407,7 @@ class SeriesPipeline:
             self.order,
             raw=None,
             presence=presence,
-            steps=self.steps,
+            chained=self.chained,
             has_factor=has_factor,
         )
 
@@ -712,7 +723,7 @@ def _row_branch(
         schema,
         order,
         raw=F.col(VARIANT_COL) == RAW_VARIANT,
-        steps=_steps(rules),
+        chained=_chained(rules),
         has_factor=has_factor,
     )
 
@@ -867,16 +878,15 @@ def _emit(
     order: Sequence[str],
     raw: Column | None,
     presence: Column | None = None,
-    steps: Mapping[int, Sequence[Pushdown]] | None = None,
+    chained: Mapping[int, Pushdown] | None = None,
     has_factor: bool = False,
 ) -> DataFrame:
     """Explode the rules' emitted rows into rows with the columns and types of *schema*.
 
     *raw* marks rows passed through unchanged; *presence* the rows that also ship
-    their channel's :data:`PRESENCE_VARIANT` row (a copy of the sample).  *steps*
-    gives the links above the producer of each chained variant, applied to its
-    emitted rows in order; *has_factor* tells whether the rows carry
-    :data:`FACTOR_COL`.
+    their channel's :data:`PRESENCE_VARIANT` row (a copy of the sample).  The rows of
+    the *chained* variants go through the steps of their chain's links above the
+    producer; *has_factor* tells whether the rows carry :data:`FACTOR_COL`.
     """
     elements = None
     for rule, ctx in contexts:
@@ -884,19 +894,13 @@ def _emit(
         elements = (
             F.when(ctx.active, emitted) if elements is None else elements.when(ctx.active, emitted)
         )
-    if steps:
+    if chained:
         # Emitted once, as a column: each chained variant's steps read it.
         df = df.withColumn(_EMITTED, elements)
         emitted = F.col(_EMITTED)
-        stepped = None
-        for vid, links in sorted(steps.items()):
-            rows = emitted
-            for link in links:
-                converts = has_factor and link.rule.needs_factor(link)
-                rows = link.rule.step(link, rows, StepContext(converts))
-            branch = F.col(VARIANT_COL) == F.lit(vid)
-            stepped = F.when(branch, rows) if stepped is None else stepped.when(branch, rows)
-        elements = stepped.otherwise(emitted)
+        elements = _per_variant(chained, lambda p: _stepped(p, emitted, has_factor)).otherwise(
+            emitted
+        )
     original = F.lit(False) if raw is None else raw
     if raw is not None:
         # One placeholder element keeps each raw row.

@@ -336,7 +336,7 @@ def test_numeric_thresholds_are_matched(threshold):
         lambda x: x > True,
         lambda x: x > x,
         # Without the resample rule, the resample is not a pushdown the comparison can
-        # absorb (see condition_on_resample_test.py).
+        # chain onto (see condition_on_resample_test.py).
         lambda x: x.resample(1) > 2,
         lambda x: x > "1",
         # numpy compares these exactly or in extended precision, Spark in double.

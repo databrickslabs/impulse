@@ -126,10 +126,9 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     if chain is None:
         # Several sources need their channels synchronized, which no pass does yet.
         return False
-    sid = pushdown.selector.selector_id
-    if any(s.selector_id != sid for s in pushdown.consumed):
-        return False
-    if any(link.selector.selector_id != sid for link in chain):
+    # One channel: every consumed selector and every link's selector is the pushdown's.
+    selectors = [*pushdown.consumed, *(link.selector for link in chain)]
+    if any(s.selector_id != pushdown.selector.selector_id for s in selectors):
         return False
     if not all(link.rule.has_step(link) for link in chain[1:]):
         return False
