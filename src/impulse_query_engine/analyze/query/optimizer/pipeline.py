@@ -31,7 +31,9 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
    hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 
 Windows never span more than a chunk of samples (or the chunk summaries of a
-channel), so the memory per task is bounded by the chunk size.
+channel), so the memory per task is bounded by the chunk size.  The window of
+step 8 spans the rows a chunk's samples emit, so its bound grows with what the
+producer emits per sample (e.g. an upsampling resample).
 
 Keeping one full read for the chunk pass and its summaries relies on both
 seeing the same plan below the shuffle:
@@ -55,7 +57,7 @@ from functools import reduce
 
 import pyspark.sql.functions as F
 import pyspark.sql.types as T
-from pyspark.sql import Column, DataFrame, Window
+from pyspark.sql import Column, DataFrame, Window, WindowSpec
 
 from .context import (
     BLOCK,
@@ -95,7 +97,7 @@ from .context import (
 )
 from .context import ELEMENT_TYPE as _ELEMENT_TYPE
 from .context import _per_variant
-from .plan import PushdownPlan
+from .plan import PushdownPlan, _grouped
 from .pushdown import (
     FACTOR_COL,
     PRESENCE_VARIANT,
@@ -354,16 +356,23 @@ class SeriesPipeline:
             self.rule_runs[rule.name] = names
 
     def _context(
-        self, rule: PushdownRule, variants: Mapping[int, Pushdown], has_factor: bool
+        self,
+        rule: PushdownRule,
+        variants: Mapping[int, Pushdown],
+        has_factor: bool,
+        chunk_local: bool = False,
     ) -> SeriesContext:
+        """The context of *rule*'s hooks computing *variants*' pushdowns."""
         return SeriesContext(
             rule,
-            _producers(variants),
+            variants,
             self.key,
             self.order,
             True,
-            self.rule_runs[rule.name],
+            # Chunk by chunk, no runs are available.
+            {} if chunk_local else self.rule_runs[rule.name],
             has_factor=has_factor,
+            chunk_local=chunk_local,
         )
 
     def run(self, rows: DataFrame, variants: DataFrame) -> DataFrame:
@@ -384,7 +393,7 @@ class SeriesPipeline:
             variants = variants.drop(FACTOR_COL)
         df = _fan_out(df, variants, self.channel_key, self.variant_ids, self.presence_ids)
         contexts = [
-            (rule, self._context(rule, rule_variants, has_factor))
+            (rule, self._context(rule, _producers(rule_variants), has_factor))
             for rule, rule_variants in self.rules
         ]
         for rule, ctx in contexts:
@@ -428,45 +437,21 @@ class SeriesPipeline:
         order, as they see samples (:attr:`~.pushdown.PushdownRule.chunk_local`).  The
         window is partitioned like the chunk pass, so it adds a sort, no shuffle.
         """
-        ts, te, value = self.order
         in_chunk = Window.partitionBy(*self.key, CHUNK).orderBy(*self.order)
-        df = (
-            df.withColumn(TS, F.col(ts).cast("double"))
-            .withColumn(TE, F.col(te).cast("double"))
-            .withColumn(FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1)
-            .withColumn(PREV_TS, F.lag(ts).over(in_chunk).cast("double"))
-            .withColumn(PREV_TE, F.lag(te).over(in_chunk).cast("double"))
-            .withColumn(PREV_VALUE, F.lag(value).over(in_chunk).cast("double"))
-            .withColumn(NEXT_TS, F.lead(ts).over(in_chunk).cast("double"))
-            .withColumn(NEXT_TE, F.lead(te).over(in_chunk).cast("double"))
-            .withColumn(NEXT_VALUE, F.lead(value).over(in_chunk).cast("double"))
+        df = _with_neighbours(
+            _with_times(df, self.order).withColumn(
+                FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1
+            ),
+            in_chunk,
+            self.order,
+            (PREV_TS, PREV_TE, PREV_VALUE, NEXT_TS, NEXT_TE, NEXT_VALUE),
         )
-        groups: dict[str, tuple[PushdownRule, dict[int, Pushdown]]] = {}
-        for vid, pushdown in self.staged.items():
-            groups.setdefault(pushdown.rule.name, (pushdown.rule, {}))[1][vid] = pushdown
         contexts = [
-            (
-                rule,
-                SeriesContext(
-                    rule,
-                    variants,
-                    self.key,
-                    self.order,
-                    True,
-                    {},
-                    has_factor=has_factor,
-                    chunk_local=True,
-                ),
-            )
-            for rule, variants in groups.values()
+            (rule, self._context(rule, variants, has_factor, chunk_local=True))
+            for rule, variants in _grouped(self.staged, lambda pushdown: pushdown.rule)
         ]
-        for rule, ctx in contexts:
-            df = _with_rule_columns(df, ctx, rule.row_columns(ctx))
         passing = ~F.col(VARIANT_COL).isin(sorted(self.staged))
-        df = _keep(df, contexts, extra=passing)
-        kept = [(rule, ctx.kept_stage()) for rule, ctx in contexts]
-        for rule, ctx in kept:
-            df = _with_rule_columns(df, ctx, rule.kept_columns(ctx))
+        df, kept = _rule_pass(df, contexts, extra=passing)
         return _emit(df, kept, schema, self.order, raw=passing)
 
     # --- stages ----------------------------------------------------------------------
@@ -757,9 +742,6 @@ def _row_branch(
         return rows
     key = [config.container_id_col, config.channel_id_col, VARIANT_COL]
     order = [config.tstart_col, config.tend_col, config.value_col]
-    df = rows.withColumn(TS, F.col(order[0]).cast("double")).withColumn(
-        TE, F.col(order[1]).cast("double")
-    )
     contexts = [
         (
             rule,
@@ -769,12 +751,9 @@ def _row_branch(
         )
         for rule, variants in rules
     ]
-    for rule, ctx in contexts:
-        df = _with_rule_columns(df, ctx, rule.row_columns(ctx))
-    df = _keep(df, contexts, extra=F.col(VARIANT_COL) == RAW_VARIANT)
-    kept = [(rule, ctx.kept_stage()) for rule, ctx in contexts]
-    for rule, ctx in kept:
-        df = _with_rule_columns(df, ctx, rule.kept_columns(ctx))
+    df, kept = _rule_pass(
+        _with_times(rows, order), contexts, extra=F.col(VARIANT_COL) == RAW_VARIANT
+    )
     return _emit(
         df,
         kept,
@@ -849,19 +828,15 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame:
     contexts = [(rule, RowsContext(rule, variants, series)) for rule, variants in groups]
     finishing = F.col(VARIANT_COL).isin(sorted(vid for _, variants in groups for vid in variants))
 
-    def doubles(col: str) -> Column:
-        return F.col(col).cast("double")
-
+    for name, col in ((ROW_TS, ts), (ROW_TE, te), (ROW_VALUE, val)):
+        df = df.withColumn(name, F.col(col).cast("double"))
     df = (
-        df.withColumn(ROW_TS, doubles(ts))
-        .withColumn(ROW_TE, doubles(te))
-        .withColumn(ROW_VALUE, doubles(val))
-        .withColumn(ROW_PREV_TS, F.lag(ts).over(series).cast("double"))
-        .withColumn(ROW_PREV_TE, F.lag(te).over(series).cast("double"))
-        .withColumn(ROW_PREV_VALUE, F.lag(val).over(series).cast("double"))
-        .withColumn(ROW_NEXT_TS, F.lead(ts).over(series).cast("double"))
-        .withColumn(ROW_NEXT_TE, F.lead(te).over(series).cast("double"))
-        .withColumn(ROW_NEXT_VALUE, F.lead(val).over(series).cast("double"))
+        _with_neighbours(
+            df,
+            series,
+            (ts, te, val),
+            (ROW_PREV_TS, ROW_PREV_TE, ROW_PREV_VALUE, ROW_NEXT_TS, ROW_NEXT_TE, ROW_NEXT_VALUE),
+        )
         .withColumn(ROW_FIRST, F.lag(F.lit(True)).over(series).isNull())
         .withColumn(ROW_LAST, F.lead(F.lit(True)).over(series).isNull())
     )
@@ -896,6 +871,41 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame:
 
 
 # --- helpers shared by both branches ------------------------------------------------
+
+
+def _with_times(df: DataFrame, order: Sequence[str]) -> DataFrame:
+    """*df* with the ``tstart`` / ``tend`` columns of *order* as double, as rules see them."""
+    return df.withColumn(TS, F.col(order[0]).cast("double")).withColumn(
+        TE, F.col(order[1]).cast("double")
+    )
+
+
+def _with_neighbours(
+    df: DataFrame, window: WindowSpec, columns: Sequence[str], names: Sequence[str]
+) -> DataFrame:
+    """*df* with the previous and next row's *columns* over *window*, as double.
+
+    *names* are the output columns: the previous row's *columns*, then the next row's.
+    """
+    shifted = [(F.lag, c) for c in columns] + [(F.lead, c) for c in columns]
+    for name, (shift, col) in zip(names, shifted, strict=True):
+        df = df.withColumn(name, shift(col).over(window).cast("double"))
+    return df
+
+
+def _rule_pass(df: DataFrame, contexts, extra: Column) -> tuple[DataFrame, list]:
+    """The rules' ``row_columns``, ``keep`` and ``kept_columns`` on *df*.
+
+    *extra* marks rows kept regardless.  Returns the kept rows and the rules' kept-stage
+    contexts, for :func:`_emit`.
+    """
+    for rule, ctx in contexts:
+        df = _with_rule_columns(df, ctx, rule.row_columns(ctx))
+    df = _keep(df, contexts, extra=extra)
+    kept = [(rule, ctx.kept_stage()) for rule, ctx in contexts]
+    for rule, ctx in kept:
+        df = _with_rule_columns(df, ctx, rule.kept_columns(ctx))
+    return df, kept
 
 
 def _with_rule_columns(df: DataFrame, ctx: SeriesContext, columns: Mapping[str, Column]):

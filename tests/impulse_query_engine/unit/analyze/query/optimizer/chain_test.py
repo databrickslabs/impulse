@@ -145,17 +145,11 @@ class TestAcceptance:
 @pytest.mark.parametrize("service", ["n", "last", "block", "block_end"])
 def test_chunk_by_chunk_hooks_see_only_their_chunk(spark, service):
     # Chunk by chunk (chunk_local), nothing beyond the chunk is available.
-    rule = ConditionPushdownRule()
+    pushdown = Classifier(_RULES)(_X > 1)
     ctx = SeriesContext(
-        rule,
-        {1: Classifier(_RULES)(_X > 1)},
-        ["k"],
-        ["ts", "te", "v"],
-        True,
-        {},
-        kept=True,
-        chunk_local=True,
+        pushdown.rule, {1: pushdown}, ["k"], ["ts", "te", "v"], True, {}, chunk_local=True
     )
-    assert ctx.first_in_chunk is not None and ctx.prev is not None
+    # The in-chunk services are available.
+    _ = ctx.first_in_chunk, ctx.prev, ctx.next, ctx.in_chunk
     with pytest.raises(TypeError, match="not available chunk by chunk"):
         getattr(ctx, service)

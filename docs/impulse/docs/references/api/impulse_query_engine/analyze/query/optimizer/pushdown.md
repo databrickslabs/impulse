@@ -238,7 +238,9 @@ window, :attr:`~.context.SeriesContext.first_in_chunk`, and the neighbours of
 samples inside their chunk.  As the last link of a chain, the rule then also
 runs them chunk by chunk on the rows its :meth:`step` leaves, which must be
 rows its finishing pass completes to the same result: they ship fewer rows.
-Only finishing rules can set it (checked by :class:`~.query_optimizer.QueryOptimizer`).
+The result must not depend on where chunk edges fall, and the source must
+emit its rows in series order (resample does): each chunk then holds
+consecutive rows.  Only finishing rules can set it (checked by
 
 
 #### match
