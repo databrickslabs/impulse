@@ -161,9 +161,9 @@ class SeriesContext:
     has_factor : bool
         Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
     chunk_local : bool
-        Whether the hooks run chunk by chunk on another pushdown's rows (see
-        :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services only,
-        with :attr:`prev` and :attr:`next` null at the chunk's edges.
+        Whether the hooks run chunk by chunk on another pushdown's rows (see the
+        rule's :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services
+        only, with :attr:`prev` and :attr:`next` null at the chunk's edges.
     """
 
     def __init__(
@@ -359,8 +359,8 @@ class StepContext:
     ----------
     converts : bool
         Whether the step computes on converted values (its rule's
-        :meth:`~.pushdown.PushdownRule.needs_factor`) and the rows carry the
-        channel's conversion factor (:data:`FACTOR_COL`).
+        needs_factor, :meth:`~.pushdown.PushdownRule.needs_factor`) and the rows
+        carry the channel's conversion factor (:data:`FACTOR_COL`).
     """
 
     def __init__(self, converts: bool):
@@ -369,9 +369,9 @@ class StepContext:
     def converted(self, value: Column) -> Column:
         """*value* (an emitted row's) as the UDF's cache converts the channel's values.
 
-        Multiplied by the channel's conversion factor where the step's rule
-        :meth:`~.pushdown.PushdownRule.needs_factor`, unless the factor is null or
-        NaN; otherwise *value* unchanged.
+        Multiplied by the channel's conversion factor where the step's rule needs
+        it (:meth:`~.pushdown.PushdownRule.needs_factor`), unless the factor is null
+        or NaN; otherwise *value* unchanged.
         """
         if not self._converts:
             return value

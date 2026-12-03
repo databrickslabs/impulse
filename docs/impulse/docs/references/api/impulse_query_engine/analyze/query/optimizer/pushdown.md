@@ -115,9 +115,9 @@ Expression nodes overload ``==``, so pushdowns compare by identity; use
 
 A pushdown reads the samples of its channel, possibly absorbing pushed
 operands into that pass, or computes on the results of other pushdowns, its
-:attr:`sources`.  The pipeline computes chains (:attr:`chain`): a producer
-reading the samples, and above it links with a row-local
-:meth:`PushdownRule.step`.
+sources (:attr:`sources`).  The pipeline computes chains (:attr:`chain`): a
+producer reading the samples, and above it links with a row-local step
+(:meth:`PushdownRule.step`).
 
 **Arguments**:
 
@@ -199,7 +199,13 @@ rows, all of a series in order, once they are grouped by container
 
 A rule with a row-local :meth:`step` can also compute on the derived rows of
 another pushdown (its source), in the source's pass: e.g. a comparison of a
-resampled channel.  A finishing rule whose ordered hooks are
+resampled channel.  A finishing rule whose ordered hooks only see the chunk
+(:attr:`chunk_local`) then also runs them on the stepped rows, chunk by chunk,
+so that fewer rows reach its finishing pass.
+
+Rules never handle DataFrames, so every rule shares the pipeline's reads and
+shuffles.  Derived rows have the channel-data shape
+``(container_id, channel_id, variant, tstart, tend, value)``.
 
 
 #### name
@@ -241,6 +247,7 @@ rows its finishing pass completes to the same result: they ship fewer rows.
 The result must not depend on where chunk edges fall, and the source must
 emit its rows in series order (resample does): each chunk then holds
 consecutive rows.  Only finishing rules can set it (checked by
+the :class:`~.query_optimizer.QueryOptimizer`).
 
 
 #### match
@@ -257,6 +264,10 @@ any operand of *node*.  A pushdown reading the channel's samples sets no
 ``consumed`` includes the operand's and :meth:`supports` covers both.  A
 pushdown computing on a pushed operand's result lists it in ``sources``;
 the pipeline computes it when the rule has a :meth:`step` (a chain, see
+the pushdown's :attr:`Pushdown.chain`).  Every link's :meth:`supports`
+must hold.
+
+Purely syntactic and driver-only: checks of the channel data belong in
 
 
 #### supports
@@ -386,8 +397,8 @@ outermost only) then finishes the stepped rows.
 
 - `pushdown` (`Pushdown`): A pushdown for which :meth:`has_step` holds.
 - `rows` (`Column`): An array of :data:`~.context.ELEMENT_TYPE` structs, possibly null.
-Values are as the producer emits them, before the alias conversion;
-:meth:`StepContext.converted` applies it.  Null times stand for the
+Values are as the producer emits them, before the alias conversion,
+which :meth:`StepContext.converted` applies.  Null times stand for the
 sample's own.
 - `ctx` (`StepContext`): The conversion factor of the sample's channel.
 

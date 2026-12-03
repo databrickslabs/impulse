@@ -128,9 +128,9 @@ facts; per-sample rules see only the sample.
 - `runs` (`Mapping[str, str]`): The rule's run names to pipeline run names.
 - `kept` (`bool`): Whether the hook runs on the kept samples (``kept_columns``, ``emit``).
 - `has_factor` (`bool`): Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
-- `chunk_local` (`bool`): Whether the hooks run chunk by chunk on another pushdown's rows (see
-:attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services only,
-with :attr:`prev` and :attr:`next` null at the chunk's edges.
+- `chunk_local` (`bool`): Whether the hooks run chunk by chunk on another pushdown's rows (see the
+rule's :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services
+only, with :attr:`prev` and :attr:`next` null at the chunk's edges.
 
 #### kept\_stage
 
@@ -333,8 +333,8 @@ What a rule's row-local :meth:`~.pushdown.PushdownRule.step` sees besides its ro
 **Arguments**:
 
 - `converts` (`bool`): Whether the step computes on converted values (its rule's
-:meth:`~.pushdown.PushdownRule.needs_factor`) and the rows carry the
-channel's conversion factor (:data:`FACTOR_COL`).
+needs_factor, :meth:`~.pushdown.PushdownRule.needs_factor`) and the rows
+carry the channel's conversion factor (:data:`FACTOR_COL`).
 
 #### converted
 
@@ -344,7 +344,9 @@ def converted(value: Column) -> Column
 
 *value* (an emitted row's) as the UDF's cache converts the channel's values.
 
-Multiplied by the channel's conversion factor where the step's rule
+Multiplied by the channel's conversion factor where the step's rule needs
+it (:meth:`~.pushdown.PushdownRule.needs_factor`), unless the factor is null
+or NaN; otherwise *value* unchanged.
 
 
 ## RowsContext
