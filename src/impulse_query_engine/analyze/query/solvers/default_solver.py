@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -312,6 +313,29 @@ class TimeSeriesCache(SeriesCache):
             return {}
         row = self.mdf.iloc[0]
         return {c: row[c] for c in cols if c in self.mdf.columns}
+
+
+@dataclass(frozen=True)
+class _ChannelData:
+    """The channel data of one solve, planned but not computed (see :meth:`DefaultSolver._load_channel_data`).
+
+    Attributes
+    ----------
+    q : pyspark.sql.DataFrame
+        The column-mapped channel data; authoritative for the output ``container_id``
+        and ``channel_id`` types.
+    channels_df : pyspark.sql.DataFrame
+        The channel matches, with their conversion factors.
+    container_count : int
+        Number of distinct matched containers.
+    plan : PushdownPlan or None
+        The pushdown plan; ``None`` without pushdown or without matched containers.
+    """
+
+    q: DataFrame
+    channels_df: DataFrame
+    container_count: int
+    plan: PushdownPlan | None
 
 
 class DefaultSolver(QuerySolver):
@@ -1259,14 +1283,14 @@ class DefaultSolver(QuerySolver):
         result is computed in Spark from the derived rows and no pandas UDF runs.
         """
         col_map = self.config.col_map
-        q, joined_df, container_count, plan, native = self._prepare_channels_join(
-            query, channels_df, native=lambda p: p.native_selections(selections)
-        )
-        schema = self._build_solve_output_schema(q, selections, dtypes)
+        data = self._load_channel_data(query, channels_df)
+        native = data.plan.native_selections(selections) if data.plan is not None else None
+        joined_df = self._rows_to_solve(data, udf=native is None)
+        schema = self._build_solve_output_schema(data.q, selections, dtypes)
         if native is not None:
             # A plan, so container_count > 0.
             logger.info("Selections solved natively in Spark, without the pandas UDF")
-            rows = self._partitioned_by_container(joined_df, container_count, plan)
+            rows = self._partitioned_by_container(joined_df, data.container_count, data.plan)
             return native_solve_rows(rows, schema, native, selections, self.config)
 
         container_tag_cols, container_metric_cols = self._container_meta_cols(query)
@@ -1277,41 +1301,30 @@ class DefaultSolver(QuerySolver):
                 col_map=col_map,
                 container_tag_cols=container_tag_cols,
                 container_metric_cols=container_metric_cols,
-                pushed=plan.pushed_nodes if plan is not None else (),
+                pushed=data.plan.pushed_nodes if data.plan is not None else (),
             ),
             schema,
             F.PandasUDFType.GROUPED_MAP,
         )
         return self._apply_grouped_map(
             joined_df,
-            container_count,
+            data.container_count,
             schema,
             solve_udf,
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
-            plan=plan,
+            plan=data.plan,
         )
 
-    def _prepare_channels_join(
-        self,
-        query,
-        channels_df,
-        native: Callable[[PushdownPlan], Any] | None = None,
-    ) -> tuple[DataFrame, DataFrame, int, PushdownPlan | None, Any]:
-        """Shared prelude for :meth:`solve` and :meth:`solve_calculated_channels`.
+    def _load_channel_data(self, query, channels_df) -> _ChannelData:
+        """First step of :meth:`solve` and :meth:`solve_calculated_channels`: the channel data and its plan.
 
-        Applies optional per-channel unit conversion, reads and column-maps the
-        channel-data table (raw-encoding it when in raw mode), applies the
-        per-table ``channels.filters`` as equality predicates (after
-        ``column_name_mapping``), broadcast-joins it to the channel-match frame
-        on ``[container_id, channel_id]``, and counts the distinct containers.
-        Any container-metadata columns already on
-        *channels_df* (attached by :meth:`attach_container_metadata`) ride
-        through the broadcast join into ``joined_df``.
-
-        With pushdown enabled, subtrees chosen by the optimizer are computed on
-        the channel data before the join (see :meth:`_apply_pushdowns`), and
-        ``joined_df`` carries their derived rows instead of the raw rows they
-        replace.
+        Applies optional per-channel unit conversion to *channels_df*, reads and
+        column-maps the channel-data table (raw-encoding it when in raw mode), applies
+        the per-table ``channels.filters`` as equality predicates (after
+        ``column_name_mapping``), adds POI channel data when a selection reads it,
+        counts the distinct containers, and plans the pushdowns (when enabled and
+        containers match).  No rows are computed yet: the caller decides from the plan
+        whether its selections need the UDF, then calls :meth:`_rows_to_solve`.
 
         Parameters
         ----------
@@ -1319,21 +1332,12 @@ class DefaultSolver(QuerySolver):
             Query object containing database and filter information.
         channels_df : pyspark.sql.DataFrame
             Channel-match DataFrame from the filter pipeline.
-        native : callable, optional
-            Maps the pushdown plan to what the caller needs to solve its selections
-            without the UDF (e.g. :meth:`PushdownPlan.native_targets` or
-            :meth:`PushdownPlan.native_selections`), or ``None`` if it cannot.
 
         Returns
         -------
-        tuple[DataFrame, DataFrame, int, PushdownPlan or None, Any]
-            ``(channels_q, joined_df, container_count, plan, native)`` —
-            the column-mapped channel-data DataFrame (authoritative for output
-            ``container_id`` / ``channel_id`` types), the join fed to the
-            grouped-map UDF, the number of distinct containers, the pushdown
-            plan the UDF must receive (``None`` when nothing is pushed down),
-            and the result of *native* (``None`` unless the selections are solved
-            natively; ``joined_df`` then holds no raw rows).
+        _ChannelData
+            The column-mapped channel data, the channel matches with their conversion
+            factors, the number of distinct containers, and the pushdown plan.
         """
         source_unit_col = self.config.source_unit_col
         target_unit_col = self.config.target_unit_col
@@ -1380,22 +1384,42 @@ class DefaultSolver(QuerySolver):
 
         container_count = channels_df.select(self.config.container_id_col).distinct().count()
         plan = self._plan_pushdowns(query, q) if container_count > 0 else None
-        channel_data = q
-        targets = None
-        if plan is not None:
-            if native is not None:
-                targets = native(plan)
-            if targets is None:
-                self._check_udf_rules(plan)
-            # Raw rows are only read by the UDF, for selectors that are not pushed down.
-            include_raw = targets is None and bool(plan.raw_selector_ids)
-            channel_data = self._apply_pushdowns(q, channels_df, plan, include_raw)
+        return _ChannelData(q, channels_df, container_count, plan)
 
-        joined_df = channel_data.join(
-            F.broadcast(channels_df),
+    def _rows_to_solve(self, data: _ChannelData, udf: bool) -> DataFrame:
+        """Second step of :meth:`solve` and :meth:`solve_calculated_channels`: the rows to solve.
+
+        With a plan, the pushed-down subtrees are computed first (see
+        :meth:`_apply_pushdowns`), and their derived rows replace the raw rows they make
+        unnecessary.  The rows are broadcast-joined to the channel matches on
+        ``[container_id, channel_id]``; container-metadata columns on the matches
+        (attached by :meth:`attach_container_metadata`) ride along.
+
+        Parameters
+        ----------
+        data : _ChannelData
+            The first step's result (:meth:`_load_channel_data`).
+        udf : bool
+            Whether the pandas UDF evaluates the selections.  Only then are raw rows
+            shipped for selectors that are not pushed down, and the plan's rules checked
+            for decoding in the UDF.
+
+        Returns
+        -------
+        pyspark.sql.DataFrame
+            The channel rows joined with the channel matches.
+        """
+        channel_data = data.q
+        if data.plan is not None:
+            if udf:
+                self._check_udf_rules(data.plan)
+            # Raw rows are only read by the UDF, for selectors that are not pushed down.
+            include_raw = udf and bool(data.plan.raw_selector_ids)
+            channel_data = self._apply_pushdowns(data.q, data.channels_df, data.plan, include_raw)
+        return channel_data.join(
+            F.broadcast(data.channels_df),
             on=[self.config.container_id_col, self.config.channel_id_col],
         )
-        return q, joined_df, container_count, plan, targets
 
     def _plan_pushdowns(self, query, channels_q: DataFrame) -> PushdownPlan | None:
         """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies."""
@@ -1525,7 +1549,7 @@ class DefaultSolver(QuerySolver):
         """Left-join the container tags/metrics the selections request onto *channels_df*.
 
         The columns ride into each group's pandas frame via the broadcast join in
-        :meth:`_prepare_channels_join`, without dropping channel rows.  When
+        :meth:`_rows_to_solve`, without dropping channel rows.  When
         *pre_filtered_containers_df* is given, the metadata read is scoped to
         those containers.
 
@@ -1777,7 +1801,7 @@ class DefaultSolver(QuerySolver):
         Solve calculated channels by grouping channels and exploding each result.
 
         Structurally parallels :meth:`solve` — sharing the
-        :meth:`_prepare_channels_join` prelude and :meth:`_apply_grouped_map`
+        :meth:`_load_channel_data` / :meth:`_rows_to_solve` steps and :meth:`_apply_grouped_map`
         tail — but the grouped-map UDF emits narrow silver-shaped rows (many per
         container) instead of one wide row.  Output columns are
         ``[container_id, channel_id, tstart, tend, value, identity]`` where
@@ -1806,18 +1830,18 @@ class DefaultSolver(QuerySolver):
         """
         self._validate_calculated_channel_id_type(query)
         col_map = self.config.col_map
-        q, joined_df, container_count, plan, targets = self._prepare_channels_join(
-            query, channels_df, native=lambda p: p.native_targets(selections)
-        )
+        data = self._load_channel_data(query, channels_df)
+        targets = data.plan.native_targets(selections) if data.plan is not None else None
+        joined_df = self._rows_to_solve(data, udf=targets is None)
 
         if targets is not None:
             logger.info("Calculated channels solved natively in Spark, without the pandas UDF")
-            native = native_calculated_channel_rows(joined_df, q.schema, targets, self.config)
+            native = native_calculated_channel_rows(joined_df, data.q.schema, targets, self.config)
             return attach_identity(native, selections, self.config.channel_id_col)
 
         container_tag_cols, container_metric_cols = self._container_meta_cols(query)
 
-        schema = self._build_calculated_channels_udf_schema(q)
+        schema = self._build_calculated_channels_udf_schema(data.q)
         solve_udf = F.pandas_udf(
             partial(
                 DefaultSolver._solve_calculated_channels_udf,
@@ -1825,18 +1849,18 @@ class DefaultSolver(QuerySolver):
                 col_map=col_map,
                 container_tag_cols=container_tag_cols,
                 container_metric_cols=container_metric_cols,
-                pushed=plan.pushed_nodes if plan is not None else (),
+                pushed=data.plan.pushed_nodes if data.plan is not None else (),
             ),
             schema,
             F.PandasUDFType.GROUPED_MAP,
         )
         res = self._apply_grouped_map(
             joined_df,
-            container_count,
+            data.container_count,
             schema,
             solve_udf,
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
-            plan=plan,
+            plan=data.plan,
         )
 
         return attach_identity(res, selections, self.config.channel_id_col)

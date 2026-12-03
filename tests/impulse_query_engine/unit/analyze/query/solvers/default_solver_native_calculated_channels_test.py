@@ -344,7 +344,7 @@ def test_channel_id_must_be_integer_or_long(
         raise AssertionError("the channel data was prepared before the channel_id check")
 
     # The check reads only the schema, before the prelude runs its first Spark job.
-    monkeypatch.setattr(DefaultSolver, "_prepare_channels_join", _prelude)
+    monkeypatch.setattr(DefaultSolver, "_load_channel_data", _prelude)
     tables = {
         name: spark.read.table(f"{_KVS_SCHEMA}.{name}")
         for name in ("container_tags", "container_metrics", "channel_metrics", "channels")

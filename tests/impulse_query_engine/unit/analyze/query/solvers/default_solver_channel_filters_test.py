@@ -2,7 +2,7 @@
 """End-to-end tests for ``SolverConfig.channels.filters``.
 
 The channels table has no standalone ``filter_*`` stage — its per-table
-equality filters are applied inside ``DefaultSolver._prepare_channels_join``
+equality filters are applied inside ``DefaultSolver._load_channel_data``
 when the channel-data table is read (after ``column_name_mapping``, before the
 UDF-column projection).  These tests exercise the filter through a real
 ``solve_calculated_channels`` run against the wide-only ``basic_narrow_db``
