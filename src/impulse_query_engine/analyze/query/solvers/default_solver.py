@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -1260,13 +1260,16 @@ class DefaultSolver(QuerySolver):
         """
         col_map = self.config.col_map
         q, joined_df, container_count, plan, native = self._prepare_channels_join(
-            query, channels_df, native=lambda p: p.native_selections(selections)
+            query, channels_df, solve_selections=selections
         )
         schema = self._build_solve_output_schema(q, selections, dtypes)
         if native is not None:
             # A plan, so container_count > 0.
             logger.info("Selections solved natively in Spark, without the pandas UDF")
-            rows = self._partitioned_by_container(joined_df, container_count, plan)
+            rows = joined_df.repartition(container_count, self.config.container_id_col)
+            # Merges the pieces of finishing rules (e.g. condition intervals) per series;
+            # windows within a container, so it adds a sort but no shuffle.
+            rows = finish_rows(rows, plan, self.config)
             return native_solve_rows(rows, schema, native, selections, self.config)
 
         container_tag_cols, container_metric_cols = self._container_meta_cols(query)
@@ -1292,10 +1295,7 @@ class DefaultSolver(QuerySolver):
         )
 
     def _prepare_channels_join(
-        self,
-        query,
-        channels_df,
-        native: Callable[[PushdownPlan], Any] | None = None,
+        self, query, channels_df, calculated_channels=None, solve_selections=None
     ) -> tuple[DataFrame, DataFrame, int, PushdownPlan | None, Any]:
         """Shared prelude for :meth:`solve` and :meth:`solve_calculated_channels`.
 
@@ -1319,10 +1319,12 @@ class DefaultSolver(QuerySolver):
             Query object containing database and filter information.
         channels_df : pyspark.sql.DataFrame
             Channel-match DataFrame from the filter pipeline.
-        native : callable, optional
-            Maps the pushdown plan to what the caller needs to solve its selections
-            without the UDF (e.g. :meth:`PushdownPlan.native_targets` or
-            :meth:`PushdownPlan.native_selections`), or ``None`` if it cannot.
+        calculated_channels : list, optional
+            The ``CalculatedChannel`` selections of :meth:`solve_calculated_channels`,
+            solved without the UDF if :meth:`PushdownPlan.native_targets` allows it.
+        solve_selections : list, optional
+            The selections of :meth:`solve`, solved without the UDF if
+            :meth:`PushdownPlan.native_selections` allows it.
 
         Returns
         -------
@@ -1332,8 +1334,9 @@ class DefaultSolver(QuerySolver):
             ``container_id`` / ``channel_id`` types), the join fed to the
             grouped-map UDF, the number of distinct containers, the pushdown
             plan the UDF must receive (``None`` when nothing is pushed down),
-            and the result of *native* (``None`` unless the selections are solved
-            natively; ``joined_df`` then holds no raw rows).
+            and the result of ``native_targets`` / ``native_selections`` for the
+            given selections (``None`` unless they are solved natively;
+            ``joined_df`` then holds no raw rows).
         """
         source_unit_col = self.config.source_unit_col
         target_unit_col = self.config.target_unit_col
@@ -1383,8 +1386,10 @@ class DefaultSolver(QuerySolver):
         channel_data = q
         targets = None
         if plan is not None:
-            if native is not None:
-                targets = native(plan)
+            if calculated_channels is not None:
+                targets = plan.native_targets(calculated_channels)
+            elif solve_selections is not None:
+                targets = plan.native_selections(solve_selections)
             if targets is None:
                 self._check_udf_rules(plan)
             # Raw rows are only read by the UDF, for selectors that are not pushed down.
@@ -1631,17 +1636,6 @@ class DefaultSolver(QuerySolver):
 
         return meta_df
 
-    def _partitioned_by_container(
-        self, joined_df: DataFrame, container_count: int, plan: PushdownPlan | None
-    ) -> DataFrame:
-        """*joined_df* partitioned by container, with the plan's finishing pass applied.
-
-        The finishing pass (:func:`finish_rows`) windows over each channel's derived
-        rows within a container, so it adds no shuffle here.
-        """
-        df = joined_df.repartition(container_count, self.config.container_id_col)
-        return df if plan is None else finish_rows(df, plan, self.config)
-
     def _apply_grouped_map(
         self,
         joined_df,
@@ -1653,8 +1647,7 @@ class DefaultSolver(QuerySolver):
     ) -> DataFrame:
         """Run *solve_udf* per container, or return an empty frame when none match.
 
-        With a pushdown *plan*, its finishing pass runs first (see
-        :meth:`_partitioned_by_container`).
+        With a pushdown *plan*, its finishing pass (:func:`finish_rows`) runs first.
         """
         if container_count == 0:
             return self.spark.createDataFrame([], schema=schema)
@@ -1668,7 +1661,11 @@ class DefaultSolver(QuerySolver):
         # finishing pass, order by a constant to avoid an unnecessary per-channel
         # sort; a finishing pass leaves the rows sorted by container, channel and
         # variant, and ordering by the variant reuses that sort.
-        df = self._partitioned_by_container(joined_df, container_count, plan)
+        df = joined_df.repartition(container_count, self.config.container_id_col)
+        if plan is not None:
+            # Merges the pieces of finishing rules (e.g. condition intervals) per series;
+            # windows within a container, so it adds a sort but no shuffle.
+            df = finish_rows(df, plan, self.config)
         order = [F.col(VARIANT_COL)] if plan is not None and finishing_rules(plan) else [F.lit(1)]
         w = Window.partitionBy(self.config.container_id_col, self.config.channel_id_col).orderBy(
             *order
@@ -1807,7 +1804,7 @@ class DefaultSolver(QuerySolver):
         self._validate_calculated_channel_id_type(query)
         col_map = self.config.col_map
         q, joined_df, container_count, plan, targets = self._prepare_channels_join(
-            query, channels_df, native=lambda p: p.native_targets(selections)
+            query, channels_df, calculated_channels=selections
         )
 
         if targets is not None:
