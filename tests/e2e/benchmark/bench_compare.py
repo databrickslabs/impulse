@@ -6,8 +6,9 @@
 # MAGIC verdict in `gate_passed` and sets the task value `regressions` for `gate`. Warns when gold
 # MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
-# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression. Reports the plan
-# MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
+# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression. A metric is
+# MAGIC gated once its baseline has 3 runs; a memory metric also needs to grow by 0.5 GiB. Reports
+# MAGIC the plan facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
 # MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
 # MAGIC facts that differ from the baseline's.
 
@@ -42,6 +43,11 @@ from benchmark_report import (
 
 p = params()
 BASELINE_RUNS = 5
+# A metric is gated only with this many baseline runs, so that one outlier doesn't decide.
+MIN_BASELINE_RUNS = 3
+# A memory metric (`_bytes`) regresses only if it also grows by this much: ~0.5 GiB of idle Python
+# workers moves by more than `max_regression` on noise.
+MIN_MEMORY_DELTA = 0.5 * 2**30
 # Gated metrics of this compute, checked in the longer scenarios.
 GATED = GATED[compute_kind()]
 GATED_SCENARIOS = {"wide_report", "python_udfs", *PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()} & set(
@@ -162,7 +168,14 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         delta = (value - median) / median if significant else None
         flag = ""
         gated = scenario in GATED_SCENARIOS and metric in GATED
-        if gated and delta is not None and delta > p.max_regression:
+        if gated and delta is not None and len(values) < MIN_BASELINE_RUNS:
+            flag = f" (not gated, n<{MIN_BASELINE_RUNS})"
+        elif (
+            gated
+            and delta is not None
+            and delta > p.max_regression
+            and (not metric.endswith("_bytes") or value - median > MIN_MEMORY_DELTA)
+        ):
             regressions.append(f"{scenario}.{metric} {delta:+.0%}")
             flag = " ❌"
         delta_text = f"{delta:+.1%}{flag}" if delta is not None else "–"
@@ -228,6 +241,10 @@ else:
         f"✅ No regression above {limit} in {', '.join(GATED)} of "
         f"{', '.join(sorted(GATED_SCENARIOS))}."
     )
+lines.append(
+    f"Gated with at least {MIN_BASELINE_RUNS} baseline runs; memory also needs "
+    f"+{fmt('_bytes', MIN_MEMORY_DELTA)}."
+)
 markdown = "\n".join(lines)
 print(markdown)
 

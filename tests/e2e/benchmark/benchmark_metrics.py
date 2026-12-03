@@ -2,6 +2,7 @@
 
 - Job cluster: the Spark UI REST API of the driver, summed over the scenario's stages, with the
   executors' memory peaks (process-tree metrics need `spark.executor.processTreeMetrics.enabled`).
+  Each scenario first waits until the Python workers of the previous one on the cluster are gone.
 - Serverless: the query history of the task run in the scenario's time window; no executor memory.
 - Both: the driver's Python memory, sampled with psutil.
 
@@ -58,6 +59,11 @@ EXECUTOR_PEAKS = {
     "peak_executor_jvm_heap_bytes": "JVMHeapMemory",
     "peak_executor_onheap_execution_bytes": "OnHeapExecutionMemory",
 }
+
+# Job cluster: wait before each scenario, so that the idle Python workers of the previous one (and
+# their memory) are gone before its stages count. Spark stops a node's idle Python workers once it
+# has run no Python for 60 s, checked every 10 s (`PythonWorkerFactory`).
+PYTHON_WORKER_IDLE_S = 80
 
 # Serverless: query metrics summed over a scenario's queries, by result column, with their scale.
 QUERY_SUMS = {
@@ -303,6 +309,7 @@ class _ClusterMeasurement(_Measurement):
             offset += len(page)
 
     def __enter__(self):
+        time.sleep(PYTHON_WORKER_IDLE_S)
         self._last_stage = max((s["stageId"] for s in self._stages()), default=-1)
         return super().__enter__()
 
