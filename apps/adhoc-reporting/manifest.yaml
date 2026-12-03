@@ -1,0 +1,15 @@
+version: 1
+name: impulse-app
+description: Build and run Impulse reports on measurement data
+user_api_scopes:
+  - sql
+  - workspace.workspace
+  - model-serving
+  - catalog.catalogs:read
+  - catalog.schemas:read
+  - catalog.tables:read
+resource_specs:
+  - name: sql-warehouse
+    description: SQL warehouse the app runs user queries on
+    sql_warehouse_spec:
+      permission: CAN_USE
