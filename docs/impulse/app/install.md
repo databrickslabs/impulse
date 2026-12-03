@@ -110,7 +110,3 @@ app installed from the UI, open the menu next to **Deploy** on the app's page, c
 using a different source**, and deploy the new tag from Git with the source code path
 `apps/adhoc-reporting`. Reports are stored in each user's workspace folder and keep working; each
 report job uses the Impulse version pinned by the deployed app.
-
-Versions before `adhoc-reporting-v1.0.1` kept the data model in
-`/Workspace/Shared/Impulse/config.yaml`. After upgrading from one of them, copy that file's content
-into the **Data model** page and save it once.
