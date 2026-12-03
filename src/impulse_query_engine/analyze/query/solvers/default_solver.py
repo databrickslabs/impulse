@@ -1266,7 +1266,10 @@ class DefaultSolver(QuerySolver):
         if native is not None:
             # A plan, so container_count > 0.
             logger.info("Selections solved natively in Spark, without the pandas UDF")
-            rows = self._partitioned_by_container(joined_df, container_count, plan)
+            rows = joined_df.repartition(container_count, self.config.container_id_col)
+            # Merges the pieces of finishing rules (e.g. condition intervals) per series;
+            # windows within a container, so it adds a sort but no shuffle.
+            rows = finish_rows(rows, plan, self.config)
             return native_solve_rows(rows, schema, native, selections, self.config)
 
         container_tag_cols, container_metric_cols = self._container_meta_cols(query)
@@ -1633,17 +1636,6 @@ class DefaultSolver(QuerySolver):
 
         return meta_df
 
-    def _partitioned_by_container(
-        self, joined_df: DataFrame, container_count: int, plan: PushdownPlan | None
-    ) -> DataFrame:
-        """*joined_df* partitioned by container, with the plan's finishing pass applied.
-
-        The finishing pass (:func:`finish_rows`) windows over each channel's derived
-        rows within a container, so it adds no shuffle here.
-        """
-        df = joined_df.repartition(container_count, self.config.container_id_col)
-        return df if plan is None else finish_rows(df, plan, self.config)
-
     def _apply_grouped_map(
         self,
         joined_df,
@@ -1655,8 +1647,7 @@ class DefaultSolver(QuerySolver):
     ) -> DataFrame:
         """Run *solve_udf* per container, or return an empty frame when none match.
 
-        With a pushdown *plan*, its finishing pass runs first (see
-        :meth:`_partitioned_by_container`).
+        With a pushdown *plan*, its finishing pass (:func:`finish_rows`) runs first.
         """
         if container_count == 0:
             return self.spark.createDataFrame([], schema=schema)
@@ -1670,7 +1661,11 @@ class DefaultSolver(QuerySolver):
         # finishing pass, order by a constant to avoid an unnecessary per-channel
         # sort; a finishing pass leaves the rows sorted by container, channel and
         # variant, and ordering by the variant reuses that sort.
-        df = self._partitioned_by_container(joined_df, container_count, plan)
+        df = joined_df.repartition(container_count, self.config.container_id_col)
+        if plan is not None:
+            # Merges the pieces of finishing rules (e.g. condition intervals) per series;
+            # windows within a container, so it adds a sort but no shuffle.
+            df = finish_rows(df, plan, self.config)
         order = [F.col(VARIANT_COL)] if plan is not None and finishing_rules(plan) else [F.lit(1)]
         w = Window.partitionBy(self.config.container_id_col, self.config.channel_id_col).orderBy(
             *order
