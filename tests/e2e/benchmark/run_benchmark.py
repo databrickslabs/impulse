@@ -11,8 +11,8 @@
 # MAGIC - `run_limits`: `limits` and `limits_debounced`, limit detection without pushdown.
 # MAGIC - `run_limits_pushdown`: `limits_pushdown` and `limits_debounced_pushdown`, with pushdown.
 # MAGIC
-# MAGIC Appends one row per scenario to the results table; a failed scenario is recorded and fails
-# MAGIC the task.
+# MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
+# MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.
 
 # COMMAND ----------
 
@@ -33,11 +33,12 @@ import json
 
 import benchmark_udfs
 from bench_utils import RESULTS_SCHEMA, fingerprint, params, report_config, run_info, spark
-from benchmark_metrics import Measurement, compute_kind
+from benchmark_metrics import Measurement, PlanOptions, compute_kind
 from benchmark_report import (
     DELTA_CONTAINERS,
     FRESH_GOLD_SCENARIOS,
     LIMITS_SCENARIOS,
+    PLAN_SCENARIOS,
     SCENARIO_CONFIG,
     SCENARIO_FILTERS,
     TASKS,
@@ -112,7 +113,17 @@ def prepare(scenario):
         )
 
 
-def record(scenario, status, metrics=None, error=None, prints=None):
+def plan_options(scenario, cfg):
+    """What the plan facts of *scenario* need, if its plans are collected (`PLAN_SCENARIOS`)."""
+    if scenario not in PLAN_SCENARIOS:
+        return None
+    capture = None
+    if p.plan_capture:
+        capture = f"{p.plan_captures}/{p.job_run_id}/{compute_kind()}/{scenario}"
+    return PlanOptions(channel_table=cfg["source"]["channels_uri"], capture_dir=capture)
+
+
+def record(scenario, status, metrics=None, error=None, prints=None, plan=None):
     row = {
         **run_info(p),
         "ts": datetime.datetime.now(datetime.timezone.utc),
@@ -121,6 +132,7 @@ def record(scenario, status, metrics=None, error=None, prints=None):
         "error": error,
         **(metrics or {}),
         "fingerprint": prints,
+        "plan": plan,
     }
     df = spark.createDataFrame([row], RESULTS_SCHEMA)
     df.write.mode("append").option("mergeSchema", "true").saveAsTable(p.results)
@@ -130,10 +142,11 @@ def record(scenario, status, metrics=None, error=None, prints=None):
 
 summary = {}
 for scenario in scenarios:
-    measurement = Measurement(task_run_id)
+    measurement = None
     try:
         cfg = scenario_config(scenario)
         print(scenario, json.dumps(cfg, indent=2))
+        measurement = Measurement(task_run_id, plan_options(scenario, cfg))
         build = builder(scenario, cfg)
         prepare(scenario)
         # A new report object per run, as a scheduled job would build it. Errors in the
@@ -151,7 +164,7 @@ for scenario in scenarios:
     metrics = measurement.metrics()
     # The gold tables after each scenario that computes something.
     prints = fingerprint(p) if scenario != "incremental_noop" else None
-    record(scenario, "success", metrics, prints=prints)
+    record(scenario, "success", metrics, prints=prints, plan=measurement.plan)
     summary[scenario] = metrics
     print(scenario, json.dumps(metrics, indent=2))
 
