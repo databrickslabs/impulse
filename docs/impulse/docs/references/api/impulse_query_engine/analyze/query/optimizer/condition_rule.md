@@ -35,9 +35,10 @@ Spark computes the merged intervals in two passes:
    comparisons pandas makes between their samples, including its rules for a
    trailing zero-duration interval and for dropping empty intervals.
 
-On a pushdown, the comparison is a row-local :meth:`step` on the rows its
-source emits, in the source's pass: the rows where it holds go to the merge as
-pieces of their own.  The source's limits apply as well.
+On a pushdown, the comparison runs on the rows its source emits, in the
+source's pass: a row-local :meth:`step` keeps the rows where it holds, and the
+pieces are then built from those rows chunk by chunk (:attr:`chunk_local`), as
+from samples.  The source's limits apply as well.
 
 Exact unless two selected samples share a ``tstart``: Spark orders them by
 ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'

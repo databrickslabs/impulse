@@ -223,7 +223,9 @@ class PushdownRule(abc.ABC):
 
     A rule with a row-local :meth:`step` can also compute on the derived rows of
     another pushdown (its source), in the source's pass: e.g. a comparison of a
-    resampled channel.
+    resampled channel.  A finishing rule whose ordered hooks are
+    :attr:`chunk_local` then also runs them on the stepped rows, chunk by chunk,
+    so that fewer rows reach its finishing pass.
 
     Rules never handle DataFrames, so every rule shares the pipeline's reads and
     shuffles.  Derived rows have the channel-data shape
@@ -245,6 +247,13 @@ class PushdownRule(abc.ABC):
     #: :meth:`finish_keep`, :meth:`finish_row`).  Only ordered rules can finish (checked
     #: by :class:`~.query_optimizer.QueryOptimizer`).
     finishes: ClassVar[bool] = False
+    #: Whether the rule's ordered hooks only see the sample's chunk: the in-chunk
+    #: window, :attr:`~.context.SeriesContext.first_in_chunk`, and the neighbours of
+    #: samples inside their chunk.  As the last link of a chain, the rule then also
+    #: runs them chunk by chunk on the rows its :meth:`step` leaves, which must be
+    #: rows its finishing pass completes to the same result: they ship fewer rows.
+    #: Only finishing rules can set it (checked by :class:`~.query_optimizer.QueryOptimizer`).
+    chunk_local: ClassVar[bool] = False
 
     @abc.abstractmethod
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:

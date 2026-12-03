@@ -63,6 +63,9 @@ class QueryOptimizer:
                     f"pushdown rule {rule.name!r}: may_emit_nothing and finishes need an "
                     "ordered rule"
                 )
+            # Rows merged chunk by chunk must be completed by the finishing pass.
+            if rule.chunk_local and not rule.finishes:
+                raise ValueError(f"pushdown rule {rule.name!r}: chunk_local needs finishes")
 
     def optimize(self, selections: Iterable[Any], context: PushdownContext) -> PushdownPlan:
         """Build the pushdown plan for the *selections* of one solve call.

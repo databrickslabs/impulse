@@ -327,6 +327,12 @@ class TestRuleNames:
         with pytest.raises(ValueError, match="need an ordered rule"):
             QueryOptimizer([rule])
 
+    def test_chunk_local_rules_must_finish(self):
+        # Rows merged chunk by chunk must be completed by the finishing pass.
+        rule = type("_ChunkLocal", (ResamplePushdownRule,), {"chunk_local": True})()
+        with pytest.raises(ValueError, match="chunk_local needs finishes"):
+            QueryOptimizer([rule])
+
     def test_plan_rejects_two_rules_sharing_a_name(self, rpm, spd):
         first, second = ResamplePushdownRule(), ResamplePushdownRule()
         rpm_1s, spd_2s = rpm.resample(1e6), spd.resample(2e6)

@@ -231,15 +231,15 @@ def test_plain_and_resampled_comparisons_of_one_channel(spark):
         _assert_parity(outcome, str(expr))
 
 
-def test_true_run_across_chunks_merges_into_one_interval(spark):
-    # The selected grid rows go to the finishing pass, which merges them across chunks.
+def test_true_run_across_chunks_ships_few_pieces(spark):
+    # Selected grid rows join into pieces within each chunk; the finishing pass joins
+    # the chunks.
     n = 200
     series = {1: (list(range(n)), list(range(1, n + 1)), [3.0] * n)}
     outcome = _evaluate(spark, _X.resample(2) > 1, series, chunk_rows=40)
     _assert_parity(outcome)
     assert outcome.native[1] == [[0.0, float(n)]]
-    # At most one row per grid point of the resample.
-    assert 0 < outcome.pieces <= n // 2
+    assert 0 < outcome.pieces <= math.ceil(n / 40)
 
 
 def test_variants_and_description():
@@ -331,14 +331,15 @@ def test_only_linear_window_frames(spark):
     assert "specifiedwindowframe(RowFrame, currentrow$(), unboundedfollowing$())" not in plan
 
 
-def test_no_sort_beyond_the_resample_alone(spark):
-    # The step adds no window: it runs on the rows the resample emits.
-    def sorts(plan):
-        return len(re.findall(r"\bSort \[", plan))
+def test_one_sort_beyond_the_resample_alone(spark):
+    # The step adds no window; the pieces, chunk by chunk, add one sort and no shuffle.
+    def count(pattern, plan):
+        return len(re.findall(pattern, plan))
 
     resample_only = _optimized_plan(spark, [_X.resample(2)])
     composed = _optimized_plan(spark, [_X.resample(2) > 1])
-    assert sorts(composed) == sorts(resample_only)
+    assert count(r"\bSort \[", composed) == count(r"\bSort \[", resample_only) + 1
+    assert count(r"\bExchange ", composed) == count(r"\bExchange ", resample_only)
 
 
 def test_keep_filter_does_not_inline_the_rule_columns(spark):

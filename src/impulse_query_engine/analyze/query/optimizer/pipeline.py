@@ -27,6 +27,8 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
 6. Kept samples get their block end; rules add ``kept_columns``.
 7. Rules ``emit`` the derived rows; the row-local steps of chained variants
    (:attr:`~.pushdown.Pushdown.chain`) transform them.
+8. A chain's last link that is :attr:`~.pushdown.PushdownRule.chunk_local` runs its
+   hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 
 Windows never span more than a chunk of samples (or the chunk summaries of a
 channel), so the memory per task is bounded by the chunk size.
@@ -340,6 +342,8 @@ class SeriesPipeline:
             for link in p.chain
         )
         self.chained = _chained(self.rules)
+        # Chains whose last link also runs its hooks chunk by chunk on the stepped rows.
+        self.staged = {vid: p for vid, p in self.chained.items() if p.rule.chunk_local}
         self.runs = [_Run(BLOCK, block_break)]
         self.rule_runs: dict[str, dict[str, str]] = {}
         for rule, _ in self.rules:
@@ -400,16 +404,70 @@ class SeriesPipeline:
         kept = [(rule, ctx.kept_stage()) for rule, ctx in contexts]
         for rule, ctx in kept:
             df = _with_rule_columns(df, ctx, rule.kept_columns(ctx))
-        return _emit(
+        schema = _output_schema(rows)
+        # Staged rows keep their chunk (and factor) for the chunk-by-chunk stage.
+        carried = [CHUNK, *([FACTOR_COL] if has_factor else [])] if self.staged else []
+        df = _emit(
             df,
             kept,
-            _output_schema(rows),
+            schema,
             self.order,
             raw=None,
             presence=presence,
             chained=self.chained,
             has_factor=has_factor,
+            carried=carried,
         )
+        return self._chunk_stage(df, schema, has_factor) if self.staged else df
+
+    def _chunk_stage(self, df: DataFrame, schema: T.StructType, has_factor: bool) -> DataFrame:
+        """The staged variants' rows after their last link's hooks, run chunk by chunk.
+
+        *df* holds the emitted rows with their chunk; rows of other variants and
+        presence rows pass unchanged.  The hooks see the rows of a chunk in series
+        order, as they see samples (:attr:`~.pushdown.PushdownRule.chunk_local`).  The
+        window is partitioned like the chunk pass, so it adds a sort, no shuffle.
+        """
+        ts, te, value = self.order
+        in_chunk = Window.partitionBy(*self.key, CHUNK).orderBy(*self.order)
+        df = (
+            df.withColumn(TS, F.col(ts).cast("double"))
+            .withColumn(TE, F.col(te).cast("double"))
+            .withColumn(FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1)
+            .withColumn(PREV_TS, F.lag(ts).over(in_chunk).cast("double"))
+            .withColumn(PREV_TE, F.lag(te).over(in_chunk).cast("double"))
+            .withColumn(PREV_VALUE, F.lag(value).over(in_chunk).cast("double"))
+            .withColumn(NEXT_TS, F.lead(ts).over(in_chunk).cast("double"))
+            .withColumn(NEXT_TE, F.lead(te).over(in_chunk).cast("double"))
+            .withColumn(NEXT_VALUE, F.lead(value).over(in_chunk).cast("double"))
+        )
+        groups: dict[str, tuple[PushdownRule, dict[int, Pushdown]]] = {}
+        for vid, pushdown in self.staged.items():
+            groups.setdefault(pushdown.rule.name, (pushdown.rule, {}))[1][vid] = pushdown
+        contexts = [
+            (
+                rule,
+                SeriesContext(
+                    rule,
+                    variants,
+                    self.key,
+                    self.order,
+                    True,
+                    {},
+                    has_factor=has_factor,
+                    chunk_local=True,
+                ),
+            )
+            for rule, variants in groups.values()
+        ]
+        for rule, ctx in contexts:
+            df = _with_rule_columns(df, ctx, rule.row_columns(ctx))
+        passing = ~F.col(VARIANT_COL).isin(sorted(self.staged))
+        df = _keep(df, contexts, extra=passing)
+        kept = [(rule, ctx.kept_stage()) for rule, ctx in contexts]
+        for rule, ctx in kept:
+            df = _with_rule_columns(df, ctx, rule.kept_columns(ctx))
+        return _emit(df, kept, schema, self.order, raw=passing)
 
     # --- stages ----------------------------------------------------------------------
 
@@ -880,13 +938,15 @@ def _emit(
     presence: Column | None = None,
     chained: Mapping[int, Pushdown] | None = None,
     has_factor: bool = False,
+    carried: Sequence[str] = (),
 ) -> DataFrame:
     """Explode the rules' emitted rows into rows with the columns and types of *schema*.
 
     *raw* marks rows passed through unchanged; *presence* the rows that also ship
     their channel's :data:`PRESENCE_VARIANT` row (a copy of the sample).  The rows of
     the *chained* variants go through the steps of their chain's links above the
-    producer; *has_factor* tells whether the rows carry :data:`FACTOR_COL`.
+    producer; *has_factor* tells whether the rows carry :data:`FACTOR_COL`.  The
+    *carried* columns follow the columns of *schema*, unchanged.
     """
     elements = None
     for rule, ctx in contexts:
@@ -946,7 +1006,7 @@ def _emit(
         return F.when(keep, F.col(col)).otherwise(derived).alias(col)
 
     return df.withColumn(_ELEMENT, F.explode(elements)).select(
-        *[out(c) for c in schema.fieldNames()]
+        *[out(c) for c in schema.fieldNames()], *carried
     )
 
 

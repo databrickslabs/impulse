@@ -73,9 +73,10 @@ class ConditionPushdownRule(PushdownRule):
        comparisons pandas makes between their samples, including its rules for a
        trailing zero-duration interval and for dropping empty intervals.
 
-    On a pushdown, the comparison is a row-local :meth:`step` on the rows its
-    source emits, in the source's pass: the rows where it holds go to the merge as
-    pieces of their own.  The source's limits apply as well.
+    On a pushdown, the comparison runs on the rows its source emits, in the
+    source's pass: a row-local :meth:`step` keeps the rows where it holds, and the
+    pieces are then built from those rows chunk by chunk (:attr:`chunk_local`), as
+    from samples.  The source's limits apply as well.
 
     Exact unless two selected samples share a ``tstart``: Spark orders them by
     ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'
@@ -85,6 +86,8 @@ class ConditionPushdownRule(PushdownRule):
     name = "condition"
     may_emit_nothing = True
     finishes = True
+    # The pieces only join samples within their chunk.
+    chunk_local = True
 
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
         comparison = _comparison(node)
@@ -160,9 +163,8 @@ class ConditionPushdownRule(PushdownRule):
         return True
 
     def step(self, pushdown: Pushdown, rows: Column, ctx: StepContext) -> Column:
-        # The rows where the comparison holds, each a piece of its own for the merge.
-        held = F.filter(rows, lambda e: _holds(pushdown, ctx.converted(e["value"])))
-        return F.transform(held, lambda e: ctx.element(tstart=e["tstart"], tend=e["tend"]))
+        # The rows where the comparison holds; the pieces pass joins them chunk by chunk.
+        return F.filter(rows, lambda e: _holds(pushdown, ctx.converted(e["value"])))
 
     # --- pass 2: merge ---------------------------------------------------------------
 

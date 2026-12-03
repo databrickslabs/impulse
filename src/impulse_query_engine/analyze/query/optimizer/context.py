@@ -160,6 +160,10 @@ class SeriesContext:
         Whether the hook runs on the kept samples (``kept_columns``, ``emit``).
     has_factor : bool
         Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
+    chunk_local : bool
+        Whether the hooks run chunk by chunk on another pushdown's rows (see
+        :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services only,
+        with :attr:`prev` and :attr:`next` null at the chunk's edges.
     """
 
     def __init__(
@@ -172,6 +176,7 @@ class SeriesContext:
         runs: Mapping[str, str],
         kept: bool = False,
         has_factor: bool = False,
+        chunk_local: bool = False,
     ):
         self._rule = rule
         self._variants = variants
@@ -181,6 +186,7 @@ class SeriesContext:
         self._runs = dict(runs)
         self._kept = kept
         self._has_factor = has_factor
+        self._chunk_local = chunk_local
 
     def kept_stage(self) -> SeriesContext:
         """This context, for the hooks that run on the kept samples."""
@@ -193,6 +199,7 @@ class SeriesContext:
             self._runs,
             kept=True,
             has_factor=self._has_factor,
+            chunk_local=self._chunk_local,
         )
 
     # --- always available -------------------------------------------------------
@@ -271,28 +278,40 @@ class SeriesContext:
         if not self._ordered:
             raise TypeError(f"{self._rule.name}: {what} needs an ordered rule")
 
+    def _require_series(self, what: str) -> None:
+        """Like :meth:`_require_ordered`, for services that see beyond the chunk."""
+        self._require_ordered(what)
+        if self._chunk_local:
+            raise TypeError(f"{self._rule.name}: {what} is not available chunk by chunk")
+
     @property
     def prev(self) -> Sample:
-        """The previous sample of the series; null columns for its first sample."""
+        """The previous sample of the series; null columns for its first sample.
+
+        Chunk by chunk (``chunk_local``), the previous sample of the chunk.
+        """
         self._require_ordered("prev")
         return Sample(F.col(PREV_TS), F.col(PREV_TE), F.col(PREV_VALUE))
 
     @property
     def next(self) -> Sample:
-        """The next sample of the series; null columns for its last sample."""
+        """The next sample of the series; null columns for its last sample.
+
+        Chunk by chunk (``chunk_local``), the next sample of the chunk.
+        """
         self._require_ordered("next")
         return Sample(F.col(NEXT_TS), F.col(NEXT_TE), F.col(NEXT_VALUE))
 
     @property
     def n(self) -> Column:
         """Number of samples in the series."""
-        self._require_ordered("n")
+        self._require_series("n")
         return F.col(COUNT)
 
     @property
     def last(self) -> Sample:
         """The series' last sample."""
-        self._require_ordered("last")
+        self._require_series("last")
         last = F.col(LAST)
         return Sample(last.getField("tstart"), last.getField("tend"), last.getField("value"))
 
@@ -316,18 +335,18 @@ class SeriesContext:
     @property
     def block(self) -> Run:
         """The continuous block the sample belongs to (gaps end blocks)."""
-        self._require_ordered("block")
+        self._require_series("block")
         return _run(BLOCK)
 
     def run(self, name: str) -> Run:
         """The sample's run of the rule's run definition *name* (see :meth:`PushdownRule.runs`)."""
-        self._require_ordered("run")
+        self._require_series("run")
         return _run(self._runs[name])
 
     @property
     def block_end(self) -> Column:
         """``nanmax`` of the ``tend`` values of the sample's block (kept samples only)."""
-        self._require_ordered("block_end")
+        self._require_series("block_end")
         if not self._kept:
             raise TypeError(f"{self._rule.name}: block_end is available to kept samples only")
         return F.col(BLOCK_END)

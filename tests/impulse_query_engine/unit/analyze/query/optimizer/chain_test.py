@@ -17,6 +17,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownContext,
     QueryOptimizer,
     ResamplePushdownRule,
+    SeriesContext,
 )
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from tests.conftest import spark
@@ -139,3 +140,22 @@ class TestAcceptance:
     def test_scale_of_a_comparison_is_not_matched(self):
         # Its rows are intervals, not samples (emits_result_rows).
         assert Classifier(_RULES)((_X > 1) * 2.0) is None
+
+
+@pytest.mark.parametrize("service", ["n", "last", "block", "block_end"])
+def test_chunk_by_chunk_hooks_see_only_their_chunk(spark, service):
+    # Chunk by chunk (chunk_local), nothing beyond the chunk is available.
+    rule = ConditionPushdownRule()
+    ctx = SeriesContext(
+        rule,
+        {1: Classifier(_RULES)(_X > 1)},
+        ["k"],
+        ["ts", "te", "v"],
+        True,
+        {},
+        kept=True,
+        chunk_local=True,
+    )
+    assert ctx.first_in_chunk is not None and ctx.prev is not None
+    with pytest.raises(TypeError, match="not available chunk by chunk"):
+        getattr(ctx, service)

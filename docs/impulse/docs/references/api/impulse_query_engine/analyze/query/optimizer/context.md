@@ -128,6 +128,9 @@ facts; per-sample rules see only the sample.
 - `runs` (`Mapping[str, str]`): The rule's run names to pipeline run names.
 - `kept` (`bool`): Whether the hook runs on the kept samples (``kept_columns``, ``emit``).
 - `has_factor` (`bool`): Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
+- `chunk_local` (`bool`): Whether the hooks run chunk by chunk on another pushdown's rows (see
+:attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services only,
+with :attr:`prev` and :attr:`next` null at the chunk's edges.
 
 #### kept\_stage
 
@@ -238,6 +241,8 @@ def prev() -> Sample
 
 The previous sample of the series; null columns for its first sample.
 
+Chunk by chunk (``chunk_local``), the previous sample of the chunk.
+
 
 #### next
 
@@ -246,6 +251,8 @@ def next() -> Sample
 ```
 
 The next sample of the series; null columns for its last sample.
+
+Chunk by chunk (``chunk_local``), the next sample of the chunk.
 
 
 #### n
