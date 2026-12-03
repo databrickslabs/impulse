@@ -466,8 +466,8 @@ def _retained_executions() -> int:
     """
     try:
         return int(spark.conf.get("spark.sql.ui.retainedExecutions"))
-    except Exception:  # noqa: BLE001  (not readable: Spark's default)
-        return 1000
+    except Exception:  # noqa: BLE001  (not readable: Databricks' default)
+        return 100
 
 
 def Measurement(task_run_id, plans=None):
