@@ -53,7 +53,8 @@ dev = [
     "pytest-xdist==3.6.1",
     "ruff==0.9.10",
     "setuptools==84.2.1",
-    "black==26.10.1"
+    "black==26.10.1",
+    "asammdf==8.8.32",
 ]
 
 # Setuptools options
@@ -135,7 +136,7 @@ ignore = [
 convention = "numpy"
 
 [tool.ruff.lint.isort]
-known-first-party = ["impulse_query_engine", "impulse_reporting"]
+known-first-party = ["impulse_query_engine", "impulse_reporting", "impulse_data_sources"]
 
 [tool.black]
 line-length = 99
