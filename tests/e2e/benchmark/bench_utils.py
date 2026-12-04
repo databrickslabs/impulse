@@ -58,6 +58,12 @@ RESULTS_SCHEMA = T.StructType(
         T.StructField("fingerprint", T.MapType(T.StringType(), T.DoubleType())),
         # Facts about the executed plans of the scenario's queries (`benchmark_plans.aggregate`).
         T.StructField("plan", T.MapType(T.StringType(), T.DoubleType())),
+        # Written with each row, for the dashboard: whether the scenario's metrics are gated
+        # (`GATED_SCENARIOS`), its scenario without pushdown (`PUSHDOWN_PAIRS`), and its broken
+        # plan invariants (`; `-joined; empty if they hold, null if it declares none or failed).
+        T.StructField("gated", T.BooleanType()),
+        T.StructField("pushdown_pair", T.StringType()),
+        T.StructField("plan_broken", T.StringType()),
     ]
 )
 
