@@ -9,8 +9,7 @@
 # MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression. Reports the plan
 # MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
 # MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
-# MAGIC facts that differ from the baseline's. Stores each scenario's verdict for the dashboard:
-# MAGIC `gated`, `pushdown_pair` and `plan_broken`.
+# MAGIC facts that differ from the baseline's.
 
 # COMMAND ----------
 
@@ -33,6 +32,7 @@ from bench_utils import params, spark
 from benchmark_metrics import GATED, METRICS, compute_kind
 from benchmark_plans import check
 from benchmark_plans import diff as plan_diff
+from benchmark_report import GATED_SCENARIOS as ALL_GATED_SCENARIOS
 from benchmark_report import (
     COMPUTE_SCENARIOS,
     PLAN_INVARIANTS,
@@ -45,9 +45,7 @@ p = params()
 BASELINE_RUNS = 5
 # Gated metrics of this compute, checked in the longer scenarios.
 GATED = GATED[compute_kind()]
-GATED_SCENARIOS = {"wide_report", "python_udfs", *PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()} & set(
-    p.selected(COMPUTE_SCENARIOS[compute_kind()])
-)
+GATED_SCENARIOS = ALL_GATED_SCENARIOS & set(p.selected(COMPUTE_SCENARIOS[compute_kind()]))
 # Fingerprint sums may differ in the last digits, as Spark sums in any order.
 FINGERPRINT_RTOL = 1e-6
 # With and without pushdown, in one run: the sums of the gold tables without `rows_hash`.
@@ -106,11 +104,10 @@ def fingerprint_diff(actual, expected, rtol=FINGERPRINT_RTOL, exact_hashes=False
 
 
 def plan_findings(scenario, run, base):
-    """The plan line of *scenario*'s run, its broken plan invariants (`None` if it declares
-    none), and its plan changes."""
+    """The plan line of *scenario*'s run, its broken plan invariants, and its plan changes."""
     invariants = PLAN_INVARIANTS[compute_kind()].get(scenario, [])
     complete = run["plan_complete"] == 1
-    broken = check(invariants, run["plan"]) if invariants else None
+    broken = [f"{scenario}: plan {message}" for message in check(invariants, run["plan"])]
     previous = base[0]["plan"] if base else None
     changed = plan_diff(run["plan"], previous) if previous is not None else []
     facts = [
@@ -138,12 +135,6 @@ lines = [
     f"`{p.baseline_ref}`.",
 ]
 regressions, warnings = [], []
-# Per recorded scenario, stored for the dashboard: whether it's gated, its scenario without
-# pushdown, and its broken plan invariants (`; `-joined, empty if they hold, null if none declared).
-verdicts = {
-    scenario: (scenario in GATED_SCENARIOS, PUSHDOWN_PAIRS.get(scenario), None)
-    for scenario in current
-}
 for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
     run = current.get(scenario)
     if run is None:  # Its task failed before recording anything.
@@ -184,11 +175,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
     if scenario in PLAN_SCENARIOS:
         plan_lines, broken, changed = plan_findings(scenario, run, base)
         lines += ["", *plan_lines]
-        if broken is not None:
-            verdicts[scenario] = (*verdicts[scenario][:2], "; ".join(broken))
-            (regressions if PLAN_INVARIANTS_GATED[compute_kind()] else warnings).extend(
-                f"{scenario}: plan {message}" for message in broken
-            )
+        (regressions if PLAN_INVARIANTS_GATED[compute_kind()] else warnings).extend(broken)
         if changed:
             warnings.append(f"{scenario}: plan facts differ from the baseline: {changed[:10]}")
 
@@ -243,17 +230,6 @@ else:
 markdown = "\n".join(lines)
 print(markdown)
 
-verdict_rows = spark.createDataFrame(
-    [(p.job_run_id, scenario, *verdict) for scenario, verdict in verdicts.items()],
-    "job_run_id string, scenario string, gated boolean, pushdown_pair string, plan_broken string",
-)
-verdict_rows.createOrReplaceTempView("scenario_verdicts")
-spark.sql(
-    f"MERGE INTO {p.results} r USING scenario_verdicts v "
-    "ON r.job_run_id = v.job_run_id AND r.scenario = v.scenario "
-    "WHEN MATCHED THEN UPDATE SET r.gated = v.gated, r.pushdown_pair = v.pushdown_pair, "
-    "r.plan_broken = v.plan_broken"
-)
 spark.sql(
     f"UPDATE {p.results} SET gate_passed = {not regressions} WHERE job_run_id = '{p.job_run_id}'"
 )

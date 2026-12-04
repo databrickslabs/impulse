@@ -34,11 +34,15 @@ import json
 import benchmark_udfs
 from bench_utils import RESULTS_SCHEMA, fingerprint, params, report_config, run_info, spark
 from benchmark_metrics import Measurement, PlanOptions, compute_kind
+from benchmark_plans import check
 from benchmark_report import (
     DELTA_CONTAINERS,
     FRESH_GOLD_SCENARIOS,
+    GATED_SCENARIOS,
     LIMITS_SCENARIOS,
+    PLAN_INVARIANTS,
     PLAN_SCENARIOS,
+    PUSHDOWN_PAIRS,
     SCENARIO_CONFIG,
     SCENARIO_FILTERS,
     TASKS,
@@ -123,7 +127,14 @@ def plan_options(scenario, cfg):
     return PlanOptions(channel_table=cfg["source"]["channels_uri"], capture_dir=capture)
 
 
-def record(scenario, status, metrics=None, error=None, prints=None, plan=None):
+def broken_invariants(scenario, plan):
+    """The scenario's broken plan invariants, `; `-joined (empty if they hold); `None` if it
+    declares none."""
+    invariants = PLAN_INVARIANTS[compute_kind()].get(scenario)
+    return "; ".join(check(invariants, plan)) if invariants else None
+
+
+def record(scenario, status, metrics=None, error=None, prints=None, plan=None, plan_broken=None):
     row = {
         **run_info(p),
         "ts": datetime.datetime.now(datetime.timezone.utc),
@@ -133,6 +144,9 @@ def record(scenario, status, metrics=None, error=None, prints=None, plan=None):
         **(metrics or {}),
         "fingerprint": prints,
         "plan": plan,
+        "gated": scenario in GATED_SCENARIOS,
+        "pushdown_pair": PUSHDOWN_PAIRS.get(scenario),
+        "plan_broken": plan_broken,
     }
     df = spark.createDataFrame([row], RESULTS_SCHEMA)
     df.write.mode("append").option("mergeSchema", "true").saveAsTable(p.results)
@@ -164,7 +178,14 @@ for scenario in scenarios:
     metrics = measurement.metrics()
     # The gold tables after each scenario that computes something.
     prints = fingerprint(p) if scenario != "incremental_noop" else None
-    record(scenario, "success", metrics, prints=prints, plan=measurement.plan)
+    record(
+        scenario,
+        "success",
+        metrics,
+        prints=prints,
+        plan=measurement.plan,
+        plan_broken=broken_invariants(scenario, measurement.plan),
+    )
     summary[scenario] = metrics
     print(scenario, json.dumps(metrics, indent=2))
 

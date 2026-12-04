@@ -72,6 +72,9 @@ PUSHDOWN_PAIRS = {
     "limits_debounced_pushdown": "limits_debounced",
 }
 
+# Scenarios whose gated metrics `compare` checks against the baseline: the longer scenarios.
+GATED_SCENARIOS = {"wide_report", "python_udfs", *PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
+
 # Scenarios whose executed plans are collected (`benchmark_plans`): the pushdown scenarios and their
 # pairs, so that a run shows what pushdown changes in the plans.
 PLAN_SCENARIOS = {*PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
