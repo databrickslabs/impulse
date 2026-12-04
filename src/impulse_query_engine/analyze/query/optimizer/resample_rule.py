@@ -146,6 +146,11 @@ class ResamplePushdownRule(PushdownRule):
         # The derived rows are the resampled samples, as decode loads them.
         return True
 
+    def emits_in_order(self, pushdown: Pushdown) -> bool:
+        # A kept sample emits its bucket's grid points, which follow the previous
+        # bucket's; unless intervals overlap, where the resample is not exact anyway.
+        return True
+
 
 def _next_in_block(ctx: SeriesContext) -> Column:
     """The next sample exists and continues the block."""

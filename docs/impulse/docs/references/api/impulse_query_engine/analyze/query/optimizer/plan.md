@@ -55,8 +55,8 @@ down entirely.  A repeated node is recorded once.
 
 **Raises**:
 
-- `ValueError`: If a pushdown computes on another pushdown's result (``source``),
-which the pipeline cannot compute.
+- `ValueError`: If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
+cannot compute a pushdown with several sources.
 
 #### is\_empty
 
@@ -82,7 +82,23 @@ Selectors whose raw channel data is replaced by derived variants.
 def variants_by_rule() -> list[tuple[PushdownRule, dict[int, Pushdown]]]
 ```
 
-Group the variants by the rule that computes them.
+Group the variants by the rule that computes their result (a chain's last link).
+
+**Raises**:
+
+- `ValueError`: If two different rules share a name: their pipeline columns would
+collide.
+
+#### variants\_by\_producer
+
+```python
+def variants_by_producer() -> list[tuple[PushdownRule, dict[int, Pushdown]]]
+```
+
+Group the variants by the rule of their producer (a chain's first link).
+
+The pipeline runs the producer's hooks for every variant of the group; the
+variants' pushdowns are the whole chains.
 
 **Raises**:
 

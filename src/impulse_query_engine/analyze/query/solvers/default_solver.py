@@ -1425,6 +1425,8 @@ class DefaultSolver(QuerySolver):
         """
         builtin = builtin_rules()
         for pushdown in plan.pushdowns_by_variant.values():
+            # A chain's last link decodes it (PushedNode.rule); the links below it run in
+            # Spark only.
             rule = pushdown.rule
             if type(rule) is not type(builtin.get(rule.name)):
                 raise ValueError(

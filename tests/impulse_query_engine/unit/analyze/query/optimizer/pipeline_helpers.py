@@ -1,5 +1,6 @@
 """Helpers for pushdown pipeline tests: a runner and test-only rules."""
 
+import operator
 from collections.abc import Callable
 
 import numpy as np
@@ -20,7 +21,9 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownPlan,
     PushdownRule,
     SeriesContext,
+    StepContext,
     apply_pushdowns,
+    series_input,
 )
 from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 from impulse_query_engine.model.series.sample_series import SampleSeries
@@ -155,6 +158,9 @@ class _SampleRows:
     def emits_result_rows(self, pushdown):
         return True
 
+    def emits_in_order(self, pushdown):
+        return True
+
 
 class DiffRule(_SampleRows, PushdownRule):
     """Test-only ``channel.diff()``: the value change within a block, 0 at block starts."""
@@ -185,6 +191,54 @@ class OffsetRule(_SampleRows, PushdownRule):
 
     def emit(self, ctx: SeriesContext) -> Column:
         return F.array(ctx.element(value=ctx.value + ctx.param("offset")))
+
+
+class ScaleRule(_SampleRows, PushdownRule):
+    """Test-only row-local ``x * factor`` on a pushed ``x`` whose rows are its samples.
+
+    Only a step (:meth:`PushdownRule.step`): it never reads a channel's samples itself.
+    """
+
+    name = "scale"
+
+    def match(self, node, operand):
+        if (
+            type(node) is not TimeSeriesOp
+            or node.optype != "builtin"
+            or node.operation is not operator.mul
+            or len(node.args) != 2
+            or node.kwargs
+        ):
+            return None
+        series, factor = node.args
+        source = series_input(operand(series))
+        # A step only: it computes on a source's rows, never on a channel's samples.
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+            return None
+        if source is None or not source.sources:
+            return None
+        return self.pushdown(source.sources[0], float(factor))
+
+    def has_step(self, pushdown):
+        return True
+
+    def step(self, pushdown, rows: Column, ctx: StepContext) -> Column:
+        factor = F.lit(dict(pushdown.params)["factor"])
+        return F.transform(
+            rows, lambda e: ctx.element(e["tstart"], e["tend"], e["value"] * factor)
+        )
+
+    def emit(self, ctx: SeriesContext) -> Column:
+        raise AssertionError("scale only runs as a step")
+
+    def pushdown(self, source: Pushdown, factor: float) -> Pushdown:
+        return Pushdown(
+            rule=self,
+            selector=source.selector,
+            params=(("factor", factor),),
+            consumed=source.consumed,
+            sources=(source,),
+        )
 
 
 class ProbeRule(_SampleRows, PushdownRule):

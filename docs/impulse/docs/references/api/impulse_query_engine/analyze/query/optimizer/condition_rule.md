@@ -14,8 +14,9 @@ class ConditionPushdownRule(PushdownRule)
 
 Pushes ``channel op scalar`` (``>``, ``>=``, ``<``, ``<=``, ``==``, ``!=``) down to Spark.
 
-The channel is a continuous physical or aliased selection; the scalar may come
-first (``500 < rpm``).  The result is what pandas computes,
+The series is a continuous physical or aliased selection, or a pushdown whose
+derived rows are its samples (e.g. ``rpm.resample(1e6) > 4000``); the scalar may
+come first (``500 < rpm``).  The result is what pandas computes,
 ``Intervals(tstarts[holds], tends[holds], merge_overlaps=True)``: the samples
 where the comparison holds, merged where one starts at or before the previous
 one's ``tend``.  Comparisons follow numpy: NaN and null values satisfy only
@@ -33,6 +34,11 @@ Spark computes the merged intervals in two passes:
    consecutive samples pairwise, so merging consecutive pieces makes exactly the
    comparisons pandas makes between their samples, including its rules for a
    trailing zero-duration interval and for dropping empty intervals.
+
+On a pushdown, the comparison runs on the rows its source emits, in the
+source's pass: a row-local :meth:`step` keeps the rows where it holds, and the
+pieces are then built from those rows chunk by chunk (:attr:`chunk_local`), as
+from samples.  The source's limits apply as well.
 
 Exact unless two selected samples share a ``tstart``: Spark orders them by
 ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'

@@ -63,6 +63,9 @@ class QueryOptimizer:
                     f"pushdown rule {rule.name!r}: may_emit_nothing and finishes need an "
                     "ordered rule"
                 )
+            # Rows merged chunk by chunk must be completed by the finishing pass.
+            if rule.chunk_local and not rule.finishes:
+                raise ValueError(f"pushdown rule {rule.name!r}: chunk_local needs finishes")
 
     def optimize(self, selections: Iterable[Any], context: PushdownContext) -> PushdownPlan:
         """Build the pushdown plan for the *selections* of one solve call.
@@ -116,13 +119,31 @@ class QueryOptimizer:
 
 
 def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownContext) -> bool:
-    """Whether the pipeline can compute *pushdown* for *node* on the channel data."""
-    if pushdown.source is not None:
-        # Computing on another pushdown's result needs a pipeline stage per rule.
+    """Whether the pipeline can compute *pushdown* for *node* on the channel data.
+
+    The pipeline computes chains on one channel (:attr:`Pushdown.chain`): the
+    producer's pass, with the row-local steps of the links above it applied to its
+    rows; only the last link may finish them.  A chunk-local last link joins rows
+    chunk by chunk, so the links below it must keep the series order.
+    """
+    chain = pushdown.chain
+    if chain is None:
+        # Several sources need their channels synchronized, which no pass does yet.
         return False
-    if any(s.selector_id != pushdown.selector.selector_id for s in pushdown.consumed):
+    # One channel: every consumed selector and every link's selector is the pushdown's.
+    selectors = [*pushdown.consumed, *(link.selector for link in chain)]
+    if any(s.selector_id != pushdown.selector.selector_id for s in selectors):
         return False
-    return pushdown.rule.supports(pushdown, context) and _has_result_type(node, pushdown)
+    if not all(link.rule.has_step(link) for link in chain[1:]):
+        return False
+    if any(link.rule.finishes for link in chain[:-1]):
+        return False
+    staged = len(chain) > 1 and chain[-1].rule.chunk_local
+    if staged and not all(link.rule.emits_in_order(link) for link in chain[:-1]):
+        return False
+    return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
+        node, pushdown
+    )
 
 
 def _has_result_type(node: TimeSeriesExpression, pushdown: Pushdown) -> bool:
