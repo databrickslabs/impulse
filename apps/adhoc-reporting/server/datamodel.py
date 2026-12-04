@@ -5,13 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 import yaml
-from databricks.sdk.errors import NotFound, PermissionDenied
+from databricks.sdk.errors import NotFound
 from databricks.sdk.service.workspace import ImportFormat
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from server import sql
+from server import runs, sql
 from server.errors import ApiError
-from server.settings import settings
 from server.spec import Window
 from server.user import User
 
@@ -157,13 +156,13 @@ class Source(BaseModel):
         return self.model_dump(by_alias=True)
 
 
-_model_cache: dict[str, tuple[float, DataModel]] = {}
+_model_cache: tuple[float, DataModel] | None = None
 _source_cache: dict[tuple[str, str, str, str], tuple[float, Source]] = {}
 _lock = threading.Lock()
 
 
 def config_path() -> str:
-    return f"{settings.shared_root}/config.yaml"
+    return f"/Users/{runs.runner_identity()[0]}/Impulse/config.yaml"
 
 
 def parse(text: str) -> DataModel:
@@ -180,20 +179,21 @@ def parse(text: str) -> DataModel:
         raise ApiError(400, "invalid_config", problems) from None
 
 
-def read_text(user: User) -> str | None:
+def read_text() -> str | None:
     try:
-        return user.client.workspace.download(config_path()).read().decode()
-    except (NotFound, PermissionDenied):
+        return runs.runner().workspace.download(config_path()).read().decode()
+    except NotFound:
         return None
 
 
-def load(user: User) -> DataModel:
+def load() -> DataModel:
+    global _model_cache
     now = time.monotonic()
     with _lock:
-        hit = _model_cache.get(user.email)
+        hit = _model_cache
     if hit and now - hit[0] < CACHE_SECONDS:
         return hit[1]
-    text = read_text(user)
+    text = read_text()
     if text is None:
         model = DataModel()
     else:
@@ -202,7 +202,7 @@ def load(user: User) -> DataModel:
         except ApiError as e:
             raise ApiError(500, "invalid_config", f"{config_path()} is invalid: {e.message}") from None
     with _lock:
-        _model_cache[user.email] = (now, model)
+        _model_cache = (now, model)
     return model
 
 
@@ -229,12 +229,15 @@ def reference(model: type[BaseModel] = DataModel, prefix: str = "") -> list[dict
     return rows
 
 
-def save(user: User, text: str) -> DataModel:
+def save(text: str) -> DataModel:
+    global _model_cache
     model = parse(text)
-    user.client.workspace.mkdirs(settings.shared_root)
-    user.client.workspace.upload(config_path(), io.BytesIO(text.encode()), format=ImportFormat.AUTO, overwrite=True)
+    path = config_path()
+    w = runs.runner()
+    w.workspace.mkdirs(path.rsplit("/", 1)[0])
+    w.workspace.upload(path, io.BytesIO(text.encode()), format=ImportFormat.AUTO, overwrite=True)
     with _lock:
-        _model_cache.clear()
+        _model_cache = None
         _source_cache.clear()
     return model
 

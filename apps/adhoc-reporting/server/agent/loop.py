@@ -178,7 +178,7 @@ def _run(turn: Turn, user: User, report: str | None, message: str) -> None:
     try:
         model = pick_model(user)
         schemas = tools.schemas()
-        time_unit = datamodel.load(user).time_unit
+        time_unit = datamodel.load().time_unit
         for _ in range(MAX_ROUNDS):
             system = {"role": "system", "content": prompt.system(_report_summary(user, ctx.report), time_unit)}
             response = user.client.api_client.do(

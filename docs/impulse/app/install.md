@@ -81,9 +81,10 @@ Keep managing an app installed this way in the UI; the deploy command manages on
 
 ## Data model
 
-Schemas in the Impulse layout need no configuration. Otherwise an admin edits the shared data model
-on the app's **Data model** page; it's stored in `/Workspace/Shared/Impulse/config.yaml`. List only
-the settings that differ, for example:
+Schemas in the Impulse layout need no configuration. Otherwise, edit the shared data model on the
+app's **Data model** page. It applies to every user of the app, and everyone who can use the app
+can change it. The app keeps it in its service principal's workspace folder, so it changes only
+through that page. List only the settings that differ, for example:
 
 ```yaml
 silver_catalog: main
@@ -100,7 +101,7 @@ solver_config:
 
 `solver_config` is passed to the Impulse query engine unchanged (see
 [Configuration](/docs/config/configuration)). The page lists every setting with its default and
-meaning, and tests the configuration against a schema with the admin's permissions before saving.
+meaning, and tests the configuration against a schema with your permissions before saving.
 
 ## Upgrade
 
