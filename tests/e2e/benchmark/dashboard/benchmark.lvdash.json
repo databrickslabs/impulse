@@ -1,0 +1,3146 @@
+{
+  "datasets": [
+    {
+      "name": "latest_summary",
+      "displayName": "Latest run: KPIs",
+      "queryLines": [
+        "WITH latest_runs AS (\n",
+        "WITH run_scenarios AS (\n",
+        "WITH runs AS (\n",
+        "  SELECT *,\n",
+        "    CASE WHEN compute LIKE 'serverless%' THEN 'serverless' ELSE 'job cluster' END AS compute_kind\n",
+        "  FROM results\n",
+        "),\n",
+        "long AS (\n",
+        "  SELECT * FROM runs\n",
+        "  UNPIVOT (value FOR metric IN (\n",
+        "    wall_s, num_stages, executor_run_time_s, executor_cpu_time_s, jvm_gc_time_s, input_bytes,\n",
+        "    output_bytes, shuffle_read_bytes, shuffle_write_bytes, memory_spilled_bytes, disk_spilled_bytes, num_tasks,\n",
+        "    failed_tasks, peak_executor_python_rss_bytes, peak_executor_jvm_rss_bytes, peak_executor_jvm_heap_bytes, peak_executor_onheap_execution_bytes, peak_driver_jvm_heap_bytes,\n",
+        "    peak_driver_python_rss_bytes, num_queries, max_query_s, task_time_s, photon_task_time_s, read_bytes,\n",
+        "    read_rows, written_bytes, written_rows, spilled_bytes\n",
+        "  ))\n",
+        "),\n",
+        "baseline_runs AS (\n",
+        "  SELECT * FROM long\n",
+        "  WHERE git_ref = 'main' AND status = 'success' AND gate_passed AND config_overrides = '{}'\n",
+        "),\n",
+        "ranked AS (\n",
+        "  SELECT l.job_run_id, l.scenario, l.metric, b.value AS baseline_value,\n",
+        "    row_number() OVER (PARTITION BY l.job_run_id, l.scenario, l.metric ORDER BY b.ts DESC) AS rk\n",
+        "  FROM long l JOIN baseline_runs b\n",
+        "    ON b.scenario = l.scenario AND b.metric = l.metric AND b.compute = l.compute\n",
+        "    AND b.benchmark_version = l.benchmark_version AND b.job_run_id <> l.job_run_id\n",
+        "    AND b.ts < l.ts\n",
+        "),\n",
+        "baseline AS (\n",
+        "  SELECT job_run_id, scenario, metric, median(baseline_value) AS baseline,\n",
+        "    count(*) AS baseline_runs\n",
+        "  FROM ranked WHERE rk <= 5 GROUP BY ALL\n",
+        "),\n",
+        "comparison AS (\n",
+        "  SELECT l.ts, l.job_run_id, l.git_ref, l.git_sha, left(l.git_sha, 8) AS `commit`,\n",
+        "    l.`trigger`, l.impulse_version, l.benchmark_version, l.compute_kind, l.compute,\n",
+        "    l.config_overrides, l.scenario, l.status,\n",
+        "    coalesce(l.gated, l.scenario IN ('full', 'full_pushdown', 'wide_report', 'python_udfs', 'limits', 'limits_pushdown',\n",
+        "      'limits_debounced', 'limits_debounced_pushdown')) AS gated_scenario,\n",
+        "    CASE WHEN l.gate_passed THEN 'passed' WHEN NOT l.gate_passed THEN 'failed'\n",
+        "      ELSE 'pending' END AS gate,\n",
+        "    l.metric,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN 'GiB' WHEN l.metric LIKE '%\\_s' THEN 's'\n",
+        "      ELSE '' END AS unit,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN l.value / power(2, 30) ELSE l.value END AS value,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN b.baseline / power(2, 30) ELSE b.baseline END\n",
+        "      AS baseline,\n",
+        "    coalesce(b.baseline_runs, 0) AS baseline_runs,\n",
+        "    CASE WHEN abs(b.baseline) >= 1e-3 * greatest(abs(l.value), 1.0)\n",
+        "      THEN (l.value - b.baseline) / b.baseline END AS delta,\n",
+        "    array_contains(CASE WHEN l.compute_kind = 'serverless'\n",
+        "      THEN array('wall_s', 'task_time_s', 'peak_driver_python_rss_bytes')\n",
+        "      ELSE array('wall_s', 'executor_run_time_s', 'peak_executor_python_rss_bytes') END,\n",
+        "      l.metric) AS gated_metric,\n",
+        "    CASE WHEN l.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
+        "  FROM long l LEFT JOIN baseline b USING (job_run_id, scenario, metric)\n",
+        "),\n",
+        "verdicts AS (\n",
+        "  SELECT * EXCEPT (gated_metric),\n",
+        "    gated_metric AND gated_scenario\n",
+        "      AS gated,\n",
+        "    gated_metric,\n",
+        "    CASE WHEN delta IS NULL THEN 'no baseline'\n",
+        "      WHEN gated_metric AND gated_scenario\n",
+        "        AND delta > max_regression THEN 'regression'\n",
+        "      WHEN gated_metric AND gated_scenario\n",
+        "        THEN 'ok'\n",
+        "      ELSE 'not gated' END AS verdict\n",
+        "  FROM comparison\n",
+        "),\n",
+        "deltas AS (\n",
+        "  SELECT job_run_id, scenario,\n",
+        "    max(CASE WHEN metric = 'wall_s' THEN delta END) AS wall_delta,\n",
+        "    max(CASE WHEN metric IN ('executor_run_time_s', 'task_time_s') AND gated_metric\n",
+        "      THEN delta END) AS task_time_delta,\n",
+        "    max(CASE WHEN metric IN ('peak_executor_python_rss_bytes', 'peak_driver_python_rss_bytes')\n",
+        "      AND gated_metric THEN delta END) AS python_memory_delta,\n",
+        "    max(CASE WHEN metric = 'wall_s' THEN baseline_runs END) AS baseline_runs,\n",
+        "    max(verdict = 'regression') AS regression\n",
+        "  FROM verdicts GROUP BY ALL\n",
+        ")\n",
+        "SELECT r.ts, r.job_run_id, r.git_ref, r.git_sha, left(r.git_sha, 8) AS `commit`, r.`trigger`,\n",
+        "  r.impulse_version, r.benchmark_version, r.compute_kind, r.compute, r.config_overrides,\n",
+        "  r.scenario, r.status, coalesce(r.error, '') AS error,\n",
+        "  coalesce(r.gated, r.scenario IN ('full', 'full_pushdown', 'wide_report', 'python_udfs', 'limits', 'limits_pushdown',\n",
+        "      'limits_debounced', 'limits_debounced_pushdown')) AS gated_scenario, r.plan_broken,\n",
+        "  CASE WHEN r.plan_broken IS NULL THEN '–' WHEN r.plan_broken = '' THEN '✅ holds' ELSE concat('❌ ', r.plan_broken) END AS plan,\n",
+        "  CASE WHEN coalesce(r.plan_broken, '') <> '' THEN 'red' WHEN r.plan_broken = '' THEN 'green' END AS plan_level,\n",
+        "  CASE WHEN r.gate_passed THEN 'passed' WHEN NOT r.gate_passed THEN 'failed'\n",
+        "    ELSE 'pending' END AS gate,\n",
+        "  r.wall_s / 60 AS wall_min,\n",
+        "  coalesce(r.executor_run_time_s, r.task_time_s) / 3600 AS task_time_h,\n",
+        "  CASE WHEN r.compute_kind = 'serverless' THEN r.peak_driver_python_rss_bytes\n",
+        "    ELSE r.peak_executor_python_rss_bytes END / power(2, 30) AS python_memory_gib,\n",
+        "  d.wall_delta, d.task_time_delta, d.python_memory_delta, coalesce(d.baseline_runs, 0)\n",
+        "    AS baseline_runs, coalesce(d.regression, false) OR coalesce(r.plan_broken, '') <> '' AS regression\n",
+        "FROM runs r LEFT JOIN deltas d USING (job_run_id, scenario)\n",
+        "),\n",
+        "latest AS (\n",
+        "  SELECT git_ref, compute_kind, max_by(job_run_id, ts) AS job_run_id FROM run_scenarios GROUP BY ALL\n",
+        "),\n",
+        "latest_runs AS (\n",
+        "  SELECT r.*,\n",
+        "    CASE WHEN r.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
+        "  FROM run_scenarios r JOIN latest l USING (git_ref, compute_kind, job_run_id)\n",
+        ")\n",
+        "SELECT *,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN wall_delta > max_regression THEN 'red' WHEN wall_delta > max_regression / 2 THEN 'yellow' WHEN wall_delta IS NOT NULL THEN 'green' END AS wall_level,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN task_time_delta > max_regression THEN 'red' WHEN task_time_delta > max_regression / 2 THEN 'yellow' WHEN task_time_delta IS NOT NULL THEN 'green' END AS task_time_level,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN python_memory_delta > max_regression THEN 'red' WHEN python_memory_delta > max_regression / 2 THEN 'yellow' WHEN python_memory_delta IS NOT NULL THEN 'green' END AS python_memory_level\n",
+        "FROM latest_runs\n",
+        ")\n",
+        "SELECT git_ref, compute_kind, max(`commit`) AS `commit`, max(ts) AS ts,\n",
+        "  initcap(max(gate)) AS gate,\n",
+        "  count_if(status <> 'success' OR coalesce(plan_broken, '') <> '') AS failed_scenarios,\n",
+        "  max(CASE WHEN gated_scenario THEN wall_delta END) AS wall_worst,\n",
+        "  max(CASE WHEN gated_scenario THEN task_time_delta END) AS task_time_worst,\n",
+        "  max(CASE WHEN gated_scenario THEN python_memory_delta END) AS python_memory_worst\n",
+        "FROM latest_runs GROUP BY ALL\n"
+      ],
+      "catalog": "impulse_testing_catalog",
+      "schema": "impulse_benchmark"
+    },
+    {
+      "name": "latest_runs",
+      "displayName": "Latest run: scenarios",
+      "queryLines": [
+        "WITH run_scenarios AS (\n",
+        "WITH runs AS (\n",
+        "  SELECT *,\n",
+        "    CASE WHEN compute LIKE 'serverless%' THEN 'serverless' ELSE 'job cluster' END AS compute_kind\n",
+        "  FROM results\n",
+        "),\n",
+        "long AS (\n",
+        "  SELECT * FROM runs\n",
+        "  UNPIVOT (value FOR metric IN (\n",
+        "    wall_s, num_stages, executor_run_time_s, executor_cpu_time_s, jvm_gc_time_s, input_bytes,\n",
+        "    output_bytes, shuffle_read_bytes, shuffle_write_bytes, memory_spilled_bytes, disk_spilled_bytes, num_tasks,\n",
+        "    failed_tasks, peak_executor_python_rss_bytes, peak_executor_jvm_rss_bytes, peak_executor_jvm_heap_bytes, peak_executor_onheap_execution_bytes, peak_driver_jvm_heap_bytes,\n",
+        "    peak_driver_python_rss_bytes, num_queries, max_query_s, task_time_s, photon_task_time_s, read_bytes,\n",
+        "    read_rows, written_bytes, written_rows, spilled_bytes\n",
+        "  ))\n",
+        "),\n",
+        "baseline_runs AS (\n",
+        "  SELECT * FROM long\n",
+        "  WHERE git_ref = 'main' AND status = 'success' AND gate_passed AND config_overrides = '{}'\n",
+        "),\n",
+        "ranked AS (\n",
+        "  SELECT l.job_run_id, l.scenario, l.metric, b.value AS baseline_value,\n",
+        "    row_number() OVER (PARTITION BY l.job_run_id, l.scenario, l.metric ORDER BY b.ts DESC) AS rk\n",
+        "  FROM long l JOIN baseline_runs b\n",
+        "    ON b.scenario = l.scenario AND b.metric = l.metric AND b.compute = l.compute\n",
+        "    AND b.benchmark_version = l.benchmark_version AND b.job_run_id <> l.job_run_id\n",
+        "    AND b.ts < l.ts\n",
+        "),\n",
+        "baseline AS (\n",
+        "  SELECT job_run_id, scenario, metric, median(baseline_value) AS baseline,\n",
+        "    count(*) AS baseline_runs\n",
+        "  FROM ranked WHERE rk <= 5 GROUP BY ALL\n",
+        "),\n",
+        "comparison AS (\n",
+        "  SELECT l.ts, l.job_run_id, l.git_ref, l.git_sha, left(l.git_sha, 8) AS `commit`,\n",
+        "    l.`trigger`, l.impulse_version, l.benchmark_version, l.compute_kind, l.compute,\n",
+        "    l.config_overrides, l.scenario, l.status,\n",
+        "    coalesce(l.gated, l.scenario IN ('full', 'full_pushdown', 'wide_report', 'python_udfs', 'limits', 'limits_pushdown',\n",
+        "      'limits_debounced', 'limits_debounced_pushdown')) AS gated_scenario,\n",
+        "    CASE WHEN l.gate_passed THEN 'passed' WHEN NOT l.gate_passed THEN 'failed'\n",
+        "      ELSE 'pending' END AS gate,\n",
+        "    l.metric,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN 'GiB' WHEN l.metric LIKE '%\\_s' THEN 's'\n",
+        "      ELSE '' END AS unit,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN l.value / power(2, 30) ELSE l.value END AS value,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN b.baseline / power(2, 30) ELSE b.baseline END\n",
+        "      AS baseline,\n",
+        "    coalesce(b.baseline_runs, 0) AS baseline_runs,\n",
+        "    CASE WHEN abs(b.baseline) >= 1e-3 * greatest(abs(l.value), 1.0)\n",
+        "      THEN (l.value - b.baseline) / b.baseline END AS delta,\n",
+        "    array_contains(CASE WHEN l.compute_kind = 'serverless'\n",
+        "      THEN array('wall_s', 'task_time_s', 'peak_driver_python_rss_bytes')\n",
+        "      ELSE array('wall_s', 'executor_run_time_s', 'peak_executor_python_rss_bytes') END,\n",
+        "      l.metric) AS gated_metric,\n",
+        "    CASE WHEN l.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
+        "  FROM long l LEFT JOIN baseline b USING (job_run_id, scenario, metric)\n",
+        "),\n",
+        "verdicts AS (\n",
+        "  SELECT * EXCEPT (gated_metric),\n",
+        "    gated_metric AND gated_scenario\n",
+        "      AS gated,\n",
+        "    gated_metric,\n",
+        "    CASE WHEN delta IS NULL THEN 'no baseline'\n",
+        "      WHEN gated_metric AND gated_scenario\n",
+        "        AND delta > max_regression THEN 'regression'\n",
+        "      WHEN gated_metric AND gated_scenario\n",
+        "        THEN 'ok'\n",
+        "      ELSE 'not gated' END AS verdict\n",
+        "  FROM comparison\n",
+        "),\n",
+        "deltas AS (\n",
+        "  SELECT job_run_id, scenario,\n",
+        "    max(CASE WHEN metric = 'wall_s' THEN delta END) AS wall_delta,\n",
+        "    max(CASE WHEN metric IN ('executor_run_time_s', 'task_time_s') AND gated_metric\n",
+        "      THEN delta END) AS task_time_delta,\n",
+        "    max(CASE WHEN metric IN ('peak_executor_python_rss_bytes', 'peak_driver_python_rss_bytes')\n",
+        "      AND gated_metric THEN delta END) AS python_memory_delta,\n",
+        "    max(CASE WHEN metric = 'wall_s' THEN baseline_runs END) AS baseline_runs,\n",
+        "    max(verdict = 'regression') AS regression\n",
+        "  FROM verdicts GROUP BY ALL\n",
+        ")\n",
+        "SELECT r.ts, r.job_run_id, r.git_ref, r.git_sha, left(r.git_sha, 8) AS `commit`, r.`trigger`,\n",
+        "  r.impulse_version, r.benchmark_version, r.compute_kind, r.compute, r.config_overrides,\n",
+        "  r.scenario, r.status, coalesce(r.error, '') AS error,\n",
+        "  coalesce(r.gated, r.scenario IN ('full', 'full_pushdown', 'wide_report', 'python_udfs', 'limits', 'limits_pushdown',\n",
+        "      'limits_debounced', 'limits_debounced_pushdown')) AS gated_scenario, r.plan_broken,\n",
+        "  CASE WHEN r.plan_broken IS NULL THEN '–' WHEN r.plan_broken = '' THEN '✅ holds' ELSE concat('❌ ', r.plan_broken) END AS plan,\n",
+        "  CASE WHEN coalesce(r.plan_broken, '') <> '' THEN 'red' WHEN r.plan_broken = '' THEN 'green' END AS plan_level,\n",
+        "  CASE WHEN r.gate_passed THEN 'passed' WHEN NOT r.gate_passed THEN 'failed'\n",
+        "    ELSE 'pending' END AS gate,\n",
+        "  r.wall_s / 60 AS wall_min,\n",
+        "  coalesce(r.executor_run_time_s, r.task_time_s) / 3600 AS task_time_h,\n",
+        "  CASE WHEN r.compute_kind = 'serverless' THEN r.peak_driver_python_rss_bytes\n",
+        "    ELSE r.peak_executor_python_rss_bytes END / power(2, 30) AS python_memory_gib,\n",
+        "  d.wall_delta, d.task_time_delta, d.python_memory_delta, coalesce(d.baseline_runs, 0)\n",
+        "    AS baseline_runs, coalesce(d.regression, false) OR coalesce(r.plan_broken, '') <> '' AS regression\n",
+        "FROM runs r LEFT JOIN deltas d USING (job_run_id, scenario)\n",
+        "),\n",
+        "latest AS (\n",
+        "  SELECT git_ref, compute_kind, max_by(job_run_id, ts) AS job_run_id FROM run_scenarios GROUP BY ALL\n",
+        "),\n",
+        "latest_runs AS (\n",
+        "  SELECT r.*,\n",
+        "    CASE WHEN r.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
+        "  FROM run_scenarios r JOIN latest l USING (git_ref, compute_kind, job_run_id)\n",
+        ")\n",
+        "SELECT *,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN wall_delta > max_regression THEN 'red' WHEN wall_delta > max_regression / 2 THEN 'yellow' WHEN wall_delta IS NOT NULL THEN 'green' END AS wall_level,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN task_time_delta > max_regression THEN 'red' WHEN task_time_delta > max_regression / 2 THEN 'yellow' WHEN task_time_delta IS NOT NULL THEN 'green' END AS task_time_level,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN python_memory_delta > max_regression THEN 'red' WHEN python_memory_delta > max_regression / 2 THEN 'yellow' WHEN python_memory_delta IS NOT NULL THEN 'green' END AS python_memory_level\n",
+        "FROM latest_runs\n"
+      ],
+      "catalog": "impulse_testing_catalog",
+      "schema": "impulse_benchmark"
+    },
+    {
+      "name": "run_scenarios",
+      "displayName": "Runs by scenario",
+      "queryLines": [
+        "WITH runs AS (\n",
+        "  SELECT *,\n",
+        "    CASE WHEN compute LIKE 'serverless%' THEN 'serverless' ELSE 'job cluster' END AS compute_kind\n",
+        "  FROM results\n",
+        "),\n",
+        "long AS (\n",
+        "  SELECT * FROM runs\n",
+        "  UNPIVOT (value FOR metric IN (\n",
+        "    wall_s, num_stages, executor_run_time_s, executor_cpu_time_s, jvm_gc_time_s, input_bytes,\n",
+        "    output_bytes, shuffle_read_bytes, shuffle_write_bytes, memory_spilled_bytes, disk_spilled_bytes, num_tasks,\n",
+        "    failed_tasks, peak_executor_python_rss_bytes, peak_executor_jvm_rss_bytes, peak_executor_jvm_heap_bytes, peak_executor_onheap_execution_bytes, peak_driver_jvm_heap_bytes,\n",
+        "    peak_driver_python_rss_bytes, num_queries, max_query_s, task_time_s, photon_task_time_s, read_bytes,\n",
+        "    read_rows, written_bytes, written_rows, spilled_bytes\n",
+        "  ))\n",
+        "),\n",
+        "baseline_runs AS (\n",
+        "  SELECT * FROM long\n",
+        "  WHERE git_ref = 'main' AND status = 'success' AND gate_passed AND config_overrides = '{}'\n",
+        "),\n",
+        "ranked AS (\n",
+        "  SELECT l.job_run_id, l.scenario, l.metric, b.value AS baseline_value,\n",
+        "    row_number() OVER (PARTITION BY l.job_run_id, l.scenario, l.metric ORDER BY b.ts DESC) AS rk\n",
+        "  FROM long l JOIN baseline_runs b\n",
+        "    ON b.scenario = l.scenario AND b.metric = l.metric AND b.compute = l.compute\n",
+        "    AND b.benchmark_version = l.benchmark_version AND b.job_run_id <> l.job_run_id\n",
+        "    AND b.ts < l.ts\n",
+        "),\n",
+        "baseline AS (\n",
+        "  SELECT job_run_id, scenario, metric, median(baseline_value) AS baseline,\n",
+        "    count(*) AS baseline_runs\n",
+        "  FROM ranked WHERE rk <= 5 GROUP BY ALL\n",
+        "),\n",
+        "comparison AS (\n",
+        "  SELECT l.ts, l.job_run_id, l.git_ref, l.git_sha, left(l.git_sha, 8) AS `commit`,\n",
+        "    l.`trigger`, l.impulse_version, l.benchmark_version, l.compute_kind, l.compute,\n",
+        "    l.config_overrides, l.scenario, l.status,\n",
+        "    coalesce(l.gated, l.scenario IN ('full', 'full_pushdown', 'wide_report', 'python_udfs', 'limits', 'limits_pushdown',\n",
+        "      'limits_debounced', 'limits_debounced_pushdown')) AS gated_scenario,\n",
+        "    CASE WHEN l.gate_passed THEN 'passed' WHEN NOT l.gate_passed THEN 'failed'\n",
+        "      ELSE 'pending' END AS gate,\n",
+        "    l.metric,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN 'GiB' WHEN l.metric LIKE '%\\_s' THEN 's'\n",
+        "      ELSE '' END AS unit,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN l.value / power(2, 30) ELSE l.value END AS value,\n",
+        "    CASE WHEN l.metric LIKE '%\\_bytes' THEN b.baseline / power(2, 30) ELSE b.baseline END\n",
+        "      AS baseline,\n",
+        "    coalesce(b.baseline_runs, 0) AS baseline_runs,\n",
+        "    CASE WHEN abs(b.baseline) >= 1e-3 * greatest(abs(l.value), 1.0)\n",
+        "      THEN (l.value - b.baseline) / b.baseline END AS delta,\n",
+        "    array_contains(CASE WHEN l.compute_kind = 'serverless'\n",
+        "      THEN array('wall_s', 'task_time_s', 'peak_driver_python_rss_bytes')\n",
+        "      ELSE array('wall_s', 'executor_run_time_s', 'peak_executor_python_rss_bytes') END,\n",
+        "      l.metric) AS gated_metric,\n",
+        "    CASE WHEN l.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
+        "  FROM long l LEFT JOIN baseline b USING (job_run_id, scenario, metric)\n",
+        "),\n",
+        "verdicts AS (\n",
+        "  SELECT * EXCEPT (gated_metric),\n",
+        "    gated_metric AND gated_scenario\n",
+        "      AS gated,\n",
+        "    gated_metric,\n",
+        "    CASE WHEN delta IS NULL THEN 'no baseline'\n",
+        "      WHEN gated_metric AND gated_scenario\n",
+        "        AND delta > max_regression THEN 'regression'\n",
+        "      WHEN gated_metric AND gated_scenario\n",
+        "        THEN 'ok'\n",
+        "      ELSE 'not gated' END AS verdict\n",
+        "  FROM comparison\n",
+        "),\n",
+        "deltas AS (\n",
+        "  SELECT job_run_id, scenario,\n",
+        "    max(CASE WHEN metric = 'wall_s' THEN delta END) AS wall_delta,\n",
+        "    max(CASE WHEN metric IN ('executor_run_time_s', 'task_time_s') AND gated_metric\n",
+        "      THEN delta END) AS task_time_delta,\n",
+        "    max(CASE WHEN metric IN ('peak_executor_python_rss_bytes', 'peak_driver_python_rss_bytes')\n",
+        "      AND gated_metric THEN delta END) AS python_memory_delta,\n",
+        "    max(CASE WHEN metric = 'wall_s' THEN baseline_runs END) AS baseline_runs,\n",
+        "    max(verdict = 'regression') AS regression\n",
+        "  FROM verdicts GROUP BY ALL\n",
+        ")\n",
+        "SELECT r.ts, r.job_run_id, r.git_ref, r.git_sha, left(r.git_sha, 8) AS `commit`, r.`trigger`,\n",
+        "  r.impulse_version, r.benchmark_version, r.compute_kind, r.compute, r.config_overrides,\n",
+        "  r.scenario, r.status, coalesce(r.error, '') AS error,\n",
+        "  coalesce(r.gated, r.scenario IN ('full', 'full_pushdown', 'wide_report', 'python_udfs', 'limits', 'limits_pushdown',\n",
+        "      'limits_debounced', 'limits_debounced_pushdown')) AS gated_scenario, r.plan_broken,\n",
+        "  CASE WHEN r.plan_broken IS NULL THEN '–' WHEN r.plan_broken = '' THEN '✅ holds' ELSE concat('❌ ', r.plan_broken) END AS plan,\n",
+        "  CASE WHEN coalesce(r.plan_broken, '') <> '' THEN 'red' WHEN r.plan_broken = '' THEN 'green' END AS plan_level,\n",
+        "  CASE WHEN r.gate_passed THEN 'passed' WHEN NOT r.gate_passed THEN 'failed'\n",
+        "    ELSE 'pending' END AS gate,\n",
+        "  r.wall_s / 60 AS wall_min,\n",
+        "  coalesce(r.executor_run_time_s, r.task_time_s) / 3600 AS task_time_h,\n",
+        "  CASE WHEN r.compute_kind = 'serverless' THEN r.peak_driver_python_rss_bytes\n",
+        "    ELSE r.peak_executor_python_rss_bytes END / power(2, 30) AS python_memory_gib,\n",
+        "  d.wall_delta, d.task_time_delta, d.python_memory_delta, coalesce(d.baseline_runs, 0)\n",
+        "    AS baseline_runs, coalesce(d.regression, false) OR coalesce(r.plan_broken, '') <> '' AS regression\n",
+        "FROM runs r LEFT JOIN deltas d USING (job_run_id, scenario)\n"
+      ],
+      "catalog": "impulse_testing_catalog",
+      "schema": "impulse_benchmark"
+    },
+    {
+      "name": "pushdown",
+      "displayName": "Pushdown vs full",
+      "queryLines": [
+        "WITH runs AS (\n",
+        "  SELECT *,\n",
+        "    CASE WHEN compute LIKE 'serverless%' THEN 'serverless' ELSE 'job cluster' END AS compute_kind,\n",
+        "    coalesce(executor_run_time_s, task_time_s) AS task_s,\n",
+        "    array_sort(map_entries(map_filter(fingerprint, (k, v) -> k LIKE '%.rows_hash'))) AS hashes\n",
+        "  FROM results WHERE status = 'success'\n",
+        "),\n",
+        "pushdown AS (\n",
+        "  -- Each pushdown scenario's scenario without pushdown, as compare stores it; for older rows,\n",
+        "  -- PUSHDOWN_PAIRS as of their runs.\n",
+        "  SELECT *, coalesce(pushdown_pair, CASE scenario WHEN 'full_pushdown' THEN 'full'\n",
+        "    WHEN 'limits_pushdown' THEN 'limits' WHEN 'limits_debounced_pushdown' THEN 'limits_debounced' END)\n",
+        "    AS reference\n",
+        "  FROM runs\n",
+        ")\n",
+        "SELECT p.ts, p.job_run_id, p.git_ref, p.git_sha, left(p.git_sha, 8) AS `commit`,\n",
+        "  p.impulse_version, p.benchmark_version, p.compute_kind, p.config_overrides,\n",
+        "  p.scenario, p.reference, concat(p.scenario, ' vs ', p.reference) AS pair,\n",
+        "  f.wall_s / 60 AS plain_wall_min, p.wall_s / 60 AS pushdown_wall_min,\n",
+        "  f.wall_s / p.wall_s AS wall_speedup,\n",
+        "  f.task_s / 3600 AS plain_task_time_h, p.task_s / 3600 AS pushdown_task_time_h,\n",
+        "  f.task_s / p.task_s AS task_time_speedup,\n",
+        "  size(p.hashes) AS hashed_tables,\n",
+        "  CASE WHEN size(p.hashes) = 0 THEN 'no rows_hash' WHEN p.hashes = f.hashes THEN 'identical'\n",
+        "    ELSE 'different' END AS gold_tables,\n",
+        "  p.solve_queries, p.max_channel_scans, p.max_python_udf_ops,\n",
+        "  p.plan['chunk.max.chunk_shuffles'] AS chunk_shuffles,\n",
+        "  p.plan['chunk.min.chunk_reuses'] AS chunk_reuses,\n",
+        "  p.plan_complete, p.photon_share,\n",
+        "  CASE WHEN p.plan_broken IS NULL THEN '–' WHEN p.plan_broken = '' THEN '✅ holds'\n",
+        "    ELSE concat('❌ ', p.plan_broken) END AS plan_invariants,\n",
+        "  CASE WHEN coalesce(p.plan_broken, '') <> '' THEN 'red' WHEN p.plan_broken = '' THEN 'green'\n",
+        "    END AS plan_level\n",
+        "FROM pushdown p JOIN runs f ON f.job_run_id = p.job_run_id AND f.scenario = p.reference\n",
+        "WHERE p.reference IS NOT NULL\n"
+      ],
+      "catalog": "impulse_testing_catalog",
+      "schema": "impulse_benchmark"
+    }
+  ],
+  "pages": [
+    {
+      "name": "latest",
+      "displayName": "Latest run",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "t0001",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Latest run\n",
+                "\n",
+                "Compared with the median of the last 5 passing runs on `main`. Tiles show the largest change of `full`, `full_pushdown`, `wide_report` and `python_udfs`. Green: below half the limit, yellow: below the limit, red: above it.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "f0002",
+            "queries": [
+              {
+                "name": "f0002_latest_summary_git_ref",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "git_ref",
+                      "expression": "`git_ref`"
+                    },
+                    {
+                      "name": "git_ref_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "f0002_latest_runs_git_ref",
+                "query": {
+                  "datasetName": "latest_runs",
+                  "fields": [
+                    {
+                      "name": "git_ref",
+                      "expression": "`git_ref`"
+                    },
+                    {
+                      "name": "git_ref_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "git_ref",
+                    "displayName": "Git ref",
+                    "queryName": "f0002_latest_summary_git_ref"
+                  },
+                  {
+                    "fieldName": "git_ref",
+                    "displayName": "Git ref",
+                    "queryName": "f0002_latest_runs_git_ref"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Git ref"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "main"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 0,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "t0003",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### Job cluster (limit +10%)\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "k0004",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "commit",
+                      "expression": "`commit`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('job cluster')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "commit",
+                  "displayName": "Commit"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Commit"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0005",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "gate",
+                      "expression": "`gate`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('job cluster')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gate",
+                  "displayName": "Gate",
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "Passed"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      },
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "Pending"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "Failed"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Gate"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 3,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0006",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "failed_scenarios",
+                      "expression": "`failed_scenarios`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('job cluster')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "failed_scenarios",
+                  "displayName": "Failed scenarios",
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed scenarios"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 3,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0007",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "wall_worst",
+                      "expression": "`wall_worst`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('job cluster')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "wall_worst",
+                  "displayName": "Wall time vs baseline",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    },
+                    "hideGroupSeparator": true
+                  },
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.1"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.05"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.05"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Wall time vs baseline"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0008",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "task_time_worst",
+                      "expression": "`task_time_worst`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('job cluster')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "task_time_worst",
+                  "displayName": "Task time vs baseline",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    },
+                    "hideGroupSeparator": true
+                  },
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.1"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.05"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.05"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task time vs baseline"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 3,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0009",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "python_memory_worst",
+                      "expression": "`python_memory_worst`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('job cluster')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "python_memory_worst",
+                  "displayName": "Python memory vs baseline",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    },
+                    "hideGroupSeparator": true
+                  },
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.1"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.05"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.05"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Python memory vs baseline"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 3,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "t0010",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### Serverless (limit +25%)\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "k0011",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "commit",
+                      "expression": "`commit`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('serverless')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "commit",
+                  "displayName": "Commit"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Commit"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0012",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "gate",
+                      "expression": "`gate`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('serverless')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gate",
+                  "displayName": "Gate",
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "Passed"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      },
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "Pending"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "Failed"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Gate"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 6,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0013",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "failed_scenarios",
+                      "expression": "`failed_scenarios`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('serverless')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "failed_scenarios",
+                  "displayName": "Failed scenarios",
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": "=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed scenarios"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 6,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0014",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "wall_worst",
+                      "expression": "`wall_worst`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('serverless')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "wall_worst",
+                  "displayName": "Wall time vs baseline",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    },
+                    "hideGroupSeparator": true
+                  },
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.25"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.125"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.125"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Wall time vs baseline"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0015",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "task_time_worst",
+                      "expression": "`task_time_worst`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('serverless')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "task_time_worst",
+                  "displayName": "Task time vs baseline",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    },
+                    "hideGroupSeparator": true
+                  },
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.25"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.125"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.125"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task time vs baseline"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 6,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k0016",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_summary",
+                  "fields": [
+                    {
+                      "name": "python_memory_worst",
+                      "expression": "`python_memory_worst`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "filters": [
+                    {
+                      "expression": "`compute_kind` IN ('serverless')"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "python_memory_worst",
+                  "displayName": "Python memory vs baseline",
+                  "format": {
+                    "type": "number-percent",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    },
+                    "hideGroupSeparator": true
+                  },
+                  "style": {
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.25"
+                          }
+                        },
+                        "foreground": "#FF3621"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.125"
+                          }
+                        },
+                        "foreground": "#E8A200"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<=",
+                          "operand": {
+                            "type": "data-value",
+                            "value": "0.125"
+                          }
+                        },
+                        "foreground": "#00A972"
+                      }
+                    ]
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Python memory vs baseline"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 6,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "w0017",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_runs",
+                  "fields": [
+                    {
+                      "name": "compute_kind",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "wall_min",
+                      "expression": "`wall_min`"
+                    },
+                    {
+                      "name": "wall_delta",
+                      "expression": "`wall_delta`"
+                    },
+                    {
+                      "name": "task_time_delta",
+                      "expression": "`task_time_delta`"
+                    },
+                    {
+                      "name": "python_memory_delta",
+                      "expression": "`python_memory_delta`"
+                    },
+                    {
+                      "name": "wall_level",
+                      "expression": "`wall_level`"
+                    },
+                    {
+                      "name": "task_time_level",
+                      "expression": "`task_time_level`"
+                    },
+                    {
+                      "name": "python_memory_level",
+                      "expression": "`python_memory_level`"
+                    },
+                    {
+                      "name": "plan",
+                      "expression": "`plan`"
+                    },
+                    {
+                      "name": "plan_level",
+                      "expression": "`plan_level`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "direction": "ASC",
+                      "expression": "`scenario`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "compute_kind",
+                    "displayName": "Compute"
+                  },
+                  {
+                    "fieldName": "scenario",
+                    "displayName": "Scenario"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Status",
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "status",
+                            "operator": "!=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "success"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "plan",
+                    "displayName": "Plan invariants",
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "plan_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "green"
+                            }
+                          },
+                          "backgroundColor": "#CDEFDB"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "plan_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "red"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "wall_min",
+                    "displayName": "Wall (min)",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "wall_delta",
+                    "displayName": "Wall time Δ",
+                    "format": {
+                      "type": "number-percent",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "wall_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "yellow"
+                            }
+                          },
+                          "backgroundColor": "#FDEBC2"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "wall_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "red"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "task_time_delta",
+                    "displayName": "Task time Δ",
+                    "format": {
+                      "type": "number-percent",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "task_time_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "yellow"
+                            }
+                          },
+                          "backgroundColor": "#FDEBC2"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "task_time_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "red"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "python_memory_delta",
+                    "displayName": "Python memory Δ",
+                    "format": {
+                      "type": "number-percent",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "python_memory_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "yellow"
+                            }
+                          },
+                          "backgroundColor": "#FDEBC2"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "python_memory_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "red"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Scenarios",
+                "showDescription": true,
+                "description": "Δ: change from the baseline. Task time: executor run time on the job cluster, query task time on serverless. Python memory: executor Python memory on the job cluster, driver Python memory on serverless. Plan invariants: the bounds a pushdown scenario declares on its executed plans (PLAN_INVARIANTS); a broken one fails the scenario."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "trends",
+      "displayName": "Trends",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "t0018",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Trends\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "f0019",
+            "queries": [
+              {
+                "name": "f0019_run_scenarios_compute_kind",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "compute_kind",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "name": "compute_kind_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "compute_kind",
+                    "displayName": "Compute",
+                    "queryName": "f0019_run_scenarios_compute_kind"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Compute"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "job cluster"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "f0020",
+            "queries": [
+              {
+                "name": "f0020_run_scenarios_git_ref",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "git_ref",
+                      "expression": "`git_ref`"
+                    },
+                    {
+                      "name": "git_ref_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "git_ref",
+                    "displayName": "Git ref",
+                    "queryName": "f0020_run_scenarios_git_ref"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Git ref"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "main"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "f0021",
+            "queries": [
+              {
+                "name": "f0021_run_scenarios_scenario",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "scenario_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "scenario",
+                    "displayName": "Scenario",
+                    "queryName": "f0021_run_scenarios_scenario"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Scenario"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "full"
+                      },
+                      {
+                        "value": "full_pushdown"
+                      },
+                      {
+                        "value": "wide_report"
+                      },
+                      {
+                        "value": "python_udfs"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "w0022",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "ts",
+                      "expression": "`ts`"
+                    },
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "wall_min",
+                      "expression": "AVG(`wall_min`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "ts",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Run"
+                },
+                "y": {
+                  "fieldName": "wall_min",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Minutes",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "scenario",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "full",
+                        "color": "#077A9D"
+                      },
+                      {
+                        "value": "full_pushdown",
+                        "color": "#FFAB00"
+                      },
+                      {
+                        "value": "wide_report",
+                        "color": "#AB4057"
+                      },
+                      {
+                        "value": "python_udfs",
+                        "color": "#00A972"
+                      },
+                      {
+                        "value": "incremental_noop",
+                        "color": "#919191"
+                      },
+                      {
+                        "value": "incremental_delta",
+                        "color": "#99DDB4"
+                      }
+                    ]
+                  },
+                  "displayName": "Scenario"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Wall time"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "w0023",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "ts",
+                      "expression": "`ts`"
+                    },
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "task_time_h",
+                      "expression": "AVG(`task_time_h`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "ts",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Run"
+                },
+                "y": {
+                  "fieldName": "task_time_h",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Hours",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "scenario",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "full",
+                        "color": "#077A9D"
+                      },
+                      {
+                        "value": "full_pushdown",
+                        "color": "#FFAB00"
+                      },
+                      {
+                        "value": "wide_report",
+                        "color": "#AB4057"
+                      },
+                      {
+                        "value": "python_udfs",
+                        "color": "#00A972"
+                      },
+                      {
+                        "value": "incremental_noop",
+                        "color": "#919191"
+                      },
+                      {
+                        "value": "incremental_delta",
+                        "color": "#99DDB4"
+                      }
+                    ]
+                  },
+                  "displayName": "Scenario"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task time"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 2,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "w0024",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "ts",
+                      "expression": "`ts`"
+                    },
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "python_memory_gib",
+                      "expression": "AVG(`python_memory_gib`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "ts",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Run"
+                },
+                "y": {
+                  "fieldName": "python_memory_gib",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "GiB",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "scenario",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "full",
+                        "color": "#077A9D"
+                      },
+                      {
+                        "value": "full_pushdown",
+                        "color": "#FFAB00"
+                      },
+                      {
+                        "value": "wide_report",
+                        "color": "#AB4057"
+                      },
+                      {
+                        "value": "python_udfs",
+                        "color": "#00A972"
+                      },
+                      {
+                        "value": "incremental_noop",
+                        "color": "#919191"
+                      },
+                      {
+                        "value": "incremental_delta",
+                        "color": "#99DDB4"
+                      }
+                    ]
+                  },
+                  "displayName": "Scenario"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Python memory"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "pushdown",
+      "displayName": "Pushdown",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "t0025",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Spark pushdown\n",
+                "\n",
+                "How much faster each pushdown scenario is than its scenario without pushdown in the same run, whether their results are identical, and the facts of its executed plans.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "f0026",
+            "queries": [
+              {
+                "name": "f0026_pushdown_git_ref",
+                "query": {
+                  "datasetName": "pushdown",
+                  "fields": [
+                    {
+                      "name": "git_ref",
+                      "expression": "`git_ref`"
+                    },
+                    {
+                      "name": "git_ref_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "git_ref",
+                    "displayName": "Git ref",
+                    "queryName": "f0026_pushdown_git_ref"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Git ref"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "main"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 0,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "w0027",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "pushdown",
+                  "fields": [
+                    {
+                      "name": "ts",
+                      "expression": "`ts`"
+                    },
+                    {
+                      "name": "pair",
+                      "expression": "`pair`"
+                    },
+                    {
+                      "name": "wall_speedup",
+                      "expression": "AVG(`wall_speedup`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "ts",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Run"
+                },
+                "y": {
+                  "fieldName": "wall_speedup",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "×",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "pair",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Pair"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Wall time speedup"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "w0028",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "pushdown",
+                  "fields": [
+                    {
+                      "name": "ts",
+                      "expression": "`ts`"
+                    },
+                    {
+                      "name": "commit",
+                      "expression": "`commit`"
+                    },
+                    {
+                      "name": "compute_kind",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "name": "wall_speedup",
+                      "expression": "`wall_speedup`"
+                    },
+                    {
+                      "name": "gold_tables",
+                      "expression": "`gold_tables`"
+                    },
+                    {
+                      "name": "git_sha",
+                      "expression": "`git_sha`"
+                    },
+                    {
+                      "name": "pair",
+                      "expression": "`pair`"
+                    },
+                    {
+                      "name": "task_time_speedup",
+                      "expression": "`task_time_speedup`"
+                    },
+                    {
+                      "name": "plan_invariants",
+                      "expression": "`plan_invariants`"
+                    },
+                    {
+                      "name": "plan_level",
+                      "expression": "`plan_level`"
+                    },
+                    {
+                      "name": "solve_queries",
+                      "expression": "`solve_queries`"
+                    },
+                    {
+                      "name": "max_channel_scans",
+                      "expression": "`max_channel_scans`"
+                    },
+                    {
+                      "name": "chunk_shuffles",
+                      "expression": "`chunk_shuffles`"
+                    },
+                    {
+                      "name": "chunk_reuses",
+                      "expression": "`chunk_reuses`"
+                    },
+                    {
+                      "name": "max_python_udf_ops",
+                      "expression": "`max_python_udf_ops`"
+                    },
+                    {
+                      "name": "plan_complete",
+                      "expression": "`plan_complete`"
+                    },
+                    {
+                      "name": "photon_share",
+                      "expression": "`photon_share`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`ts`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "ts",
+                    "displayName": "Recorded"
+                  },
+                  {
+                    "fieldName": "commit",
+                    "displayName": "Commit",
+                    "actions": {
+                      "click": {
+                        "type": "link",
+                        "urlTemplate": "https://github.com/databrickslabs/impulse/commit/{{ git_sha }}"
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "compute_kind",
+                    "displayName": "Compute"
+                  },
+                  {
+                    "fieldName": "pair",
+                    "displayName": "Pair"
+                  },
+                  {
+                    "fieldName": "wall_speedup",
+                    "displayName": "Wall time speedup",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "task_time_speedup",
+                    "displayName": "Task time speedup",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "gold_tables",
+                    "displayName": "Results",
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "gold_tables",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "identical"
+                            }
+                          },
+                          "backgroundColor": "#CDEFDB"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "gold_tables",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "different"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "plan_invariants",
+                    "displayName": "Plan invariants",
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "plan_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "green"
+                            }
+                          },
+                          "backgroundColor": "#CDEFDB"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "plan_level",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "red"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "solve_queries",
+                    "displayName": "Solve queries",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "max_channel_scans",
+                    "displayName": "Channel reads",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "chunk_shuffles",
+                    "displayName": "Chunk shuffles",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "chunk_reuses",
+                    "displayName": "Chunk reuses",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "max_python_udf_ops",
+                    "displayName": "Python UDF ops",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "plan_complete",
+                    "displayName": "Plan complete",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "photon_share",
+                    "displayName": "Photon",
+                    "format": {
+                      "type": "number-percent",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Runs",
+                "showDescription": true,
+                "description": "Plan facts of the pushdown scenario, per solve query (a query reading the channel data): channel reads, chunk shuffles and their reuses, Python UDF operators. Plan complete: 1 if every plan was read. Photon: serverless only."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "f0029",
+            "queries": [
+              {
+                "name": "f0029_pushdown_compute_kind",
+                "query": {
+                  "datasetName": "pushdown",
+                  "fields": [
+                    {
+                      "name": "compute_kind",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "name": "compute_kind_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "compute_kind",
+                    "displayName": "Compute",
+                    "queryName": "f0029_pushdown_compute_kind"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Compute"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "job cluster"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "history",
+      "displayName": "Run history",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "t0029",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Run history\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "f0030",
+            "queries": [
+              {
+                "name": "f0030_run_scenarios_git_ref",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "git_ref",
+                      "expression": "`git_ref`"
+                    },
+                    {
+                      "name": "git_ref_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "git_ref",
+                    "displayName": "Git ref",
+                    "queryName": "f0030_run_scenarios_git_ref"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Git ref"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "f0031",
+            "queries": [
+              {
+                "name": "f0031_run_scenarios_compute_kind",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "compute_kind",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "name": "compute_kind_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "compute_kind",
+                    "displayName": "Compute",
+                    "queryName": "f0031_run_scenarios_compute_kind"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Compute"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "f0032",
+            "queries": [
+              {
+                "name": "f0032_run_scenarios_scenario",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "scenario_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "scenario",
+                    "displayName": "Scenario",
+                    "queryName": "f0032_run_scenarios_scenario"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Scenario"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 2,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "w0033",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "run_scenarios",
+                  "fields": [
+                    {
+                      "name": "ts",
+                      "expression": "`ts`"
+                    },
+                    {
+                      "name": "git_ref",
+                      "expression": "`git_ref`"
+                    },
+                    {
+                      "name": "commit",
+                      "expression": "`commit`"
+                    },
+                    {
+                      "name": "compute_kind",
+                      "expression": "`compute_kind`"
+                    },
+                    {
+                      "name": "config_overrides",
+                      "expression": "`config_overrides`"
+                    },
+                    {
+                      "name": "scenario",
+                      "expression": "`scenario`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "gate",
+                      "expression": "`gate`"
+                    },
+                    {
+                      "name": "wall_min",
+                      "expression": "`wall_min`"
+                    },
+                    {
+                      "name": "wall_delta",
+                      "expression": "`wall_delta`"
+                    },
+                    {
+                      "name": "error",
+                      "expression": "`error`"
+                    },
+                    {
+                      "name": "git_sha",
+                      "expression": "`git_sha`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`ts`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "ts",
+                    "displayName": "Recorded"
+                  },
+                  {
+                    "fieldName": "git_ref",
+                    "displayName": "Git ref"
+                  },
+                  {
+                    "fieldName": "commit",
+                    "displayName": "Commit",
+                    "actions": {
+                      "click": {
+                        "type": "link",
+                        "urlTemplate": "https://github.com/databrickslabs/impulse/commit/{{ git_sha }}"
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "compute_kind",
+                    "displayName": "Compute"
+                  },
+                  {
+                    "fieldName": "config_overrides",
+                    "displayName": "Overrides"
+                  },
+                  {
+                    "fieldName": "scenario",
+                    "displayName": "Scenario"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Status",
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "status",
+                            "operator": "!=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "success"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "gate",
+                    "displayName": "Gate",
+                    "style": {
+                      "type": "basic",
+                      "rules": [
+                        {
+                          "condition": {
+                            "fieldName": "gate",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "passed"
+                            }
+                          },
+                          "backgroundColor": "#CDEFDB"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "gate",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "failed"
+                            }
+                          },
+                          "backgroundColor": "#FAD4D0"
+                        },
+                        {
+                          "condition": {
+                            "fieldName": "gate",
+                            "operator": "=",
+                            "operand": {
+                              "type": "data-value",
+                              "value": "pending"
+                            }
+                          },
+                          "backgroundColor": "#FDEBC2"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "fieldName": "wall_min",
+                    "displayName": "Wall (min)",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "wall_delta",
+                    "displayName": "Wall time Δ",
+                    "format": {
+                      "type": "number-percent",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      },
+                      "hideGroupSeparator": true
+                    }
+                  },
+                  {
+                    "fieldName": "error",
+                    "displayName": "Error"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Runs"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 16
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    }
+  }
+}

@@ -69,7 +69,7 @@ The scenarios cover first runs and incremental reruns after new data in the silv
 |---|---|---|
 | `setup` | `bench_setup` | Creates the results table `<catalog>.<bench_results_schema>.results`, or adds new metric columns to it, and the run's schema `bench_<run_id>`. Drops this job's schemas older than one day and checks that the source data is the full dataset. With `plan_capture`, creates the volume of the plan captures |
 | `run`, `run_wide`, `run_udfs`, `run_pushdown`, `run_limits`, `run_limits_pushdown` | `run_benchmark` | Each on its own schema (`TASKS` in `benchmark_report.py`); on the job cluster in parallel on their own clusters, except `run_limits` and `run_limits_pushdown`, which follow `run_udfs` and `run_pushdown` on their clusters; on serverless one after another: `run` runs `full`, `incremental_noop`, `incremental_delta`; `run_wide` runs `wide_report` (job cluster only); `run_udfs` runs `python_udfs`; `run_pushdown` runs `full_pushdown`; `run_limits` runs `limits`, then `limits_debounced`; `run_limits_pushdown` runs `limits_pushdown`, then `limits_debounced_pushdown`. The debounced scenarios start from an empty gold layer: their task's gold tables are dropped first (`FRESH_GOLD_SCENARIOS`). Appends one row per scenario to the results table |
-| `compare` | `bench_compare` | Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the gate (same benchmark version, compute and no `config_overrides`). Also compares the fingerprints of each pushdown scenario with its scenario without pushdown (`PUSHDOWN_PAIRS`: `full_pushdown` with `full`, `limits_pushdown` with `limits`, `limits_debounced_pushdown` with `limits_debounced`): a different `rows_hash`, or a sum of `calculated_channel_metrics` more than 1e-12 apart, is a regression. Shows each pushdown scenario's gated metrics relative to its pair of the same run, and the plan facts of `PLAN_SCENARIOS` with the result of their `PLAN_INVARIANTS` (see [Plan facts](#plan-facts)). Returns the tables as markdown and stores the verdict in `gate_passed`, so a run with a regression never becomes part of a baseline |
+| `compare` | `bench_compare` | Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the gate (same benchmark version, compute and no `config_overrides`). Also compares the fingerprints of each pushdown scenario with its scenario without pushdown (`PUSHDOWN_PAIRS`: `full_pushdown` with `full`, `limits_pushdown` with `limits`, `limits_debounced_pushdown` with `limits_debounced`): a different `rows_hash`, or a sum of `calculated_channel_metrics` more than 1e-12 apart, is a regression. Shows each pushdown scenario's gated metrics relative to its pair of the same run, and the plan facts of `PLAN_SCENARIOS` with the result of their `PLAN_INVARIANTS` (see [Plan facts](#plan-facts)). Returns the tables as markdown and stores the verdict in `gate_passed`, so a run with a regression never becomes part of a baseline. Also stores, for the [dashboard](#dashboard), each scenario's `gated` (its metrics are gated), `pushdown_pair` (its scenario without pushdown) and `plan_broken` (its broken plan invariants, `; `-joined; empty if they all hold, null if it declares none) |
 | `gate` | `bench_gate` | Fails if a scenario failed or didn't run, if the gold tables of a pushdown scenario differ from its pair's, if a plan invariant of a compute with `PLAN_INVARIANTS_GATED` is broken or unverifiable, or if a gated metric of `full`, `wide_report`, `python_udfs` or a scenario of `PUSHDOWN_PAIRS` is more than `max_regression` above the baseline. On the job cluster: `wall_s`, `executor_run_time_s`, `peak_executor_python_rss_bytes`, default 10 % (identical runs differ by less than 1 %). On serverless: `wall_s`, `task_time_s`, `peak_driver_python_rss_bytes`, default 25 %. The incremental scenarios are short, so they're reported but not gated |
 | `teardown` | `bench_teardown` | Drops the run's schemas, also after a failure |
 
@@ -144,6 +144,28 @@ To query the results:
 SELECT ts, git_ref, git_sha, impulse_version, scenario, status, wall_s, executor_run_time_s, peak_executor_python_rss_bytes
 FROM impulse_testing_catalog.impulse_benchmark.results ORDER BY ts DESC
 ```
+
+### Dashboard
+
+The AI/BI dashboard `Impulse benchmark` (`benchmark/dashboard/benchmark.lvdash.json`) shows the results table. It compares every run with the same baseline as `compare`, and flags the same regressions:
+
+| Page | Shows |
+|---|---|
+| Latest run | Tiles per compute for the latest run of a git ref (default `main`): commit, gate, failed scenarios (failed, or with a broken plan invariant) and the largest change of each gated metric among the gated scenarios. Below them, each scenario's change and plan invariants |
+| Trends | The gated metrics of each run over time, for one compute (job cluster by default), git ref (`main`) and the gated scenarios |
+| Pushdown | Per pushdown scenario and compute: the wall-time and task-time speedup over its scenario without pushdown in the same run, whether their gold tables are bit-identical, its plan invariants, and the facts of its executed plans |
+| Run history | One row per run and scenario, with its gate and error |
+
+The changes are green below half the regression limit, yellow below the limit and red above it. The limits are the jobs' default `max_regression`: 10 % on the job cluster, 25 % on serverless. Task time is `executor_run_time_s` on the job cluster and `task_time_s` on serverless. Python memory is `peak_executor_python_rss_bytes` on the job cluster and `peak_driver_python_rss_bytes` on serverless, as in the gate. Which scenarios are gated, and each pushdown scenario's pair, come from what `compare` stored (`gated`, `pushdown_pair`); rows from before those columns use the scenarios and pairs `compare` had then.
+
+The dashboard has its own bundle (`benchmark/dashboard/databricks.yml`), so that the e2e bundle that every PR and benchmark run deploys doesn't create a copy of it. To deploy it:
+
+```bash
+cd tests/e2e/benchmark/dashboard
+databricks bundle deploy
+```
+
+The bundle variables `catalog` and `results_schema` (defaults `impulse_testing_catalog`, `impulse_benchmark`) choose the results table, and `warehouse_id` the SQL warehouse (by default the one named `Serverless Starter Warehouse`). After editing the dashboard in the workspace, write the changes back into the repository with `databricks bundle generate dashboard --resource benchmark --force`.
 
 ## Re-creating the benchmark dataset
 
