@@ -607,7 +607,7 @@ class TestDatasourcesEdgeCases:
         )
         monkeypatch.setattr(
             "impulse_data_sources.mdf.bin_packer.plan_stripes_for_file",
-            lambda path, **kw: calls.append(path) or [],
+            lambda path, **_kw: calls.append(path) or [],
         )
         MdfSignalsReader({"path": "/x", "files": "a.mf4"}).partitions()
         assert calls == ["/fake/a.mf4"]
