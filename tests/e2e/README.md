@@ -15,6 +15,7 @@ The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this f
 | `pipeline` | `e2e_pipeline` | Container event, per-container statistics, an RPM x speed heatmap and a calculated channel; the calculated channel's samples must give the same statistics as the StatsAggregator |
 | `container_filter` | `e2e_container_filter` | Baseline report on (`experiment_1` or `experiment_2`) and longer than 30 minutes; must equal those containers' `rpm_histogram` rows, with the containers selected independently in SQL |
 | `events` | `e2e_events` | Points-in-time, sequence and 5-minute window events with point values and window statistics; point events have zero length; windows tile each container without gaps or overlaps; each slow_down has one value per channel, with speed at most 100 |
+| `pushdown` | `e2e_pushdown` | A report of `resample` expressions (calculated channels, one channel at two rates, an event condition, a histogram next to a raw-channel event, a `diff` above a resample, and a channel also used raw) runs without Spark pushdown, with it, and with it on small chunks; the pushdown runs log a pushdown plan with both rates and solve the calculated channels without the pandas UDF, and their gold tables equal the run without pushdown; the calculated channels lie on their 1 s or 5 s grid |
 | `teardown` | `teardown` | Drops the schema; runs only if all tests passed, otherwise it ends as upstream failed, which fails the job run |
 
 Shared code (report config, baseline report, comparison) is in `e2e_utils.py`. When a test fails, its schema is kept for debugging.
@@ -37,7 +38,7 @@ The reports read the silver tables in `<source_catalog>.<source_schema>` (bundle
 
 ## Expected results
 
-`expected/<test>/<table>.csv` holds the expected gold rows of a test (without `_` bookkeeping columns). `incremental` and `container_filter` reuse `expected/rpm_histogram/`; `incremental_updates` compares with full reference runs instead of expected files.
+`expected/<test>/<table>.csv` holds the expected gold rows of a test (without `_` bookkeeping columns). `incremental` and `container_filter` reuse `expected/rpm_histogram/`; `incremental_updates` compares with full reference runs instead of expected files. `pushdown` also compares with a reference run without pushdown, and has no expected file for `calculated_channel_fact` (too many rows).
 
 To refresh them after an intended change, run the job. On a mismatch, the test uploads its actual rows as CSV to `<bundle root>/actual/<test>/` and logs the path. Review them, then copy them into `expected/`.
 
@@ -49,33 +50,38 @@ Add a notebook `e2e_<name>.py` that builds a report with `config(p)` and `new_re
 
 Measures the runtime and memory of Impulse reports on a large dataset, so that changes and releases can be compared with a baseline. Two jobs run the same scenarios with the same notebooks (`benchmark/`): `benchmark` on [fixed-size job clusters](#cluster) (`resources/benchmark_job.yml`), and `benchmark_serverless` on [serverless](#serverless) (`resources/benchmark_serverless_job.yml`). Both read the [Renumics fleet telemetry](#re-creating-the-benchmark-dataset): 100 trips, 680 signals, 5.08 B samples.
 
-The scenarios cover first runs and incremental reruns after new data in the silver layer, a mixed report, a wide definition and Python extensions. The reports are in `benchmark/benchmark_report.py`:
+The scenarios cover first runs and incremental reruns after new data in the silver layer, a mixed report, a wide definition, Python extensions and limit detection, each pushdown shape also with Spark pushdown. The reports are in `benchmark/benchmark_report.py`:
 
 | Scenario | Report | Trips | Measures |
 |---|---|---|---|
 | `full` | The mixed report: six events (the trip, driving cycles with merged intervals, charging and recuperation from battery thresholds, slow-downs as points in time, 5-minute windows), two calculated channels, 1D and 2D histograms, statistics per event, point values, and statistics of 40 signals resampled to 1 Hz in 4 aggregations of 10 (what Spark pushdown can speed up). With Impulse's default batching, each trip's ~50 channels are solved together | all | A first run into an empty schema |
 | `incremental_noop` | The same | all | An incremental rerun with nothing to update: the fixed cost of a triggered run |
 | `incremental_delta` | The same | all | An incremental rerun after 5 trips were re-ingested (`DELTA_CONTAINERS`, their `_ingested_at` updated in a copy of `container_metrics`): detection, recomputation and the update of the gold tables. Its gold tables must equal `full`'s |
+| `full_pushdown` | The same, with Spark pushdown (`query_engine.enable_pushdown`, `SCENARIO_CONFIG`). On serverless with Impulse's default `max_channels_per_batch` (500) instead of the job's 10 | all | A first run like `full`. Its gold tables must be bit-identical to `full`'s (`rows_hash`), otherwise `compare` fails the run |
 | `wide_report` | A wide definition: 100 channels: statistics of 95 signals logged in every trip (aggregations of 50, one solve per trip with the default batching), 120 threshold events (p90/p10 of 60 signals, debounced and merged) with statistics of 5 signals each, a 101-bin histogram per threshold signal, 26 weighted histograms and a chain of 10 calculated channels | all but trip 39 (`SCENARIO_FILTERS`) | A first run |
 | `python_udfs` | Python extensions (`benchmark/benchmark_udfs.py`): UDF calculated channels (smoothed gradient, Butterworth low-pass, energy integral, edge counter), a UDF event detector (hysteresis), per-channel and cross-channel custom statistics, and histograms over them | all (30 on serverless) | A first run |
+| `limits` | Limit detection: 120 events, each of the wide report's 60 threshold signals above its p90 and below its p10, as raw comparisons (`signal > p90`); nothing else | all but trip 39 on the job cluster (`SCENARIO_FILTERS`) | A first run |
+| `limits_pushdown` | The same, with Spark pushdown, as `full_pushdown` configures it. Every solve holds raw comparisons only, so it runs without the pandas UDF | as `limits` | A first run like `limits`. Its gold tables must be bit-identical to `limits`' |
+| `limits_debounced` | The same limits, debounced (0.5 s) and merged (2 s) like a limit toolbox's | as `limits` | A first run |
+| `limits_debounced_pushdown` | The same, with Spark pushdown: the comparisons run in Spark, `debounce` and `merge_intervals` in the pandas UDF on their intervals | as `limits` | A first run like `limits_debounced`. Its gold tables must be bit-identical to `limits_debounced`' |
 
 | Task | Notebook | Does |
 |---|---|---|
-| `setup` | `bench_setup` | Creates the results table `<catalog>.<bench_results_schema>.results`, or adds new metric columns to it, and the run's schema `bench_<run_id>`. Drops this job's schemas older than one day and checks that the source data is the full dataset |
-| `run`, `run_wide`, `run_udfs` | `run_benchmark` | In parallel, each on its own compute and schema (`TASKS` in `benchmark_report.py`): `run` runs `full`, `incremental_noop`, `incremental_delta`; `run_wide` runs `wide_report` (job cluster only); `run_udfs` runs `python_udfs`. Appends one row per scenario to the results table |
-| `compare` | `bench_compare` | Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the gate (same benchmark version, compute and no `config_overrides`). Returns the tables as markdown and stores the verdict in `gate_passed`, so a run with a regression never becomes part of a baseline |
-| `gate` | `bench_gate` | Fails if a scenario failed or didn't run, or if a gated metric of `full`, `wide_report` or `python_udfs` is more than `max_regression` above the baseline. On the job cluster: `wall_s`, `executor_run_time_s`, `peak_executor_python_rss_bytes`, default 10 % (identical runs differ by less than 1 %). On serverless: `wall_s`, `task_time_s`, `peak_driver_python_rss_bytes`, default 25 %. The incremental scenarios are short, so they're reported but not gated |
+| `setup` | `bench_setup` | Creates the results table `<catalog>.<bench_results_schema>.results`, or adds new metric columns to it, and the run's schema `bench_<run_id>`. Drops this job's schemas older than one day and checks that the source data is the full dataset. With `plan_capture`, creates the volume of the plan captures |
+| `run`, `run_wide`, `run_udfs`, `run_pushdown`, `run_limits`, `run_limits_pushdown` | `run_benchmark` | Each on its own schema (`TASKS` in `benchmark_report.py`); on the job cluster in parallel on their own clusters, except `run_limits` and `run_limits_pushdown`, which follow `run_udfs` and `run_pushdown` on their clusters; on serverless one after another: `run` runs `full`, `incremental_noop`, `incremental_delta`; `run_wide` runs `wide_report` (job cluster only); `run_udfs` runs `python_udfs`; `run_pushdown` runs `full_pushdown`; `run_limits` runs `limits`, then `limits_debounced`; `run_limits_pushdown` runs `limits_pushdown`, then `limits_debounced_pushdown`. The debounced scenarios start from an empty gold layer: their task's gold tables are dropped first (`FRESH_GOLD_SCENARIOS`). Appends one row per scenario to the results table |
+| `compare` | `bench_compare` | Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the gate (same benchmark version, compute and no `config_overrides`). Also compares the fingerprints of each pushdown scenario with its scenario without pushdown (`PUSHDOWN_PAIRS`: `full_pushdown` with `full`, `limits_pushdown` with `limits`, `limits_debounced_pushdown` with `limits_debounced`): a different `rows_hash`, or a sum of `calculated_channel_metrics` more than 1e-12 apart, is a regression. Shows each pushdown scenario's gated metrics relative to its pair of the same run, and the plan facts of `PLAN_SCENARIOS` with the result of their `PLAN_INVARIANTS` (see [Plan facts](#plan-facts)). Returns the tables as markdown and stores the verdict in `gate_passed`, so a run with a regression never becomes part of a baseline |
+| `gate` | `bench_gate` | Fails if a scenario failed or didn't run, if the gold tables of a pushdown scenario differ from its pair's, if a plan invariant of a compute with `PLAN_INVARIANTS_GATED` is broken or unverifiable, or if a gated metric of `full`, `wide_report`, `python_udfs` or a scenario of `PUSHDOWN_PAIRS` is more than `max_regression` above the baseline. On the job cluster: `wall_s`, `executor_run_time_s`, `peak_executor_python_rss_bytes`, default 10 % (identical runs differ by less than 1 %). On serverless: `wall_s`, `task_time_s`, `peak_driver_python_rss_bytes`, default 25 %. The incremental scenarios are short, so they're reported but not gated |
 | `teardown` | `bench_teardown` | Drops the run's schemas, also after a failure |
 
 ### Cluster
 
-Each run task has its own job cluster of the same fixed size, so that runs are comparable and the tasks don't disturb each other's measurements; `setup`, `compare`, `gate` and `teardown` share the first:
+The run tasks run in parallel, each on a job cluster of the same fixed size, so that runs are comparable and the tasks don't disturb each other's measurements. `run_limits` and `run_limits_pushdown` reuse the clusters of `run_udfs` and `run_pushdown` after them, as more parallel clusters exhaust the workspace subnet's IP addresses; `setup`, `compare`, `gate` and `teardown` share the first cluster:
 - Databricks Runtime 17.3 LTS;
 - a driver and 4 workers of the memory-optimized `r6id.2xlarge` (8 cores, 64 GB each), 32 worker cores;
 - no autoscaling, no Photon;
 - on-demand nodes only, so no spot instance is lost during a measurement.
 
-The bundle variables `bench_spark_version`, `bench_node_type` and `bench_num_workers` set it. The cluster spec is stored with each run (`compute`), and runs only compare with runs of the same spec, so a new spec starts a new baseline. The cluster starts (~4 min) aren't measured. The `run` task takes ~37 min, `run_udfs` ~13 min and `run_wide` ~82 min, so the whole job takes ~1.5 h (timeout 12 h). The job's principal needs the `allow-cluster-create` entitlement.
+The bundle variables `bench_spark_version`, `bench_node_type` and `bench_num_workers` set it. The cluster spec is stored with each run (`compute`), and runs only compare with runs of the same spec, so a new spec starts a new baseline. The cluster starts (~4 min) aren't measured. The `run` task takes ~37 min, `run_udfs` ~13 min, `run_pushdown` ~13 min and `run_wide` ~82 min, so the whole job takes ~1.5 h (timeout 12 h). The job's principal needs the `allow-cluster-create` entitlement.
 
 The notebooks install the wheel the bundle built (task parameter `wheel_dir`) with `%pip`, rather than as a cluster library: in the benchmark workspace, a cluster library keeps the notebooks from starting ("Hive metastore initialization failed").
 
@@ -83,7 +89,7 @@ The notebooks install the wheel the bundle built (task parameter `wheel_dir`) wi
 
 `benchmark_serverless` runs on serverless environment 5 (bundle variable `bench_serverless_environment_version`). Its compute isn't fixed, so its numbers vary more and compare only with other serverless runs.
 
-Serverless Python workers have limited memory, so the job's `compute_overrides` cap solves at 10 channels and exclude trip 39 (4.35 h); otherwise workers run out of memory. `compute_overrides` is stored with the compute, so runs only compare with runs of the same. For the same reason, serverless skips `wide_report` (`COMPUTE_SCENARIOS`) and runs `python_udfs` on 30 trips. Each run task has its own environment.
+Serverless Python workers have limited memory, so the job's `compute_overrides` cap solves at 10 channels and exclude trip 39 (4.35 h); otherwise workers run out of memory. `compute_overrides` is stored with the compute, so runs only compare with runs of the same. For the same reason, serverless skips `wide_report` (`COMPUTE_SCENARIOS`) and runs `python_udfs` on 30 trips. The pushdown scenarios drop the cap for Impulse's default of 500 (`SCENARIO_CONFIG`; `config_overrides` can still set it): with pushdown, most of the resampled signals reach the pandas UDF at 1 Hz and the limits as intervals, so a trip's channels fit in one solve. On serverless, their comparison with their pairs therefore measures pushdown and the larger batches together. Each run task has its own environment; the run tasks run one after another, as in parallel they would share the serverless capacity, so the job's timeout is 4 h.
 
 ### Metrics
 
@@ -97,9 +103,25 @@ Per scenario, on the job cluster:
 | `peak_executor_jvm_rss_bytes`, `peak_executor_jvm_heap_bytes`, `peak_executor_onheap_execution_bytes` | The executors' JVM memory peaks, same source |
 | `peak_driver_jvm_heap_bytes` | The driver's JVM heap peak (over the cluster's lifetime) |
 | `peak_driver_python_rss_bytes` | Peak memory of the notebook's Python process, where Impulse plans and collects (psutil, every second) |
-| `fingerprint` | Row count and sums of the numeric columns of each gold table, without ids and hashes, which differ per run. If it differs from the baseline's, `compare` warns: a faster run with other results isn't comparable |
+| `fingerprint` | Row count and sums of the numeric columns of each gold table, without ids and hashes, which differ per run. If it differs from the baseline's, `compare` warns: a faster run with other results isn't comparable. Also `<table>.rows_hash`, an exact hash of the rows that doesn't depend on their order: the sum of the xxHash64 of each row (ids included; bookkeeping and `_hash` columns left out), modulo 2^52. It's left out for `calculated_channel_metrics`, whose Spark aggregations aren't bit-identical between runs, and only compared between the scenarios of a pushdown pair of one run |
 
 Serverless has no Spark UI and no executor memory metrics. There, `num_queries`, `max_query_s`, `task_time_s`, `photon_task_time_s`, `read_bytes`, `read_rows`, `written_bytes`, `written_rows`, `spilled_bytes`, `num_tasks` and `failed_tasks` come from the query history of the task run, summed over the queries the scenario ran. `wall_s`, `peak_driver_python_rss_bytes` and `fingerprint` are measured as on the job cluster. A run fills the columns of its compute; the others stay empty.
+
+### Plan facts
+
+For the pushdown scenarios and their pairs (`PLAN_SCENARIOS` in `benchmark_report.py`), the run also reads the executed plan of every query the scenario ran: on the job cluster, the final physical plan of each SQL execution submitted during `report.run()`, from the Spark UI REST API (Databricks prints it formatted: a tree, then a section per operator; the job cluster keeps 1000 executions, `spark.sql.ui.retainedExecutions`, as Databricks keeps only 100; if the Spark UI no longer retains all of a scenario's executions, the facts are incomplete); on serverless, the plans of each query from the query history (`include_plans`), one per Spark execution, with the operators' metadata (scanned table and columns, shuffle partitioning). `benchmark_plans.py` normalizes both into operator counts per query. A *solve query* is a query that scans the channel-data table (`channels_uri`); the facts are aggregated over the solve queries (`solve`) and over those with the pushdown pipeline's shuffle by chunk (`chunk`), so that bounds per query hold however many solve batches a report has. They're collected after `report.run()`, so they don't count in `wall_s`; a failure to collect them makes them incomplete but doesn't fail the scenario.
+
+| Metric | Meaning |
+|---|---|
+| `plan_queries`, `solve_queries` | The scenario's queries, and of those the solve queries |
+| `max_channel_scans`, `max_shuffles`, `max_python_udf_ops` | The most scans of the channel data, shuffles and Python UDF operators (pandas UDF, Arrow evaluation) of one solve query |
+| `plan_complete` | 1 if every plan was read in full (final, retained by the Spark UI, kept by the query history), else 0. On serverless, queries without a plan, e.g. metadata queries, count as read. Failed queries are counted (`plan_failed`) but not part of the facts: their plans may not be final, and their retries are measured |
+| `photon_share` | Serverless, every scenario: Photon's share of the task time (`photon_task_time_s / task_time_s`) |
+| `plan` | All facts as a map: `<subset>.count`, and `<subset>.<max, min or sum>.<fact>` for the facts `channel_scans`, `channel_full_scans` (reading the values) and `channel_narrow_scans`, `shuffles` (hash or range partitioned), `chunk_shuffles`, `single_exchanges` (into one partition; on serverless, executor broadcasts too), `broadcasts`, `reused_exchanges`, `chunk_reuses`, `sorts`, `windows`, `smj`, `bhj`, `python_udf_ops`, plus `op.<operator>` per operator (`op.raw.<name>` for operators the facts don't know yet), `plan_incomplete`, `plan_failed` (failed queries) and, on serverless, `solve.photon_share` |
+
+`PLAN_INVARIANTS` declares, per compute and pushdown scenario, bounds on keys of `plan`: a pushed solve shuffles the samples once by chunk, a shuffle its chunk summaries reuse, and reads the channel data once in full and once narrowly, for the series boundaries (`full_pushdown` adds a full read of its raw channels); a solve of `limits_pushdown` runs no Python UDF operator. Both computes show these facts. `compare` checks them; a fact that wasn't collected never passes. A broken invariant is a regression on both computes (`PLAN_INVARIANTS_GATED`; turn a compute off to make them warnings, e.g. while a new runtime's plans are worked out). Plan facts that differ from the baseline's are warnings.
+
+With the job parameter `plan_capture=true`, the run also writes each query's raw plan to the volume `<catalog>.<bench_results_schema>.plan_captures` (`<job_run_id>/<compute>/<scenario>/<query id>.json`; `setup` drops the captures of runs whose results are older than 30 days), to see how a compute names its operators. Plans contain literals of the reports, so captures stay in the workspace and test fixtures of `benchmark_plans_test.py` are written by hand.
 
 ### Running
 
@@ -110,9 +132,11 @@ make benchmark-serverless   # serverless
 
 This deploys the bundle and runs the job with the default parameters (`git_ref=manual`). CI runs `.github/workflows/benchmark.yml` after every merge into main that changes more than docs (no schedule, as a run takes hours); it starts both jobs in parallel and writes both comparison tables to the summary. Once the workflow is on main, you can also start it on any branch or tag (Actions > benchmark > Run workflow), optionally with `config_overrides` and `baseline_ref`. The comparison table is written to the workflow's summary. Each ref deploys its own copy of the bundle (suffix `-benchmark-<ref>`), which is removed after the run; the results table is shared. Runs of different refs run in parallel, each on its own cluster. For one ref, GitHub keeps one pending run, so a newer run replaces a pending one.
 
-`config_overrides` is JSON merged into the report config per section, e.g. `{"query_engine": {"enable_pushdown": true}}`. A run with overrides compares with the baseline runs, which have none.
+`config_overrides` is JSON merged into the report config per section, e.g. `{"query_engine": {"enable_pushdown": true}}`. It's merged last, after a scenario's own config (`SCENARIO_CONFIG`). A run with overrides compares with the baseline runs, which have none.
 
-Bump `BENCHMARK_VERSION` in `benchmark_report.py` whenever a report, its config or a scenario changes. Runs only compare with runs of the same version, so the next runs on main start a new baseline.
+The job parameter `scenarios` (comma-separated, empty for all) runs only some scenarios, e.g. `full,full_pushdown`; `compare` then reports only those. To skip the other run tasks' compute, start the run with `only`, e.g. `databricks jobs run-now --json '{"job_id": <id>, "only": ["setup", "run", "run_pushdown", "compare", "gate", "teardown"], "job_parameters": {"scenarios": "full,full_pushdown"}}'`.
+
+Bump `BENCHMARK_VERSION` in `benchmark_report.py` whenever a change alters what an existing scenario measures: its report, its config or its compute. Runs only compare with runs of the same version, so the next runs on main start a new baseline. A new scenario needs no bump: it starts its own baseline ("No baseline yet") while the others keep theirs. New metric columns, e.g. plan facts, need none either.
 
 To query the results:
 

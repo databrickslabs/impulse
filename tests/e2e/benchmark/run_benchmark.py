@@ -7,9 +7,12 @@
 # MAGIC   `incremental_delta` (5 trips re-ingested).
 # MAGIC - `run_wide`: `wide_report`, the wide report.
 # MAGIC - `run_udfs`: `python_udfs`, the report of Python extensions.
+# MAGIC - `run_pushdown`: `full_pushdown`, the `full` report with Spark pushdown.
+# MAGIC - `run_limits`: `limits` and `limits_debounced`, limit detection without pushdown.
+# MAGIC - `run_limits_pushdown`: `limits_pushdown` and `limits_debounced_pushdown`, with pushdown.
 # MAGIC
-# MAGIC Appends one row per scenario to the results table; a failed scenario is recorded and fails
-# MAGIC the task.
+# MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
+# MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.
 
 # COMMAND ----------
 
@@ -25,15 +28,21 @@ whl = max(glob.glob(f"{dbutils.widgets.get('wheel_dir')}/databricks_impulse-*.wh
 # COMMAND ----------
 
 import datetime
+import functools
 import json
 
 import benchmark_udfs
 from bench_utils import RESULTS_SCHEMA, fingerprint, params, report_config, run_info, spark
-from benchmark_metrics import Measurement, compute_kind
+from benchmark_metrics import Measurement, PlanOptions, compute_kind
 from benchmark_report import (
     DELTA_CONTAINERS,
+    FRESH_GOLD_SCENARIOS,
+    LIMITS_SCENARIOS,
+    PLAN_SCENARIOS,
+    SCENARIO_CONFIG,
     SCENARIO_FILTERS,
     TASKS,
+    build_limits_report,
     build_report,
     build_udf_report,
     build_wide_report,
@@ -50,9 +59,11 @@ cloudpickle.register_pickle_by_value(benchmark_udfs)
 p = params()
 task_run_id = dbutils.widgets.get("task_run_id")
 suffix, scenarios = TASKS[p.task_key]
+scenarios = p.selected(scenarios)
 p.schema += suffix
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {p.catalog}.{p.schema}")
 scenario_filters = SCENARIO_FILTERS[compute_kind()]
+scenario_configs = SCENARIO_CONFIG[compute_kind()]
 
 # `incremental_delta` re-ingests trips in a copy of container_metrics, read by the task's scenarios.
 silver_copy = None
@@ -62,21 +73,38 @@ if "incremental_delta" in scenarios:
 
 
 def scenario_config(scenario):
-    return report_config(p, silver_copy, scenario_filters.get(scenario))
+    return report_config(
+        p, silver_copy, scenario_filters.get(scenario), scenario_configs.get(scenario)
+    )
+
+
+@functools.cache
+def signal_stats():
+    """`wide_signal_stats` of the source, which no scenario changes: one query per task."""
+    return wide_signal_stats(spark, p.source)
 
 
 def builder(scenario, cfg):
     if scenario == "wide_report":
-        signals = wide_signal_stats(spark, p.source)
+        signals = signal_stats()
         cap = cfg.get("query_engine", {}).get("max_channels_per_batch")
         return lambda report: build_wide_report(report, signals, cap)
     if scenario == "python_udfs":
         return build_udf_report
+    if scenario in LIMITS_SCENARIOS:
+        signals, debounced = signal_stats(), LIMITS_SCENARIOS[scenario]
+        return lambda report: build_limits_report(report, signals, debounced)
     return build_report
 
 
 def prepare(scenario):
-    """What happens in the silver layer before the scenario's run."""
+    """What happens in the silver and gold layers before the scenario's run."""
+    if scenario in FRESH_GOLD_SCENARIOS:
+        # Another report than the previous scenario's: start from an empty gold layer. Only
+        # the gold tables, so that other tables of the task's schema stay.
+        for table in spark.sql(f"SHOW TABLES IN {p.catalog}.{p.schema}").collect():
+            if table.tableName.startswith(f"{p.prefix}_"):
+                spark.sql(f"DROP TABLE {p.catalog}.{p.schema}.{table.tableName}")
     if scenario == "incremental_delta":
         ids = ", ".join(str(c) for c in DELTA_CONTAINERS)
         spark.sql(
@@ -85,7 +113,17 @@ def prepare(scenario):
         )
 
 
-def record(scenario, status, metrics=None, error=None, prints=None):
+def plan_options(scenario, cfg):
+    """What the plan facts of *scenario* need, if its plans are collected (`PLAN_SCENARIOS`)."""
+    if scenario not in PLAN_SCENARIOS:
+        return None
+    capture = None
+    if p.plan_capture:
+        capture = f"{p.plan_captures}/{p.job_run_id}/{compute_kind()}/{scenario}"
+    return PlanOptions(channel_table=cfg["source"]["channels_uri"], capture_dir=capture)
+
+
+def record(scenario, status, metrics=None, error=None, prints=None, plan=None):
     row = {
         **run_info(p),
         "ts": datetime.datetime.now(datetime.timezone.utc),
@@ -94,6 +132,7 @@ def record(scenario, status, metrics=None, error=None, prints=None):
         "error": error,
         **(metrics or {}),
         "fingerprint": prints,
+        "plan": plan,
     }
     df = spark.createDataFrame([row], RESULTS_SCHEMA)
     df.write.mode("append").option("mergeSchema", "true").saveAsTable(p.results)
@@ -103,10 +142,11 @@ def record(scenario, status, metrics=None, error=None, prints=None):
 
 summary = {}
 for scenario in scenarios:
-    measurement = Measurement(task_run_id)
+    measurement = None
     try:
         cfg = scenario_config(scenario)
         print(scenario, json.dumps(cfg, indent=2))
+        measurement = Measurement(task_run_id, plan_options(scenario, cfg))
         build = builder(scenario, cfg)
         prepare(scenario)
         # A new report object per run, as a scheduled job would build it. Errors in the
@@ -124,7 +164,7 @@ for scenario in scenarios:
     metrics = measurement.metrics()
     # The gold tables after each scenario that computes something.
     prints = fingerprint(p) if scenario != "incremental_noop" else None
-    record(scenario, "success", metrics, prints=prints)
+    record(scenario, "success", metrics, prints=prints, plan=measurement.plan)
     summary[scenario] = metrics
     print(scenario, json.dumps(metrics, indent=2))
 

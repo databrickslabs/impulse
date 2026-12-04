@@ -28,8 +28,8 @@ checked before each run (see `impulse-app-run`).
 
 ## When the schema is not Impulse-ready
 
-The app reads tables through one shared data model, edited by an admin on the app's Data model page
-(`/Workspace/Shared/Impulse/config.yaml`). It covers table names, the unit under test key and source
+The app reads tables through one shared data model, which anyone who can use the app edits on the
+app's Data model page. It covers table names, the unit under test key and source
 (`uut.key`, `uut.source`), the time columns used for the window, the channel identity tags and the
 framework's `solver_config` column mappings and filters. When `issues` mention missing tables or columns,
 tell the user which names were expected and point them to the Data model page. Framework semantics of the

@@ -42,6 +42,8 @@ def spark(tmp_path_factory, worker_id) -> SparkSession:
         .config("spark.sql.shuffle.partitions", 1)
         .config("spark.default.parallelism", 1)
         .config("spark.ui.enabled", "false")
+        # One session serves all of a worker's tests; the 1 GB default runs out.
+        .config("spark.driver.memory", "2g")
     )
     # configure_spark_with_delta_pip resolves the Delta jars via ivy at JVM launch. Under
     # xdist, workers sharing the default ~/.ivy2 race on a cold cache and some fail with
@@ -251,18 +253,16 @@ def setup_raw_channels_db(spark):
     )
 
 
+def drop_gold_tables(spark):
+    """Drop all tables of ``spark_catalog.gold``."""
+    for table in spark.sql("SHOW TABLES IN spark_catalog.gold").collect():
+        spark.sql(f"DROP TABLE IF EXISTS spark_catalog.gold.{table.tableName} PURGE")
+
+
 @pytest.fixture(scope="function", autouse=True)
 def cleanup_gold(request, spark):
     """Drop all gold tables after each test function."""
-
-    def remove_gold_layer():
-        gold_tables = spark.sql("SHOW TABLES IN spark_catalog.gold").collect()
-
-        for table in gold_tables:
-            table_name = table.tableName
-            spark.sql(f"DROP TABLE IF EXISTS spark_catalog.gold.{table_name} PURGE")
-
-    request.addfinalizer(remove_gold_layer)
+    request.addfinalizer(lambda: drop_gold_tables(spark))
 
 
 @pytest.fixture(scope="session", autouse=True)

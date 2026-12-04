@@ -20,6 +20,12 @@ resources:
         # Settings the compute needs, merged into the report config before config_overrides. Part of
         # the compute: runs compare only with runs of the same.
         - {name: compute_overrides, default: "{}"}
+        # Comma-separated scenarios to run, e.g. "full,full_pushdown"; empty for all. Tasks
+        # without a selected scenario do nothing.
+        - {name: scenarios, default: ""}
+        # "true" writes the raw plans behind the plan facts to the volume
+        # <catalog>.<bench_results_schema>.plan_captures, for inspection.
+        - {name: plan_capture, default: "false"}
 
       # A fixed-size cluster, so that runs are comparable: no autoscaling, on-demand nodes only (no
       # spot losses during a measurement), no Photon. Each run task has its own identical cluster,
@@ -43,10 +49,14 @@ resources:
               # The metrics sum the Spark UI's stages; keep all of a run's (default 1000).
               spark.ui.retainedStages: "10000"
               spark.ui.retainedJobs: "10000"
+              # The plan facts read a scenario's SQL executions from the Spark UI, which keeps only
+              # 100 on Databricks; `full_pushdown` runs ~150.
+              spark.sql.ui.retainedExecutions: "1000"
             custom_tags:
               project: impulse-benchmark
         - {job_cluster_key: bench_cluster_wide, new_cluster: *bench_cluster}
         - {job_cluster_key: bench_cluster_udfs, new_cluster: *bench_cluster}
+        - {job_cluster_key: bench_cluster_pushdown, new_cluster: *bench_cluster}
 
       tasks:
         - task_key: setup
@@ -87,9 +97,38 @@ resources:
           depends_on: [{task_key: setup}]
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
+        # full_pushdown: `full` with Spark pushdown.
+        - task_key: run_pushdown
+          job_cluster_key: bench_cluster_pushdown
+          depends_on: [{task_key: setup}]
+          notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
+
+        # limits, limits_debounced: limit detection without and with Spark pushdown. Each on the
+        # cluster of a shorter task, after it: no more clusters than tasks in parallel (the
+        # workspace's subnet runs out of addresses), and both pairs' halves on a cluster that
+        # ran one task before. Also after that task failed, so that the limits are measured.
+        - task_key: run_limits
+          job_cluster_key: bench_cluster_udfs
+          depends_on: [{task_key: run_udfs}]
+          run_if: ALL_DONE
+          notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
+
+        - task_key: run_limits_pushdown
+          job_cluster_key: bench_cluster_pushdown
+          depends_on: [{task_key: run_pushdown}]
+          run_if: ALL_DONE
+          notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
+
         - task_key: compare
           job_cluster_key: bench_cluster
-          depends_on: [{task_key: run}, {task_key: run_wide}, {task_key: run_udfs}]
+          # The run tasks.
+          depends_on: &run_tasks
+            - {task_key: run}
+            - {task_key: run_wide}
+            - {task_key: run_udfs}
+            - {task_key: run_pushdown}
+            - {task_key: run_limits}
+            - {task_key: run_limits_pushdown}
           # Also reports a failed run.
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/bench_compare.py, base_parameters: *params}
@@ -101,6 +140,6 @@ resources:
 
         - task_key: teardown
           job_cluster_key: bench_cluster
-          depends_on: [{task_key: run}, {task_key: run_wide}, {task_key: run_udfs}]
+          depends_on: *run_tasks
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/bench_teardown.py, base_parameters: *params}

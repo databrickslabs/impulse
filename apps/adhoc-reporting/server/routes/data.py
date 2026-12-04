@@ -35,26 +35,26 @@ def schemas(catalog: str, user: User = Depends(current_user)) -> dict:
 
 @router.get("/source")
 def source(catalog: str, schema: str, user: User = Depends(current_user)) -> dict:
-    return datamodel.resolve(user, datamodel.load(user), catalog, schema).dump()
+    return datamodel.resolve(user, datamodel.load(), catalog, schema).dump()
 
 
 @router.get("/uuts")
 def uuts(catalog: str, schema: str, user: User = Depends(current_user)) -> dict:
-    model = datamodel.load(user)
+    model = datamodel.load()
     found = datamodel.resolve(user, model, catalog, schema)
     return {"uuts": datamodel.uuts(user, model, found), "issues": found.issues}
 
 
 @router.post("/channels")
 def channels(body: ChannelQuery, user: User = Depends(current_user)) -> dict:
-    model = datamodel.load(user)
+    model = datamodel.load()
     found = datamodel.resolve(user, model, body.catalog, body.schema_)
     return {"channels": datamodel.channels(user, model, found, body.uuts, body.window), "issues": found.issues}
 
 
 @router.get("/model")
 def get_model(user: User = Depends(current_user)) -> dict:
-    text = datamodel.read_text(user)
+    text = datamodel.read_text()
     error = None
     if text is not None:
         try:
@@ -84,5 +84,5 @@ def check_model(body: ModelText, user: User = Depends(current_user)) -> dict:
 
 @router.put("/model")
 def put_model(body: ModelText, user: User = Depends(current_user)) -> dict:
-    datamodel.save(user, body.yaml)
+    datamodel.save(body.yaml)
     return {"saved": True, "path": datamodel.config_path()}

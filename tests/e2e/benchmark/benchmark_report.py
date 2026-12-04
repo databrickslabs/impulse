@@ -1,18 +1,24 @@
 """The benchmark reports on the Renumics fleet telemetry (100 trips, epoch-µs timestamps).
 
-- `build_report` (`full`, `incremental_noop`, `incremental_delta`): a mix of the report features,
-  ~50 channels per trip in one solve.
+- `build_report` (`full`, `incremental_noop`, `incremental_delta`, `full_pushdown`): a mix of the
+  report features, ~50 channels per trip in one solve. `full_pushdown` runs it with Spark pushdown.
 - `build_wide_report` (`wide_report`): 100 channels, many events and histograms, a chain of
   calculated channels.
 - `build_udf_report` (`python_udfs`): Python extensions (`benchmark_udfs.py`).
+- `build_limits_report` (`limits`, `limits_debounced` and their `_pushdown` runs): limit
+  detection, events of 60 signals above their p90 and below their p10. `limits` compares the raw
+  signals, which pushdown solves without the pandas UDF; `limits_debounced` debounces and merges
+  the limits, so with pushdown the comparisons run in Spark and the rest in the UDF.
 
-Bump `BENCHMARK_VERSION` on any change of a report, its config or the scenarios.
+Bump `BENCHMARK_VERSION` when a change alters what an existing scenario measures (its report, its
+config or its compute); new scenarios start their own baselines without a bump.
 """
 
 import math
 
 import benchmark_udfs as udfs
 import numpy as np
+from benchmark_plans import PlanInvariant
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesExpression
 from impulse_query_engine.analyze.query.aggregations.custom_statistic import (
     CrossChannelStatistic,
@@ -41,8 +47,79 @@ TASKS = {
     "run": ("", ["full", "incremental_noop", "incremental_delta"]),
     "run_wide": ("_wide", ["wide_report"]),
     "run_udfs": ("_udfs", ["python_udfs"]),
+    "run_pushdown": ("_pushdown", ["full_pushdown"]),
+    "run_limits": ("_limits", ["limits", "limits_debounced"]),
+    "run_limits_pushdown": ("_limitspushdown", ["limits_pushdown", "limits_debounced_pushdown"]),
 }
 SCENARIOS = [scenario for _, scenarios in TASKS.values() for scenario in scenarios]
+
+# The limit scenarios, by whether their limits are debounced (`build_limits_report`).
+LIMITS_SCENARIOS = {
+    "limits": False,
+    "limits_pushdown": False,
+    "limits_debounced": True,
+    "limits_debounced_pushdown": True,
+}
+
+# Scenarios that run another report than the task's previous scenario: their gold tables are
+# dropped first, as the report config is incremental.
+FRESH_GOLD_SCENARIOS = {"limits_debounced", "limits_debounced_pushdown"}
+
+# Scenarios run with Spark pushdown, by the scenario they must equal bit for bit.
+PUSHDOWN_PAIRS = {
+    "full_pushdown": "full",
+    "limits_pushdown": "limits",
+    "limits_debounced_pushdown": "limits_debounced",
+}
+
+# Scenarios whose executed plans are collected (`benchmark_plans`): the pushdown scenarios and their
+# pairs, so that a run shows what pushdown changes in the plans.
+PLAN_SCENARIOS = {*PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
+
+# Every pushed solve: one shuffle of the samples by chunk, which the chunk summaries reuse, and
+# one narrow read of the channel data for the series boundaries. The count guards keep the bounds
+# from holding because no solve query was detected.
+_PUSHED_PLAN = [
+    PlanInvariant("solve.count", ">=", 1),
+    PlanInvariant("chunk.count", ">=", 1),
+    PlanInvariant("chunk.max.chunk_shuffles", "<=", 1),
+    PlanInvariant("chunk.min.chunk_reuses", ">=", 1),
+    PlanInvariant("chunk.max.channel_narrow_scans", "<=", 1),
+]
+# Plan invariants of a scenario: bounds on keys of its `plan` map, per solve query (`solve.*`) or
+# per solve query with a chunk shuffle (`chunk.*`). A pushed channel is read once in full (and
+# narrowly); channels the solve also uses raw add a full read.
+_PLAN_INVARIANTS = {
+    "full_pushdown": [*_PUSHED_PLAN, PlanInvariant("solve.max.channel_full_scans", "<=", 2)],
+    "limits_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        # Every solve holds comparisons only: no pandas UDF.
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
+    ],
+    "limits_debounced_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+    ],
+}
+# By compute; both computes' plans show the same facts for these scenarios.
+PLAN_INVARIANTS = {"cluster": _PLAN_INVARIANTS, "serverless": _PLAN_INVARIANTS}
+# Whether a broken or unverifiable plan invariant fails the gate, by compute; otherwise it's a
+# warning. Turn a compute off while its plan facts are being worked out (e.g. a new runtime).
+PLAN_INVARIANTS_GATED = {"cluster": True, "serverless": True}
+
+# Report config of a scenario, by compute, merged per section after the compute's overrides and
+# before the run's (`report_config`); `None` removes a setting. With pushdown, most of the
+# resampled signals reach the pandas UDF at 1 Hz and the limits as intervals, so serverless
+# workers fit a trip's channels in one solve: the pushdown scenarios drop the compute's cap of 10
+# for Impulse's default.
+_PUSHDOWN = {"enable_pushdown": True}
+SCENARIO_CONFIG = {
+    "cluster": {s: {"query_engine": _PUSHDOWN} for s in PUSHDOWN_PAIRS},
+    "serverless": {
+        s: {"query_engine": {**_PUSHDOWN, "max_channels_per_batch": None}} for s in PUSHDOWN_PAIRS
+    },
+}
 
 # Scenarios per compute. Serverless skips `wide_report`: its workers run out of memory.
 COMPUTE_SCENARIOS = {
@@ -51,9 +128,15 @@ COMPUTE_SCENARIOS = {
 }
 
 # Container filters of a scenario, by compute, added to the compute's; without, all trips. Trip
-# 39 (4.35 h) runs the wide report's calculated channels out of executor memory.
+# 39 (4.35 h) runs the wide report's calculated channels out of executor memory; the limit
+# scenarios, on the same signals, skip it too, so that their raw signals fit one pandas UDF task
+# without pushdown (serverless excludes it for every scenario).
+_NOT_TRIP_39 = [{"column_name": "container_id", "comparator": "!=", "value": 39}]
 SCENARIO_FILTERS = {
-    "cluster": {"wide_report": [{"column_name": "container_id", "comparator": "!=", "value": 39}]},
+    "cluster": {
+        "wide_report": _NOT_TRIP_39,
+        **{s: _NOT_TRIP_39 for s in LIMITS_SCENARIOS},
+    },
     "serverless": {
         "python_udfs": [{"column_name": "container_id", "comparator": "<", "value": 30}]
     },
@@ -327,6 +410,27 @@ def _round(x):
     return float(f"{x:.6g}")
 
 
+def _varying_signals(signals):
+    """`WIDE_SIGNAL_COUNT` of the varying `signals`, evenly spaced over the sorted names."""
+    varying = [
+        s
+        for s in signals
+        if s["std"] and s["hi"] > s["lo"] and s["p90"] is not None and s["p90"] > s["p10"]
+    ]
+    n = min(WIDE_SIGNAL_COUNT, len(varying))
+    return [varying[i * len(varying) // n] for i in range(n)]
+
+
+def _pick(varying, n, offset=0):
+    """`n` of the `varying` signals, evenly spaced, from `offset`."""
+    return [varying[(offset + i * len(varying) // n) % len(varying)] for i in range(n)]
+
+
+def limit_signals(signals):
+    """The signals of the limit events: those of the wide report's limit section."""
+    return _pick(_varying_signals(signals), WIDE_THRESHOLD_SIGNALS)
+
+
 def build_wide_report(report, signals, max_channels=None):
     """Adds the wide report to `report`; `signals` as returned by `wide_signal_stats`.
 
@@ -337,17 +441,8 @@ def build_wide_report(report, signals, max_channels=None):
     chain_length = min(WIDE_CHAIN_LENGTH, (max_channels or WIDE_CHAIN_LENGTH + 1) - 1)
     query = report.get_db().query
     ch = lambda name: query.channel(channel_name=name)
-    varying = [
-        s
-        for s in signals
-        if s["std"] and s["hi"] > s["lo"] and s["p90"] is not None and s["p90"] > s["p10"]
-    ]
-    # WIDE_SIGNAL_COUNT of the varying signals, evenly spaced over the sorted names.
-    n = min(WIDE_SIGNAL_COUNT, len(varying))
-    varying = [varying[i * len(varying) // n] for i in range(n)]
-    pick = lambda n, offset=0: [
-        varying[(offset + i * len(varying) // n) % len(varying)] for i in range(n)
-    ]
+    varying = _varying_signals(signals)
+    pick = lambda n, offset=0: _pick(varying, n, offset)
 
     trip = ContainerEvent(name="trip", desc="Whole trip")
     report.add_event(trip)
@@ -481,6 +576,33 @@ def build_wide_report(report, signals, max_channels=None):
         )
     )
     report.add_page(page)
+    return report
+
+
+def build_limits_report(report, signals, debounced=False):
+    """Adds limit events to `report`: each of the wide report's limit signals above its p90 and
+    below its p10; `signals` as returned by `wide_signal_stats`.
+
+    Only events, so a solve holds nothing but the limits. Raw comparisons are solved without the
+    pandas UDF with pushdown; `debounced` limits drop violations shorter than 0.5 s and merge
+    those less than 2 s apart, as limit toolboxes do, which keeps the UDF.
+    """
+    query = report.get_db().query
+    for i, s in enumerate(limit_signals(signals)):
+        signal = query.channel(channel_name=s["name"])
+        for side, expr in [
+            ("high", signal > _round(s["p90"])),
+            ("low", signal < _round(s["p10"])),
+        ]:
+            if debounced:
+                expr = expr.debounce(0.5 * US).merge_intervals(2 * US)
+            report.add_event(
+                BasicEvent(
+                    name=f"limit_{i:02d}_{side}",
+                    expr=expr,
+                    desc=f"{s['name']} {'above p90' if side == 'high' else 'below p10'}",
+                )
+            )
     return report
 
 

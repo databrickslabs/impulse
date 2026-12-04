@@ -14,8 +14,9 @@ title: Requirements
 - **Serverless jobs.** Every report runs as a serverless notebook job.
 - **Foundation Model API chat endpoints** for the assistant. The app uses the first available
   Claude Sonnet or GPT endpoint; each user can choose another chat model under Settings.
-- **Access from serverless compute to GitHub**, where report jobs download the pinned Impulse
-  wheel. Without it, see [Serverless without GitHub access](install.md#serverless-without-github-access).
+- **Access from serverless compute to PyPI**, or to a Python package repository set up for the
+  workspace. The Databricks Apps runtime installs the app's Python dependencies from it, and report
+  jobs install `lz4`, the only dependency of the Impulse wheel that comes with the app.
 
 ## Data
 
