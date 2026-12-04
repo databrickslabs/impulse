@@ -227,9 +227,9 @@ class MdfSignalsReader(DataSourceReader):
         )
         max_groups_per_partition = int(self.options.get("max_groups_per_partition", "64"))
         absolute_time = str(self.options.get("absolute_time", "false")).lower() == "true"
-        # partitioning: "group" (default, per-group/record-range) or "stripe"
-        # (Design B byte-offset stripes — reads each file once to build the map).
-        partitioning = str(self.options.get("partitioning", "group")).lower()
+        # partitioning: "stripe" (default, Design B byte-offset stripes — reads
+        # each file once to build the map) or "group" (per-group/record-range).
+        partitioning = str(self.options.get("partitioning", "stripe")).lower()
         stripe_target_mb = float(self.options.get("stripe_target_mb", "128"))
         # Absolute time needs float64 for the time columns.
         time_dtype = "float64" if absolute_time else str(self.options.get("time_dtype", "float64"))

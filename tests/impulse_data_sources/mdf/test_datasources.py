@@ -591,11 +591,26 @@ class TestDatasourcesEdgeCases:
             "impulse_data_sources.mdf.mdf4_reader.MDF4Reader.scan_channels_organized",
             _empty_scan,
         )
-        reader = MdfSignalsReader({"path": "/x", "files": "a.mf4"})
+        reader = MdfSignalsReader({"path": "/x", "files": "a.mf4", "partitioning": "group"})
         parts = reader.partitions()
         assert len(parts) == 1
         assert parts[0].value == "[]"
         assert list(reader.read(parts[0])) == []
+
+    def test_signals_default_partitioning_is_stripe(self, monkeypatch):
+        from impulse_data_sources.mdf.datasources import MdfSignalsReader
+
+        calls = []
+        monkeypatch.setattr(
+            "impulse_data_sources.mdf.datasources._resolve_file_list",
+            lambda _opts: ["/fake/a.mf4"],
+        )
+        monkeypatch.setattr(
+            "impulse_data_sources.mdf.bin_packer.plan_stripes_for_file",
+            lambda path, **kw: calls.append(path) or [],
+        )
+        MdfSignalsReader({"path": "/x", "files": "a.mf4"}).partitions()
+        assert calls == ["/fake/a.mf4"]
 
     def test_masters_empty_when_no_masters(self, monkeypatch):
         from impulse_data_sources.mdf.datasources import MdfMastersReader

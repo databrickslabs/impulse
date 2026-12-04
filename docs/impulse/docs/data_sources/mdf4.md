@@ -108,7 +108,7 @@ signals = (
 | option | default | meaning |
 | ------ | ------- | ------- |
 | `target_partition_mb` | `64` | target output size per Spark task |
-| `partitioning` | `group` | `group` (per-channel-group) or `stripe` (byte-offset; reads each file once to build a block map) |
+| `partitioning` | `stripe` | `stripe` (byte-offset; reads each file once to build a block map) or `group` (per-channel-group) |
 | `stripe_target_mb` | `128` | compressed bytes per stripe (stripe mode) |
 | `max_groups_per_partition` | `64` | cap on small groups coalesced into one task |
 | `time_dtype` / `value_dtype` | `float64` | `float32` halves a column's on-disk size |
@@ -487,7 +487,7 @@ Package path: `src/impulse_data_sources/mdf/`
 ### Dependencies
 
 - **Runtime:** `numpy`, `pyarrow` (`pyspark` is provided by the Databricks runtime).
-- **Tests:** `pytest`, `asammdf` (dev/test dependency only — synthesises small MDF4
+- **Tests:** `pytest`, `asammdf` (dev dependency only — synthesises small MDF4
   files on the fly).
 
 ### Acknowledgments

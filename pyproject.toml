@@ -53,10 +53,7 @@ dev = [
     "pytest-xdist==3.6.1",
     "ruff==0.9.10",
     "setuptools==75.8.2",
-    "black==26.3.1"
-]
-# Test-only deps (not installed with the published wheel or local-dev extras).
-test = [
+    "black==26.3.1",
     "asammdf==8.8.32",
 ]
 

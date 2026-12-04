@@ -10,7 +10,7 @@ endif
 # Ensure that build-system requires are hash-verified when building.
 export UV_BUILD_CONSTRAINT := .build-constraints.txt
 
-UV_RUN := uv run --exact --all-extras --group test
+UV_RUN := uv run --exact --all-extras
 
 # Path(s) passed to pytest. Defaults to the whole suite; CI overrides this to run a
 # single component's tests in parallel, e.g. `make test TEST_PATH=tests/impulse_query_engine`.
@@ -28,7 +28,7 @@ clean:
 	find . -name '__pycache__' -print0 | xargs -0 rm -fr
 
 dev:
-	uv sync --all-extras --group test
+	uv sync --all-extras
 
 lint:
 	$(UV_RUN) black --check src/ tests/
