@@ -16,9 +16,16 @@ The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this f
 | `container_filter` | `e2e_container_filter` | Baseline report on (`experiment_1` or `experiment_2`) and longer than 30 minutes; must equal those containers' `rpm_histogram` rows, with the containers selected independently in SQL |
 | `events` | `e2e_events` | Points-in-time, sequence and 5-minute window events with point values and window statistics; point events have zero length; windows tile each container without gaps or overlaps; each slow_down has one value per channel, with speed at most 100 |
 | `pushdown` | `e2e_pushdown` | A report of `resample` expressions (calculated channels, one channel at two rates, an event condition, a histogram next to a raw-channel event, a `diff` above a resample, and a channel also used raw) runs without Spark pushdown, with it, and with it on small chunks; the pushdown runs log a pushdown plan with both rates and solve the calculated channels without the pandas UDF, and their gold tables equal the run without pushdown; the calculated channels lie on their 1 s or 5 s grid |
+| `fleet_setup` | `e2e_fleet_setup` | Checks that the [fleet data](#fleet-data) is the benchmark's dataset; the `fleet_*` tests follow it |
+| `fleet_report` | `e2e_fleet_report` | The benchmark's mixed report without pushdown, plus an oracle page (raw signal statistics, a gas pedal histogram) that must equal plain Spark; event invariants. Fingerprint `fleet_report` |
+| `fleet_pushdown` | `e2e_fleet_pushdown` | The same report with Spark pushdown and default batching. Fingerprint `fleet_report` |
+| `fleet_limits_raw` | `e2e_fleet_limits` | The benchmark's 120 limit events without pushdown; they must equal plain Spark. Fingerprint `fleet_limits_raw` |
+| `fleet_limits_debounced` | `e2e_fleet_limits` | The same limits, debounced and merged. Fingerprint `fleet_limits_debounced` |
+| `fleet_limits_pushdown` | `e2e_fleet_limits_pushdown` | Both with Spark pushdown; the same checks |
+| `fleet_udfs` | `e2e_fleet_udfs` | The benchmark's Python UDF report on 5 trips; for 2 trips, a UDF event and channel must equal the UDFs run in pandas. Fingerprint `fleet_udfs` |
 | `teardown` | `teardown` | Drops the schema; runs only if all tests passed, otherwise it ends as upstream failed, which fails the job run |
 
-Shared code (report config, baseline report, comparison) is in `e2e_utils.py`. When a test fails, its schema is kept for debugging.
+Shared code (report config, baseline report, comparison) is in `e2e_utils.py`; the fleet tests' in `fleet_utils.py` and `fleet_limits.py`, and `fingerprints.py` (shared with the benchmark). When a test fails, its schema is kept for debugging.
 
 ## Running
 
@@ -36,15 +43,21 @@ The reports read the silver tables in `<source_catalog>.<source_schema>` (bundle
 
 `expected/containers.csv` lists the MF4 file (`experiment_id` folder and `filename`) behind each container id. Use it to rebuild the silver layer from scratch with the accelerator. If the rebuild assigns different container ids, refresh the expected files.
 
+### Fleet data
+
+The `fleet_*` tests run the benchmark's reports (`benchmark/benchmark_report.py`) on 8 trips of the [benchmark's dataset](#re-creating-the-benchmark-dataset) (`FLEET_CONTAINERS` in `fleet_utils.py`, ~4 % of the samples). Unlike the MF4 data, it has epoch-µs timestamps, ~50 channels per trip at different rates, and channels missing in some trips.
+
 ## Expected results
 
 `expected/<test>/<table>.csv` holds the expected gold rows of a test (without `_` bookkeeping columns). `incremental` and `container_filter` reuse `expected/rpm_histogram/`; `incremental_updates` compares with full reference runs instead of expected files. `pushdown` also compares with a reference run without pushdown, and has no expected file for `calculated_channel_fact` (too many rows).
 
-To refresh them after an intended change, run the job. On a mismatch, the test uploads its actual rows as CSV to `<bundle root>/actual/<test>/` and logs the path. Review them, then copy them into `expected/`.
+The fleet tests compare fingerprints instead of rows: `expected/fleet/<name>.json` holds each gold table's row count, column sums (within a relative 1e-9) and `rows_hash` (exact; see [Metrics](#metrics)).
+
+To refresh them after an intended change, run the job. On a mismatch, the test uploads its actual rows as CSV to `<bundle root>/actual/<test>/` and logs the path. Review them, then copy them into `expected/`. A fleet test uploads its actual fingerprint (`<prefix>.json`) and its smaller gold tables.
 
 ## Adding a test
 
-Add a notebook `e2e_<name>.py` that builds a report with `config(p)` and `new_report(...)` from `e2e_utils`, runs it, and calls `check(p, table, gold(p, table))`. Add a task `<name>` to the job and to the `depends_on` of `teardown`. The first run fails and uploads the actual rows; review them and save them as `expected/<name>/`.
+Add a notebook `e2e_<name>.py` that builds a report with `config(p)` and `new_report(...)` from `e2e_utils`, runs it, and calls `check(p, table, gold(p, table))`. Add a task `<name>` to the job and to the `depends_on` of `teardown`. The first run fails and uploads the actual rows; review them and save them as `expected/<name>/`. A fleet test uses `fleet_report(...)` and `check_fingerprint(p, prefix, name)` instead, and depends on `fleet_setup`.
 
 ## Performance benchmark
 
@@ -180,7 +193,7 @@ The benchmark reads `<source_catalog>.<bench_source_schema>` (`impulse_testing_c
           (SELECT count(*) FROM impulse_testing_catalog.impulse_renumics.channels)
    ```
 
-   The benchmark's `setup` task also checks the number of containers and samples, and a checksum of every container's id, channel count and sample count (constants in `bench_setup.py`). This keeps data derived from the dataset out of the repository. If a rebuild assigns other container ids or counts, `setup` fails and prints the actual rows. Review them, update the constants, and bump `BENCHMARK_VERSION`, since the old baseline no longer applies.
+   The benchmark's `setup` task also checks the number of containers and samples, and a checksum of every container's id, channel count and sample count (constants in `fleet_utils.py`; the e2e job's `fleet_setup` checks them too). This keeps data derived from the dataset out of the repository. If a rebuild assigns other container ids or counts, `setup` fails and prints the actual rows. Review them, update the constants, and bump `BENCHMARK_VERSION`, since the old baseline no longer applies.
 6. **Grant the CI service principal read access:**
 
    ```sql

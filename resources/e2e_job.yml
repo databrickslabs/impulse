@@ -16,6 +16,8 @@ resources:
               schema: e2e_{{job.run_id}}
               source_catalog: ${var.source_catalog}
               source_schema: ${var.source_schema}
+              # The benchmark's dataset, read by the fleet_* tests.
+              fleet_source_schema: ${var.bench_source_schema}
               # Each test writes its tables with this prefix and reads expected/<prefix>/.
               prefix: "{{task.name}}"
               expected_dir: ${workspace.file_path}/tests/e2e/expected
@@ -64,6 +66,50 @@ resources:
           depends_on: [{task_key: setup}]
           notebook_task: {notebook_path: ../tests/e2e/e2e_pushdown.py, base_parameters: *params}
 
+        # The fleet tests, on the benchmark's dataset.
+        - task_key: fleet_setup
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_setup.py, base_parameters: *params}
+
+        - task_key: fleet_report
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_report.py, base_parameters: *params}
+
+        - task_key: fleet_pushdown
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_pushdown.py, base_parameters: *params}
+
+        # Both run e2e_fleet_limits, which picks the variant by task name.
+        - task_key: fleet_limits_raw
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_limits.py, base_parameters: *params}
+
+        - task_key: fleet_limits_debounced
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_limits.py, base_parameters: *params}
+
+        - task_key: fleet_limits_pushdown
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_limits_pushdown.py, base_parameters: *params}
+
+        - task_key: fleet_udfs
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_setup}]
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_udfs.py, base_parameters: *params}
+
         # Runs only when all tests passed. Otherwise it ends as "upstream failed", which fails
         # the job run, and the schema is kept for debugging.
         - task_key: teardown
@@ -77,6 +123,12 @@ resources:
             - {task_key: incremental_updates}
             - {task_key: events}
             - {task_key: pushdown}
+            - {task_key: fleet_report}
+            - {task_key: fleet_pushdown}
+            - {task_key: fleet_limits_raw}
+            - {task_key: fleet_limits_debounced}
+            - {task_key: fleet_limits_pushdown}
+            - {task_key: fleet_udfs}
           notebook_task: {notebook_path: ../tests/e2e/teardown.py, base_parameters: *params}
 
       environments:
