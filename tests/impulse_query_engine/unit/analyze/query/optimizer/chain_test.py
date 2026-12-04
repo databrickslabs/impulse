@@ -141,6 +141,19 @@ class TestAcceptance:
         # Its rows are intervals, not samples (emits_result_rows).
         assert Classifier(_RULES)((_X > 1) * 2.0) is None
 
+    def test_chunk_local_link_needs_its_source_in_order(self):
+        # The condition joins the rows of each chunk, so its source must keep the order.
+        class _Unordered(ResamplePushdownRule):
+            def emits_in_order(self, pushdown):
+                return False
+
+        unordered = _Unordered()
+        expr = _X.resample(2) > 1
+        pushdown = Classifier([unordered, ConditionPushdownRule()])(expr)
+        assert pushdown.chain[0].rule is unordered
+        assert not _accepted(expr, pushdown, _LONG)
+        assert _accepted(expr, Classifier(_RULES)(expr), _LONG)
+
 
 @pytest.mark.parametrize("service", ["n", "last", "block", "block_end"])
 def test_chunk_by_chunk_hooks_see_only_their_chunk(spark, service):

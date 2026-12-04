@@ -195,6 +195,39 @@ class Pushdown:
 Operand = Callable[[Any], "TimeSeriesSelector | Pushdown | None"]
 
 
+@dataclass(frozen=True, eq=False)
+class SeriesInput:
+    """How a rule reads a series operand: the channel itself, or a pushdown's rows.
+
+    Attributes
+    ----------
+    selector : TimeSeriesSelector
+        The channel whose rows the rule's result ships on.
+    consumed : tuple of TimeSeriesSelector
+        The selector occurrences the operand covers, for the rule's ``consumed``.
+    sources : tuple of Pushdown
+        The pushdown the rule computes on (a chain's source), or empty for the channel.
+    """
+
+    selector: TimeSeriesSelector
+    consumed: tuple[TimeSeriesSelector, ...]
+    sources: tuple[Pushdown, ...]
+
+
+def series_input(classified: TimeSeriesSelector | Pushdown | None) -> SeriesInput | None:
+    """The series an operand classified as *classified* gives a rule, or ``None``.
+
+    A channel is read as its samples; a pushdown whose derived rows are its result's
+    samples (:meth:`PushdownRule.emits_result_rows`) is read as the source of a chain.
+    Other operands are not series a rule can compute on in Spark.
+    """
+    if isinstance(classified, TimeSeriesSelector):
+        return SeriesInput(classified, (classified,), ())
+    if isinstance(classified, Pushdown) and classified.rule.emits_result_rows(classified):
+        return SeriesInput(classified.selector, classified.consumed, (classified,))
+    return None
+
+
 class PushdownRule(abc.ABC):
     """Recognizes a subtree and computes it in Spark ahead of the pandas UDF.
 
@@ -335,6 +368,17 @@ class PushdownRule(abc.ABC):
 
     def has_step(self, pushdown: Pushdown) -> bool:
         """Whether *pushdown* can run as a row-local :meth:`step` on its source's rows."""
+        return False
+
+    def emits_in_order(self, pushdown: Pushdown) -> bool:
+        """Whether *pushdown*'s rows keep the series order, chunk by chunk.
+
+        As a producer: the rows its samples emit follow each other in series order,
+        and the rows of a chunk precede those of the next.  As a step: it keeps the
+        order of the rows it is given.  A chunk-local last link
+        (:attr:`chunk_local`) needs every link below it to keep the order, as it
+        joins the rows of each chunk.  Default ``False``.
+        """
         return False
 
     def step(self, pushdown: Pushdown, rows: Column, ctx: StepContext) -> Column:

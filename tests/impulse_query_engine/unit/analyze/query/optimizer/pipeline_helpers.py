@@ -23,6 +23,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     SeriesContext,
     StepContext,
     apply_pushdowns,
+    series_input,
 )
 from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 from impulse_query_engine.model.series.sample_series import SampleSeries
@@ -157,6 +158,9 @@ class _SampleRows:
     def emits_result_rows(self, pushdown):
         return True
 
+    def emits_in_order(self, pushdown):
+        return True
+
 
 class DiffRule(_SampleRows, PushdownRule):
     """Test-only ``channel.diff()``: the value change within a block, 0 at block starts."""
@@ -207,15 +211,13 @@ class ScaleRule(_SampleRows, PushdownRule):
         ):
             return None
         series, factor = node.args
-        source = operand(series)
-        if (
-            isinstance(factor, bool)
-            or not isinstance(factor, (int, float))
-            or not isinstance(source, Pushdown)
-            or not source.rule.emits_result_rows(source)
-        ):
+        source = series_input(operand(series))
+        # A step only: it computes on a source's rows, never on a channel's samples.
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)):
             return None
-        return self.pushdown(source, float(factor))
+        if source is None or not source.sources:
+            return None
+        return self.pushdown(source.sources[0], float(factor))
 
     def has_step(self, pushdown):
         return True

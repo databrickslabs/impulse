@@ -15,7 +15,6 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     SeriesType,
     TimeSeriesExpression,
     TimeSeriesOp,
-    TimeSeriesSelector,
 )
 from impulse_query_engine.model.series.intervals import Intervals
 
@@ -27,6 +26,7 @@ from .pushdown import (
     PushdownContext,
     PushdownRule,
     real_scalar,
+    series_input,
 )
 
 if TYPE_CHECKING:
@@ -94,23 +94,21 @@ class ConditionPushdownRule(PushdownRule):
         if comparison is None:
             return None
         series, op, threshold = comparison
-        classified = operand(series)
-        if isinstance(classified, TimeSeriesSelector):
-            selector, consumed, sources = classified, (classified,), ()
-        elif isinstance(classified, Pushdown) and classified.rule.emits_result_rows(classified):
-            # Computed on the source's rows (step).
-            selector, consumed, sources = classified.selector, classified.consumed, (classified,)
-        else:
-            return None
-        if selector.series_type is not SeriesType.CONTINUOUS:
+        # The channel's samples, or a source's rows (computed by the step).
+        source = series_input(operand(series))
+        if source is None or source.selector.series_type is not SeriesType.CONTINUOUS:
             return None
         return Pushdown(
             rule=self,
-            selector=selector,
+            selector=source.selector,
             # The alias flag is part of the variant key: the selector id ignores it.
-            params=((_OP, op), (_THRESHOLD, threshold), (_ALIAS, bool(selector.uses_alias))),
-            consumed=consumed,
-            sources=sources,
+            params=(
+                (_OP, op),
+                (_THRESHOLD, threshold),
+                (_ALIAS, bool(source.selector.uses_alias)),
+            ),
+            consumed=source.consumed,
+            sources=source.sources,
         )
 
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
@@ -206,6 +204,10 @@ class ConditionPushdownRule(PushdownRule):
     def emits_result_rows(self, pushdown: Pushdown) -> bool:
         # Intervals, not samples.
         return False
+
+    def emits_in_order(self, pushdown: Pushdown) -> bool:
+        # Pieces end at their last sample; the step only drops rows.
+        return True
 
     def has_native_value(self, pushdown: Pushdown) -> bool:
         return True

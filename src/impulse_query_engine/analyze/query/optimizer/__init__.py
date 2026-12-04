@@ -27,6 +27,8 @@ from .pushdown import (
     Pushdown,
     PushdownContext,
     PushdownRule,
+    SeriesInput,
+    series_input,
 )
 from .query_optimizer import QueryOptimizer, builtin_rules, default_rules
 from .resample_rule import ResamplePushdownRule
@@ -55,6 +57,7 @@ __all__ = [
     "RunBreak",
     "Sample",
     "SeriesContext",
+    "SeriesInput",
     "SeriesPipeline",
     "StepContext",
     "apply_pushdowns",
@@ -62,5 +65,6 @@ __all__ = [
     "default_rules",
     "finish_rows",
     "finishing_rules",
+    "series_input",
     "series_order",
 ]

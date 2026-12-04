@@ -206,12 +206,12 @@ def _partition(
     ordered: _Groups = []
     per_sample: _Groups = []
     for rule, variants in groups:
-        split: tuple[dict[int, Pushdown], dict[int, Pushdown]] = ({}, {})
-        for vid, p in variants.items():
-            split[0 if rule.ordered or _may_emit_nothing(p) else 1][vid] = p
-        for target, chosen in zip((ordered, per_sample), split, strict=True):
-            if chosen:
-                target.append((rule, chosen))
+        in_order = {vid: p for vid, p in variants.items() if rule.ordered or _may_emit_nothing(p)}
+        rest = {vid: p for vid, p in variants.items() if vid not in in_order}
+        if in_order:
+            ordered.append((rule, in_order))
+        if rest:
+            per_sample.append((rule, rest))
     return ordered, per_sample
 
 
@@ -967,9 +967,9 @@ def _emit(
     if chained:
         # Emitted once, as a column: each chained variant's steps read it.
         df = df.withColumn(_EMITTED, elements)
-        emitted = F.col(_EMITTED)
-        elements = _per_variant(chained, lambda p: _stepped(p, emitted, has_factor)).otherwise(
-            emitted
+        shared = F.col(_EMITTED)
+        elements = _per_variant(chained, lambda p: _stepped(p, shared, has_factor)).otherwise(
+            shared
         )
     original = F.lit(False) if raw is None else raw
     if raw is not None:

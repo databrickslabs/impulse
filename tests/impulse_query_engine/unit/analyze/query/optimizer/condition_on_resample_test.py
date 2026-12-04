@@ -143,13 +143,15 @@ def test_nan_tends(spark, chunk_rows):
         _assert_parity(_evaluate(spark, expr, series, T.DoubleType(), chunk_rows=chunk_rows))
 
 
-def _spark_only(spark, expr, series_by_cid, time_type):
+def _spark_only(spark, expr, series_by_cid, time_type, chunk_rows=None):
     """The rows Spark ships for *expr*, without evaluating it in pandas."""
     plan = QueryOptimizer().optimize([expr.alias("x")], PushdownContext(time_type, time_type))
     df, variants = channel_rows(
         spark, {(cid, _CH, 1): s for cid, s in series_by_cid.items()}, time_type
     )
-    shipped = apply_pushdowns(df, variants, plan, CONFIG, include_raw=False)
+    shipped = apply_pushdowns(
+        df, variants, plan, CONFIG, include_raw=False, chunk_rows=chunk_rows or CHUNK_ROWS
+    )
     return finish_rows(shipped, plan, CONFIG).collect()
 
 
@@ -166,8 +168,9 @@ def test_block_without_a_finite_tend_fails_like_pandas(spark):
 
 
 @pytest.mark.filterwarnings("ignore:All-NaN slice encountered:RuntimeWarning")
+@pytest.mark.parametrize("chunk_rows", [None, 1, 2])
 @pytest.mark.parametrize("name", list(_TIME_CASES))
-def test_null_and_nan_times(spark, name):
+def test_null_and_nan_times(spark, name, chunk_rows):
     # The resample cannot place a sample without a tstart on its grid.  Where pandas
     # gets a result, Spark gets the same or fails, never other intervals.  (Where
     # pandas fails, the resample on its own still gets a result in Spark.)
@@ -178,11 +181,11 @@ def test_null_and_nan_times(spark, name):
     except ValueError:
         pytest.skip("pandas cannot resample these samples")
     try:
-        _spark_only(spark, expr, series, T.DoubleType())
+        _spark_only(spark, expr, series, T.DoubleType(), chunk_rows)
     except Exception as error:  # pylint: disable=broad-except
         assert "resample:" in str(error)
         return
-    _assert_parity(_evaluate(spark, expr, series, T.DoubleType()), name)
+    _assert_parity(_evaluate(spark, expr, series, T.DoubleType(), chunk_rows), name)
 
 
 @pytest.mark.parametrize("chunk_rows", [None, 7])
@@ -217,8 +220,44 @@ def test_unit_conversion_before_the_comparison(spark, factor):
     outcome = _evaluate(spark, aliased.resample(2) > 3, series, factor=factor)
     _assert_parity(outcome)
     if factor == 3.6:
-        # The grid points 0 and 2 hold 2.0 and 0.5: only 2.0 exceeds 3 once converted.
+        # The grid points 0 and 2 hold 1.0 and 0.5: only 1.0 exceeds 3 once converted.
         assert outcome.native[1] == [[0.0, 2.0]]
+
+
+def test_aliased_and_physical_comparisons_of_one_channel(spark):
+    # One channel, two chained variants: only the aliased one compares converted values,
+    # in the step and chunk by chunk.
+    aliased = _channel(uses_alias=True)
+    series = {1: ([0, 1, 2, 3], [1, 2, 3, 4], [1.0, 2.0, 0.5, 3.0])}
+    exprs = [aliased.resample(2) > 3, _X.resample(2) > 3]
+    converted, physical = _evaluate_all(spark, exprs, series, chunk_rows=1, factor=3.6)
+    _assert_parity(converted, "aliased")
+    _assert_parity(physical, "physical")
+    assert converted.native[1] == [[0.0, 2.0]]
+    assert physical.native[1] == []
+
+
+@pytest.mark.parametrize("chunk_rows", [None, 3])
+def test_resample_and_its_comparison_in_one_solve(spark, chunk_rows):
+    # One producer for both: the resample ships its rows unchanged, the comparison on it
+    # its intervals; the UDF decodes both from one pass.
+    rng = np.random.default_rng(61)
+    series = {cid: random_series(rng, 40) for cid in range(3)}
+    exprs = [_X.resample(2), _X.resample(2) > 1]
+    resampled, compared = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
+    ((rule, variants),) = resampled.plan.variants_by_producer()
+    assert rule.name == "resample" and len(variants) == 2
+    assert resampled.expected.keys() == resampled.decoded.keys() == compared.decoded.keys()
+    for cid, expected in resampled.expected.items():
+        actual = resampled.decoded[cid]
+        assert isinstance(actual, SampleSeries) and len(actual) == len(expected), cid
+        nptest.assert_array_equal(actual.tstarts, expected.tstarts)
+        nptest.assert_array_equal(actual.tends, expected.tends)
+        nptest.assert_array_equal(actual.values, expected.values)
+        intervals, pandas = compared.decoded[cid], compared.expected[cid]
+        assert isinstance(intervals, Intervals) and len(intervals) == len(pandas), cid
+        nptest.assert_array_equal(intervals.tstarts, pandas.tstarts)
+        nptest.assert_array_equal(intervals.tends, pandas.tends)
 
 
 def test_plain_and_resampled_comparisons_of_one_channel(spark):

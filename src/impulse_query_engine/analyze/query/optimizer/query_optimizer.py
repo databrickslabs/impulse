@@ -123,7 +123,8 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
 
     The pipeline computes chains on one channel (:attr:`Pushdown.chain`): the
     producer's pass, with the row-local steps of the links above it applied to its
-    rows; only the last link may finish them.
+    rows; only the last link may finish them.  A chunk-local last link joins rows
+    chunk by chunk, so the links below it must keep the series order.
     """
     chain = pushdown.chain
     if chain is None:
@@ -136,6 +137,9 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     if not all(link.rule.has_step(link) for link in chain[1:]):
         return False
     if any(link.rule.finishes for link in chain[:-1]):
+        return False
+    staged = len(chain) > 1 and chain[-1].rule.chunk_local
+    if staged and not all(link.rule.emits_in_order(link) for link in chain[:-1]):
         return False
     return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
         node, pushdown

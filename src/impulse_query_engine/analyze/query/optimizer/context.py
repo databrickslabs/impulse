@@ -140,7 +140,9 @@ class SeriesContext:
     Every series is one channel's samples of one variant, ordered by
     ``(tstart, tend, value)``; all variants of a channel have the same samples.
     Rules running in series order (``ordered``) see neighbours, runs and series
-    facts; per-sample rules see only the sample.
+    facts; per-sample rules see only the sample.  Chunk by chunk (``chunk_local``),
+    the "samples" are the rows another pushdown emitted for the variant, and only
+    the chunk's own rows are visible.
 
     Parameters
     ----------
@@ -325,9 +327,11 @@ class SeriesContext:
     def in_chunk(self) -> WindowSpec:
         """Window over the sample's chunk in series order, for local neighbour access.
 
-        Chunks are consecutive slices of a channel, the same for all its series;
-        use :attr:`prev`, :attr:`next` and runs for anything that must see across
-        chunk boundaries.
+        Chunks are consecutive slices of a channel, the same for all its series.  In
+        the ordered pass, use :attr:`prev`, :attr:`next` and runs for anything that
+        must see across chunk boundaries; chunk by chunk (``chunk_local``), nothing
+        crosses them: ``prev`` and ``next`` are null at the chunk's edges and runs are
+        not available.
         """
         self._require_ordered("in_chunk")
         return Window.partitionBy(*self._key, CHUNK).orderBy(*self._order)
