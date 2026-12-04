@@ -20,7 +20,7 @@ import math
 
 import benchmark_udfs as udfs
 import numpy as np
-from benchmark_plans import PlanInvariant
+from benchmark_plans import PlanInvariant, check
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesExpression
 from impulse_query_engine.analyze.query.aggregations.custom_statistic import (
     CrossChannelStatistic,
@@ -85,6 +85,9 @@ PUSHDOWN_PAIRS = {
     "limits_resampled_pushdown": "limits_resampled",
 }
 
+# Scenarios whose gated metrics `compare` checks against the baseline: the longer scenarios.
+GATED_SCENARIOS = {"wide_report", "python_udfs", *PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
+
 # Scenarios whose executed plans are collected (`benchmark_plans`): the pushdown scenarios and their
 # pairs, so that a run shows what pushdown changes in the plans.
 PLAN_SCENARIOS = {*PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
@@ -123,6 +126,16 @@ _PLAN_INVARIANTS = {
 }
 # By compute; both computes' plans show the same facts for these scenarios.
 PLAN_INVARIANTS = {"cluster": _PLAN_INVARIANTS, "serverless": _PLAN_INVARIANTS}
+
+
+def broken_invariants(scenario, compute, plan):
+    """The messages of *scenario*'s broken or unverifiable plan invariants on *compute*, given its
+    `plan` map; `None` if it declares none. Shared by `run_benchmark` (the `plan_broken` column)
+    and `compare` (the gate), so that both judge alike."""
+    invariants = PLAN_INVARIANTS[compute].get(scenario)
+    return check(invariants, plan) if invariants else None
+
+
 # Whether a broken or unverifiable plan invariant fails the gate, by compute; otherwise it's a
 # warning. Turn a compute off while its plan facts are being worked out (e.g. a new runtime).
 PLAN_INVARIANTS_GATED = {"cluster": True, "serverless": True}
