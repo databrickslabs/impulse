@@ -377,7 +377,7 @@
         "  p.impulse_version, p.benchmark_version, p.compute_kind, p.config_overrides,\n",
         "  concat(p.scenario, ' vs ', p.reference) AS pair,\n",
         "  f.wall_s / p.wall_s AS wall_speedup, f.task_s / p.task_s AS task_time_speedup,\n",
-        "  CASE WHEN size(p.hashes) = 0 THEN 'no rows_hash' WHEN p.hashes = f.hashes THEN 'identical'\n",
+        "  CASE WHEN coalesce(size(p.hashes), -1) <= 0 THEN 'no rows_hash' WHEN p.hashes = f.hashes THEN 'identical'\n",
         "    ELSE 'different' END AS gold_tables,\n",
         "  p.solve_queries, p.max_channel_scans, p.max_python_udf_ops,\n",
         "  p.plan['chunk.max.chunk_shuffles'] AS chunk_shuffles,\n",
@@ -407,7 +407,7 @@
               "lines": [
                 "## Latest run\n",
                 "\n",
-                "Compared with the median of the last 5 passing runs on `main`. Tiles show the largest change of `full`, `full_pushdown`, `wide_report` and `python_udfs`. Green: below half the limit, yellow: below the limit, red: above it.\n"
+                "Compared with the median of the last 5 passing runs on `main`. Tiles show the largest change among the gated scenarios. Green: below half the limit, yellow: below the limit, red: above it.\n"
               ]
             }
           },
@@ -1926,6 +1926,18 @@
                       },
                       {
                         "value": "python_udfs"
+                      },
+                      {
+                        "value": "limits"
+                      },
+                      {
+                        "value": "limits_pushdown"
+                      },
+                      {
+                        "value": "limits_debounced"
+                      },
+                      {
+                        "value": "limits_debounced_pushdown"
                       }
                     ]
                   }
@@ -2019,6 +2031,22 @@
                       {
                         "value": "incremental_delta",
                         "color": "#99DDB4"
+                      },
+                      {
+                        "value": "limits",
+                        "color": "#5F8DCC"
+                      },
+                      {
+                        "value": "limits_pushdown",
+                        "color": "#F2C14E"
+                      },
+                      {
+                        "value": "limits_debounced",
+                        "color": "#7D5BA6"
+                      },
+                      {
+                        "value": "limits_debounced_pushdown",
+                        "color": "#E07B39"
                       }
                     ]
                   },
@@ -2117,6 +2145,22 @@
                       {
                         "value": "incremental_delta",
                         "color": "#99DDB4"
+                      },
+                      {
+                        "value": "limits",
+                        "color": "#5F8DCC"
+                      },
+                      {
+                        "value": "limits_pushdown",
+                        "color": "#F2C14E"
+                      },
+                      {
+                        "value": "limits_debounced",
+                        "color": "#7D5BA6"
+                      },
+                      {
+                        "value": "limits_debounced_pushdown",
+                        "color": "#E07B39"
                       }
                     ]
                   },
@@ -2215,6 +2259,22 @@
                       {
                         "value": "incremental_delta",
                         "color": "#99DDB4"
+                      },
+                      {
+                        "value": "limits",
+                        "color": "#5F8DCC"
+                      },
+                      {
+                        "value": "limits_pushdown",
+                        "color": "#F2C14E"
+                      },
+                      {
+                        "value": "limits_debounced",
+                        "color": "#7D5BA6"
+                      },
+                      {
+                        "value": "limits_debounced_pushdown",
+                        "color": "#E07B39"
                       }
                     ]
                   },

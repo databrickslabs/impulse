@@ -34,15 +34,14 @@ import json
 import benchmark_udfs
 from bench_utils import RESULTS_SCHEMA, fingerprint, params, report_config, run_info, spark
 from benchmark_metrics import Measurement, PlanOptions, compute_kind
-from benchmark_plans import check
 from benchmark_report import (
     DELTA_CONTAINERS,
     FRESH_GOLD_SCENARIOS,
     GATED_SCENARIOS,
     LIMITS_SCENARIOS,
-    PLAN_INVARIANTS,
     PLAN_SCENARIOS,
     PUSHDOWN_PAIRS,
+    broken_invariants,
     SCENARIO_CONFIG,
     SCENARIO_FILTERS,
     TASKS,
@@ -127,11 +126,11 @@ def plan_options(scenario, cfg):
     return PlanOptions(channel_table=cfg["source"]["channels_uri"], capture_dir=capture)
 
 
-def broken_invariants(scenario, plan):
-    """The scenario's broken plan invariants, `; `-joined (empty if they hold); `None` if it
-    declares none."""
-    invariants = PLAN_INVARIANTS[compute_kind()].get(scenario)
-    return "; ".join(check(invariants, plan)) if invariants else None
+def plan_broken_column(scenario, plan):
+    """The `plan_broken` column: the broken plan invariants, `; `-joined (empty if they hold);
+    `None` if the scenario declares none."""
+    broken = broken_invariants(scenario, compute_kind(), plan)
+    return None if broken is None else "; ".join(broken)
 
 
 def record(scenario, status, metrics=None, error=None, prints=None, plan=None, plan_broken=None):
@@ -184,7 +183,7 @@ for scenario in scenarios:
         metrics,
         prints=prints,
         plan=measurement.plan,
-        plan_broken=broken_invariants(scenario, measurement.plan),
+        plan_broken=plan_broken_column(scenario, measurement.plan),
     )
     summary[scenario] = metrics
     print(scenario, json.dumps(metrics, indent=2))

@@ -30,7 +30,6 @@ import statistics
 import pyspark.sql.functions as F
 from bench_utils import params, spark
 from benchmark_metrics import GATED, METRICS, compute_kind
-from benchmark_plans import check
 from benchmark_plans import diff as plan_diff
 from benchmark_report import GATED_SCENARIOS as ALL_GATED_SCENARIOS
 from benchmark_report import (
@@ -39,6 +38,7 @@ from benchmark_report import (
     PLAN_INVARIANTS_GATED,
     PLAN_SCENARIOS,
     PUSHDOWN_PAIRS,
+    broken_invariants,
 )
 
 p = params()
@@ -107,7 +107,8 @@ def plan_findings(scenario, run, base):
     """The plan line of *scenario*'s run, its broken plan invariants, and its plan changes."""
     invariants = PLAN_INVARIANTS[compute_kind()].get(scenario, [])
     complete = run["plan_complete"] == 1
-    broken = [f"{scenario}: plan {message}" for message in check(invariants, run["plan"])]
+    messages = broken_invariants(scenario, compute_kind(), run["plan"]) or []
+    broken = [f"{scenario}: plan {message}" for message in messages]
     previous = base[0]["plan"] if base else None
     changed = plan_diff(run["plan"], previous) if previous is not None else []
     facts = [
