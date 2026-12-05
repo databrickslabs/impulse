@@ -5,7 +5,6 @@ import os
 import sys
 from importlib.metadata import version
 
-import pyspark.sql.functions as F
 from databricks.sdk.runtime import dbutils
 from pyspark.sql import types as T
 
@@ -14,6 +13,8 @@ sys.path.append(os.path.abspath(".."))
 from benchmark_metrics import METRICS, cluster_spec, is_serverless  # noqa: E402
 from benchmark_report import BENCHMARK_VERSION, MEASUREMENT_DIMENSIONS  # noqa: E402
 from e2e_utils import config, spark  # noqa: E402
+
+import fingerprints  # noqa: E402
 
 PARAMS = [
     "catalog",
@@ -148,51 +149,6 @@ def run_info(p):
     }
 
 
-# Gold tables whose values Spark aggregates in no fixed order, so they aren't bit-identical
-# between runs: no `rows_hash`.
-NONDETERMINISTIC_TABLES = {"calculated_channel_metrics"}
-# `rows_hash` is a sum modulo 2^52, so that it's exact as a double.
-ROWS_HASH_MODULUS = 2**52
-
-
-def _hashable(field):
-    if isinstance(field.dataType, T.MapType):  # Maps can't be hashed; their entries can.
-        return F.array_sort(F.map_entries(F.col(field.name)))
-    return F.col(field.name)
-
-
 def fingerprint(p):
-    """Row count and rounded sums of the numeric columns of each gold table, and an exact,
-    order-independent hash of its rows (`rows_hash`).
-
-    The sums skip ids, hashes and bookkeeping columns, as they differ between runs. They're in
-    double: sums of epoch-µs timestamps overflow a long. `rows_hash` sums the xxHash64 of each
-    row's columns, ids included, but no bookkeeping or `_hash` columns: equal if and only if the
-    rows are, bit for bit, apart from hash collisions.
-    """
-    result = {}
-    tables = spark.sql(f"SHOW TABLES IN {p.catalog}.{p.schema}").collect()
-    for name in sorted(t.tableName for t in tables if t.tableName.startswith(f"{p.prefix}_")):
-        df = spark.read.table(f"{p.catalog}.{p.schema}.{name}")
-        table = name.removeprefix(f"{p.prefix}_")
-        numeric = [
-            f.name
-            for f in df.schema.fields
-            if isinstance(f.dataType, T.NumericType)
-            and not f.name.startswith("_")
-            and not f.name.endswith(("_id", "_hash"))
-        ]
-        aggs = [F.count(F.lit(1)).alias("count")] + [
-            F.sum(F.when(~F.isnan(c), F.col(c).cast("double"))).alias(c) for c in numeric
-        ]
-        if table not in NONDETERMINISTIC_TABLES:
-            hashed = [
-                _hashable(f)
-                for f in df.schema.fields
-                if not f.name.startswith("_") and not f.name.endswith("_hash")
-            ]
-            row_hash = F.xxhash64(*hashed).cast("decimal(20,0)")
-            aggs.append(F.pmod(F.sum(row_hash), F.lit(ROWS_HASH_MODULUS)).alias("rows_hash"))
-        row = df.agg(*aggs).first().asDict()
-        result.update({f"{table}.{k}": float(v) for k, v in row.items() if v is not None})
-    return result
+    """The fingerprint of the scenario's gold tables (`fingerprints.fingerprint`)."""
+    return fingerprints.fingerprint(spark, p.catalog, p.schema, p.prefix)
