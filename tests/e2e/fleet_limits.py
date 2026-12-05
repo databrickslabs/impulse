@@ -35,7 +35,7 @@ def run_limits(p, prefixes, pushdown):
                 check()
             except AssertionError as e:
                 print(e)
-                failures.append(str(e).splitlines()[0])
+                failures.append((str(e) or repr(e)).splitlines()[0])
     assert not failures, "\n".join(failures)
 
 

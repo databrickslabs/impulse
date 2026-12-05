@@ -6,7 +6,7 @@
 # COMMAND ----------
 
 from e2e_utils import params
-from fleet_limits import run_limits
+from fleet_limits import VARIANTS, run_limits
 
 p = params()
-run_limits(p, {v: f"{p.prefix}_{v}" for v in ["raw", "debounced"]}, pushdown=True)
+run_limits(p, {v: f"{p.prefix}_{v}" for v in VARIANTS}, pushdown=True)

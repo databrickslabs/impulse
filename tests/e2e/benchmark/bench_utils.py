@@ -5,7 +5,6 @@ import os
 import sys
 from importlib.metadata import version
 
-import pyspark.sql.functions as F
 from databricks.sdk.runtime import dbutils
 from pyspark.sql import types as T
 

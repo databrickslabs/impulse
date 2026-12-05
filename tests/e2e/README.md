@@ -51,7 +51,7 @@ The `fleet_*` tests run the benchmark's reports (`benchmark/benchmark_report.py`
 
 `expected/<test>/<table>.csv` holds the expected gold rows of a test (without `_` bookkeeping columns). `incremental` and `container_filter` reuse `expected/rpm_histogram/`; `incremental_updates` compares with full reference runs instead of expected files. `pushdown` also compares with a reference run without pushdown, and has no expected file for `calculated_channel_fact` (too many rows).
 
-The fleet tests compare fingerprints instead of rows: `expected/fleet/<name>.json` holds each gold table's row count, column sums (within a relative 1e-9) and `rows_hash` (exact; see [Metrics](#metrics)).
+The fleet tests compare fingerprints instead of rows: `expected/fleet/<name>.json` holds each gold table's row count, column sums (within a relative 1e-9, absolute below 1) and `rows_hash` (exact; see [Metrics](#metrics)).
 
 To refresh them after an intended change, run the job. On a mismatch, the test uploads its actual rows as CSV to `<bundle root>/actual/<test>/` and logs the path. Review them, then copy them into `expected/`. A fleet test uploads its actual fingerprint (`<prefix>.json`) and its smaller gold tables.
 
@@ -116,7 +116,7 @@ Per scenario, on the job cluster:
 | `peak_executor_jvm_rss_bytes`, `peak_executor_jvm_heap_bytes`, `peak_executor_onheap_execution_bytes` | The executors' JVM memory peaks, same source |
 | `peak_driver_jvm_heap_bytes` | The driver's JVM heap peak (over the cluster's lifetime) |
 | `peak_driver_python_rss_bytes` | Peak memory of the notebook's Python process, where Impulse plans and collects (psutil, every second) |
-| `fingerprint` | Row count and sums of the numeric columns of each gold table, without ids and hashes, which differ per run. If it differs from the baseline's, `compare` warns: a faster run with other results isn't comparable. Also `<table>.rows_hash`, an exact hash of the rows that doesn't depend on their order: the sum of the xxHash64 of each row (ids included; bookkeeping and `_hash` columns left out), modulo 2^52. It's left out for `calculated_channel_metrics`, whose Spark aggregations aren't bit-identical between runs, and only compared between the scenarios of a pushdown pair of one run |
+| `fingerprint` | Row count and sums of the numeric columns of each gold table, without ids and hashes, which differ per run. If it differs from the baseline's, `compare` warns: a faster run with other results isn't comparable. Also `<table>.rows_hash`, an exact hash of the rows that doesn't depend on their order: the sum of the xxHash64 of each row (ids included; bookkeeping and `_hash` columns left out), modulo 2^52. It's left out for `calculated_channel_metrics`, whose Spark aggregations aren't bit-identical between runs, and compared between the scenarios of a pushdown pair of one run (the fleet e2e tests also compare it with their expected files) |
 
 Serverless has no Spark UI and no executor memory metrics. There, `num_queries`, `max_query_s`, `task_time_s`, `photon_task_time_s`, `read_bytes`, `read_rows`, `written_bytes`, `written_rows`, `spilled_bytes`, `num_tasks` and `failed_tasks` come from the query history of the task run, summed over the queries the scenario ran. `wall_s`, `peak_driver_python_rss_bytes` and `fingerprint` are measured as on the job cluster. A run fills the columns of its compute; the others stay empty.
 
