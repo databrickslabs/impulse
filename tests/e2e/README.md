@@ -4,7 +4,7 @@ Runs Impulse reports on Databricks serverless compute and compares the results w
 
 ## Job
 
-The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this folder. After `setup`, the tests run in parallel in one temporary schema `e2e_<run_id>`, each with its own table prefix (the task name).
+The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this folder. After `setup`, the tests run in one temporary schema `e2e_<run_id>`, each with its own table prefix (the task name). At most 4 run at a time, so that the job leaves serverless capacity to others, e.g. a benchmark run: they run in 4 lanes, each test after the previous one of its lane, whatever its result.
 
 | Task | Notebook | Checks |
 |---|---|---|
