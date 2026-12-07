@@ -379,6 +379,14 @@ excluded by ``container_filters`` that never yield a gold row), the loop would
 otherwise spin forever. ``run()`` detects the repeated batch, logs a warning
 naming the stuck containers, and stops (partial completion) rather than hanging.
 
+**Raises**:
+
+- `ValueError`: If the calculated-channel tables of this ``table_prefix`` hold another
+``channel_id`` type than the silver ``channel_id`` (string ids into tables with
+integer ids, or the other way round). Integer and long count as the same type.
+No gold table is written; use another ``table_prefix``, or drop those tables
+first.
+
 #### determine\_report
 
 ```python

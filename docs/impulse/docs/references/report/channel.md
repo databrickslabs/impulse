@@ -145,6 +145,12 @@ Both tables carry the configurable `table_prefix` (e.g. `{prefix}_calculated_cha
 [gold layer schema](../../data_model/gold_layer_event_normalized.md) for how they fit the star schema, and
 [incremental processing](./index.md#incremental-processing) for how definition changes are reprocessed.
 
+The calculated-channel tables of one `table_prefix` hold one `channel_id` type. A report whose silver
+`channel_id` type differs from the tables it would write to (string ids into tables with integer ids, or
+the other way round) fails with a `ValueError` before any gold table is written; integer and long count
+as the same type. To switch a report from integer to string channel ids, write it to a new `table_prefix`, or
+drop its calculated-channel tables first.
+
 ---
 
 ## Optional channel metrics table
