@@ -27,6 +27,8 @@ from impulse_query_engine.analyze.query.optimizer import (
     ResamplePushdownRule,
     SeriesPipeline,
     apply_pushdowns,
+    finish_rows,
+    producer_groups,
 )
 from impulse_query_engine.model.series.sample_series import SampleSeries
 from tests.conftest import spark
@@ -255,13 +257,84 @@ def test_chunks_scale_with_the_variants_of_a_channel(spark):
         spark, {(1, 1, 1): samples, (1, 1, 2): samples, (2, 1, 1): samples}
     )
     diff, probe = DiffRule(), ProbeRule("probe_value", lambda ctx: ctx.value)
-    rules = [(diff, {1: Classifier([diff])(_X.diff())}), (probe, {2: probe.pushdown(_X)})]
-    chunks = SeriesPipeline(rules, CONFIG, chunk_rows=4)._chunked(df, variants)
+    groups = producer_groups({1: Classifier([diff])(_X.diff()), 2: probe.pushdown(_X)})
+    chunks = SeriesPipeline(groups, CONFIG, chunk_rows=4)._chunked(df, variants)
     per_channel = chunks.groupBy("container_id", "channel_id").agg(
         F.countDistinct("_pd_chunk").alias("chunks"), F.count(F.lit(1)).alias("samples")
     )
     counts = {(r[0], r[1]): (r["chunks"], r["samples"]) for r in per_channel.collect()}
     assert counts == {(1, 1): (6, 12), (2, 1): (3, 12)}
+
+
+def _limits_on_resamples():
+    """Variants 1 to 3 on one resample (itself, an upper and a lower limit), 4 on another."""
+    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule()])
+    return {
+        1: classify(_X.resample(2)),
+        2: classify(_X.resample(2) > 1),
+        3: classify(_X.resample(2) <= 1),
+        4: classify(_X.resample(3) > 1),
+    }
+
+
+def test_chunks_scale_with_the_producers_of_a_channel(spark):
+    # The variants on one resample share one copy of the samples, so channel (1, 1) is
+    # chunked like a channel with one variant; channel (2, 1) has two producers.
+    samples = (list(range(12)), list(range(1, 13)), [1.0] * 12)
+    shipping = {(1, 1): (1, 2, 3), (2, 1): (1, 4), (3, 1): (2,)}
+    df, variants = channel_rows(
+        spark, {(*channel, vid): samples for channel, vids in shipping.items() for vid in vids}
+    )
+    groups = producer_groups(_limits_on_resamples())
+    assert [(g.id, sorted(g.variants)) for g in groups] == [(1, [1, 2, 3]), (4, [4])]
+    chunks = SeriesPipeline(groups, CONFIG, chunk_rows=4)._chunked(df, variants)
+    per_channel = chunks.groupBy("container_id", "channel_id").agg(
+        F.countDistinct("_pd_chunk").alias("chunks"), F.count(F.lit(1)).alias("samples")
+    )
+    counts = {(r[0], r[1]): (r["chunks"], r["samples"]) for r in per_channel.collect()}
+    assert counts == {(1, 1): (3, 12), (2, 1): (6, 12), (3, 1): (3, 12)}
+
+
+@pytest.mark.parametrize("chunk_rows", [None, 1, 5])
+def test_variants_of_a_shared_producer_ship_what_they_ship_alone(spark, chunk_rows):
+    # Each channel ships exactly its variants, with the rows the variant has when it is
+    # the only one of the solve, and one presence row if it ships a comparison.
+    rng = np.random.default_rng(23)
+    shipping = {(1, 1): (1, 2, 3), (2, 1): (1, 4), (3, 1): (2,), (4, 1): (2, 4), (5, 1): (1,)}
+    samples = {channel: random_series(rng, 40) for channel in shipping}
+    pushdowns = _limits_on_resamples()
+
+    def shipped(series, plan):
+        df, variants = channel_rows(spark, series)
+        rows = apply_pushdowns(
+            df, variants, plan, CONFIG, include_raw=False, chunk_rows=chunk_rows or CHUNK_ROWS
+        )
+        out = {}
+        for r in finish_rows(rows, plan, CONFIG).collect():
+            key = (r["container_id"], r["channel_id"], r[VARIANT_COL])
+            # As text: NaN values compare equal.
+            out.setdefault(key, []).append(str((r["tstart"], r["tend"], r["value"])))
+        return {key: sorted(rows) for key, rows in out.items()}
+
+    together = shipped(
+        {(*ch, vid): samples[ch] for ch, vids in shipping.items() for vid in vids},
+        plan_for(pushdowns),
+    )
+    presence = {key[:2]: rows for key, rows in together.items() if key[2] == PRESENCE_VARIANT}
+    # One presence row per channel shipping a comparison, on one producer or on two.
+    assert {ch: len(rows) for ch, rows in presence.items()} == {
+        (1, 1): 1,
+        (2, 1): 1,
+        (3, 1): 1,
+        (4, 1): 1,
+    }
+    expected = {}
+    for ch, vids in shipping.items():
+        for vid in vids:
+            alone = shipped({(*ch, vid): samples[ch]}, plan_for({vid: pushdowns[vid]}))
+            expected.update({k: v for k, v in alone.items() if k[2] != PRESENCE_VARIANT})
+    actual = {key: rows for key, rows in together.items() if key[2] != PRESENCE_VARIANT}
+    assert expected and actual == expected
 
 
 def test_samples_are_shuffled_once_per_channel(spark):
@@ -392,7 +465,8 @@ def test_series_without_a_finite_tend_is_still_chunked(spark):
     samples = ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [nan] * 6, [1.0] * 6)
     df, variants = channel_rows(spark, {(1, 1, 1): samples}, time_type=T.DoubleType())
     rule = DiffRule()
-    pipeline = SeriesPipeline([(rule, {1: Classifier([rule])(_X.diff())})], CONFIG, chunk_rows=2)
+    groups = producer_groups({1: Classifier([rule])(_X.diff())})
+    pipeline = SeriesPipeline(groups, CONFIG, chunk_rows=2)
     chunks = pipeline._chunked(df, variants)
     assert chunks.select("_pd_chunk").distinct().count() == 3
 

@@ -332,13 +332,10 @@ def block_end() -> Column
 class StepContext()
 ```
 
-What a rule's row-local :meth:`~.pushdown.PushdownRule.step` sees besides its rows.
+What a rule's row-local step sees besides its row.
 
-**Arguments**:
+The step is :meth:`~.pushdown.PushdownRule.step_keep` and
 
-- `converts` (`bool`): Whether the step computes on converted values (its rule's
-needs_factor, :meth:`~.pushdown.PushdownRule.needs_factor`) and the rows
-carry the channel's conversion factor (:data:`FACTOR_COL`).
 
 #### converted
 
@@ -346,7 +343,7 @@ carry the channel's conversion factor (:data:`FACTOR_COL`).
 def converted(value: Column) -> Column
 ```
 
-*value* (an emitted row's) as the UDF's cache converts the channel's values.
+*value* (a derived row's) as the UDF's cache converts the channel's values.
 
 Multiplied by the channel's conversion factor where the step's rule needs
 it (:meth:`~.pushdown.PushdownRule.needs_factor`), unless the factor is null

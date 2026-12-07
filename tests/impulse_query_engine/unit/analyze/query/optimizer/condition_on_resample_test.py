@@ -245,8 +245,8 @@ def test_resample_and_its_comparison_in_one_solve(spark, chunk_rows):
     series = {cid: random_series(rng, 40) for cid in range(3)}
     exprs = [_X.resample(2), _X.resample(2) > 1]
     resampled, compared = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
-    ((rule, variants),) = resampled.plan.variants_by_producer()
-    assert rule.name == "resample" and len(variants) == 2
+    (group,) = resampled.plan.producer_groups()
+    assert group.rule.name == "resample" and len(group.variants) == 2
     assert resampled.expected.keys() == resampled.decoded.keys() == compared.decoded.keys()
     for cid, expected in resampled.expected.items():
         actual = resampled.decoded[cid]
@@ -266,6 +266,20 @@ def test_plain_and_resampled_comparisons_of_one_channel(spark):
     exprs = [_X > 1, _X.resample(3) > 1, _X.resample(3) <= 1, _X.resample(2) > 1]
     outcomes = _evaluate_all(spark, exprs, series, chunk_rows=3)
     assert len(outcomes[0].plan.variant_ids) == 4
+    for expr, outcome in zip(exprs, outcomes, strict=True):
+        _assert_parity(outcome, str(expr))
+
+
+@pytest.mark.parametrize("chunk_rows", [None, 1, 3])
+def test_limits_on_one_resample_share_its_pass(spark, chunk_rows):
+    # An upper and a lower limit of one resampled channel: one producer, one copy of
+    # the samples, each comparison with its own intervals.
+    rng = np.random.default_rng(67)
+    series = {cid: random_series(rng, 50) for cid in range(4)}
+    exprs = [_X.resample(2) > 2, _X.resample(2) <= 1, _X.resample(2) != 2]
+    outcomes = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
+    (group,) = outcomes[0].plan.producer_groups()
+    assert group.rule.name == "resample" and sorted(group.variants) == [1, 2, 3]
     for expr, outcome in zip(exprs, outcomes, strict=True):
         _assert_parity(outcome, str(expr))
 
@@ -379,6 +393,11 @@ def test_one_sort_beyond_the_resample_alone(spark):
     composed = _optimized_plan(spark, [_X.resample(2) > 1])
     assert count(r"\bSort \[", composed) == count(r"\bSort \[", resample_only) + 1
     assert count(r"\bExchange ", composed) == count(r"\bExchange ", resample_only)
+    # Further comparisons of the resample share its pass and the pieces' sort.
+    limits = _optimized_plan(spark, [_X.resample(2) > 1, _X.resample(2) <= 1])
+    assert count(r"\bSort \[", limits) == count(r"\bSort \[", composed)
+    assert count(r"\bExchange ", limits) == count(r"\bExchange ", composed)
+    assert count(r"\bWindow \[", limits) == count(r"\bWindow \[", composed)
 
 
 def test_keep_filter_does_not_inline_the_rule_columns(spark):

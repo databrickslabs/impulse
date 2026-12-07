@@ -18,7 +18,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 )
 from impulse_query_engine.model.series.intervals import Intervals
 
-from .context import RowsContext, SeriesContext, StepContext, nan_to_null
+from .context import RowsContext, Sample, SeriesContext, StepContext, nan_to_null
 from .pushdown import (
     VALUE_TYPES,
     Operand,
@@ -74,7 +74,7 @@ class ConditionPushdownRule(PushdownRule):
        trailing zero-duration interval and for dropping empty intervals.
 
     On a pushdown, the comparison runs on the rows its source emits, in the
-    source's pass: a row-local :meth:`step` keeps the rows where it holds, and the
+    source's pass: a row-local step (:meth:`step_keep`) keeps the rows where it holds, and the
     pieces are then built from those rows chunk by chunk (:attr:`chunk_local`), as
     from samples.  The source's limits apply as well.
 
@@ -160,9 +160,9 @@ class ConditionPushdownRule(PushdownRule):
     def has_step(self, pushdown: Pushdown) -> bool:
         return True
 
-    def step(self, pushdown: Pushdown, rows: Column, ctx: StepContext) -> Column:
+    def step_keep(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
         # The rows where the comparison holds; the pieces pass joins them chunk by chunk.
-        return F.filter(rows, lambda e: _holds(pushdown, ctx.converted(e["value"])))
+        return _holds(pushdown, ctx.converted(row.value))
 
     # --- pass 2: merge ---------------------------------------------------------------
 

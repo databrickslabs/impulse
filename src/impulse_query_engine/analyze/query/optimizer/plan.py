@@ -33,6 +33,56 @@ class PushedNode:
 
 
 @dataclass(frozen=True, eq=False)
+class ProducerGroup:
+    """The variants computed from one producer, in one pass over a copy of its samples.
+
+    Chains with the same producer (the first link, by :attr:`Pushdown.variant_key`)
+    differ only in the row-local steps above it: e.g. ``rpm.resample(1e6)``,
+    ``rpm.resample(1e6) > 4000`` and ``rpm.resample(1e6) <= 900``.
+
+    Attributes
+    ----------
+    id : int
+        Tags the group's copy of the samples during the pass: the smallest of its
+        variant ids.
+    producer : Pushdown
+        The first link of the variants' chains; the pass runs its rule's hooks.
+    variants : Mapping[int, Pushdown]
+        The chains on the producer, by variant id.
+    """
+
+    id: int
+    producer: Pushdown
+    variants: Mapping[int, Pushdown]
+
+    @property
+    def rule(self) -> PushdownRule:
+        """The producer's rule."""
+        return self.producer.rule
+
+
+def producer_groups(pushdowns: Mapping[int, Pushdown]) -> list[ProducerGroup]:
+    """The variants *pushdowns* grouped by their producer, in variant order.
+
+    Raises
+    ------
+    ValueError
+        If two different rules share a name: their producers would be mistaken for
+        one, and their pipeline columns would collide.
+    """
+    groups: dict[tuple, tuple[Pushdown, dict[int, Pushdown]]] = {}
+    rules: dict[str, PushdownRule] = {}
+    for variant, pushdown in sorted(pushdowns.items()):
+        producer = pushdown.chain[0]
+        if rules.setdefault(producer.rule.name, producer.rule) is not producer.rule:
+            raise ValueError(f"two different pushdown rules are named {producer.rule.name!r}")
+        groups.setdefault(producer.variant_key, (producer, {}))[1][variant] = pushdown
+    return [
+        ProducerGroup(min(variants), producer, variants) for producer, variants in groups.values()
+    ]
+
+
+@dataclass(frozen=True, eq=False)
 class PushdownPlan:
     """Pushdowns selected for one solve call; the UDF receives only :attr:`pushed_nodes`.
 
@@ -133,11 +183,11 @@ class PushdownPlan:
         """
         return _grouped(self.pushdowns_by_variant, lambda pushdown: pushdown.rule)
 
-    def variants_by_producer(self) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-        """Group the variants by the rule of their producer (a chain's first link).
+    def producer_groups(self) -> list[ProducerGroup]:
+        """Group the variants by their producer (a chain's first link).
 
-        The pipeline runs the producer's hooks for every variant of the group; the
-        variants' pushdowns are the whole chains.
+        The pipeline runs each producer once, on one copy of a channel's samples,
+        for all variants of its group (:func:`producer_groups`).
 
         Raises
         ------
@@ -145,7 +195,7 @@ class PushdownPlan:
             If two different rules share a name: their pipeline columns would
             collide.
         """
-        return _grouped(self.pushdowns_by_variant, lambda pushdown: pushdown.chain[0].rule)
+        return producer_groups(self.pushdowns_by_variant)
 
     def variant_of(self, node: TimeSeriesExpression) -> tuple[Pushdown, int] | None:
         """``(pushdown, variant)`` if the node object *node* is pushed down, else ``None``.

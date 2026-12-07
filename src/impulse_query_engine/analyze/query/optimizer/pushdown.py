@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .plan import PushedNode
     from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 
-    from .context import RowsContext, RunBreak, SeriesContext, StepContext
+    from .context import RowsContext, RunBreak, Sample, SeriesContext, StepContext
 
 #: Column tagging each channel-data row with the series variant it belongs to.
 VARIANT_COL = "__impulse_variant"
@@ -133,7 +133,7 @@ class Pushdown:
     operands into that pass, or computes on the results of other pushdowns, its
     sources (:attr:`sources`).  The pipeline computes chains (:attr:`chain`): a
     producer reading the samples, and above it links with a row-local step
-    (:meth:`PushdownRule.step`).
+    (:meth:`PushdownRule.step_keep`, :meth:`PushdownRule.step_row`).
 
     Parameters
     ----------
@@ -254,7 +254,8 @@ class PushdownRule(abc.ABC):
     6. :meth:`finish_keep` selects the rows that are shipped;
     7. :meth:`finish_row` the shipped row.
 
-    A rule with a row-local :meth:`step` can also compute on the derived rows of
+    A rule with a row-local step (:meth:`has_step`: :meth:`step_keep` and
+    :meth:`step_row`, each seeing one row) can also compute on the derived rows of
     another pushdown (its source), in the source's pass: e.g. a comparison of a
     resampled channel.  A finishing rule whose ordered hooks only see the chunk
     (:attr:`chunk_local`) then also runs them on the stepped rows, chunk by chunk,
@@ -283,7 +284,7 @@ class PushdownRule(abc.ABC):
     #: Whether the rule's ordered hooks only see the sample's chunk: the in-chunk
     #: window, :attr:`~.context.SeriesContext.first_in_chunk`, and the neighbours of
     #: samples inside their chunk.  As the last link of a chain, the rule then also
-    #: runs them chunk by chunk on the rows its :meth:`step` leaves, which must be
+    #: runs them chunk by chunk on the rows its step leaves, which must be
     #: rows its finishing pass completes to the same result: they ship fewer rows.
     #: The result must not depend on where chunk edges fall, and the source must
     #: emit its rows in series order (resample does): each chunk then holds
@@ -300,8 +301,8 @@ class PushdownRule(abc.ABC):
         ``sources``; when it absorbs a pushed operand into that pass, its
         ``consumed`` includes the operand's and :meth:`supports` covers both.  A
         pushdown computing on a pushed operand's result lists it in ``sources``;
-        the pipeline computes it when the rule has a :meth:`step` (a chain, see
-        the pushdown's :attr:`Pushdown.chain`).  Every link's :meth:`supports`
+        the pipeline computes it when the rule has a step (:meth:`has_step`; a
+        chain, see the pushdown's :attr:`Pushdown.chain`).  Every link's :meth:`supports`
         must hold.
 
         Purely syntactic and driver-only: checks of the channel data belong in
@@ -367,7 +368,14 @@ class PushdownRule(abc.ABC):
         return ctx.element(value=ctx.value)
 
     def has_step(self, pushdown: Pushdown) -> bool:
-        """Whether *pushdown* can run as a row-local :meth:`step` on its source's rows."""
+        """Whether *pushdown* can run as a row-local step on its source's rows.
+
+        The step is :meth:`step_keep`, then :meth:`step_row` on the rows it keeps.
+        It is unary and row-local: it sees one derived row of one series at a time,
+        never other rows or channels.  The pipeline applies the steps of a chain
+        (:attr:`Pushdown.chain`) to the rows its producer emits, in the same pass; a
+        finishing link (the outermost only) then finishes the stepped rows.
+        """
         return False
 
     def emits_in_order(self, pushdown: Pushdown) -> bool:
@@ -381,33 +389,35 @@ class PushdownRule(abc.ABC):
         """
         return False
 
-    def step(self, pushdown: Pushdown, rows: Column, ctx: StepContext) -> Column:
-        """*pushdown* computed on the derived rows its source emits for one sample.
-
-        A step is unary and row-local: it sees the rows of one series that one
-        sample emits, never other samples or channels.  The pipeline applies the
-        steps of a chain (:attr:`Pushdown.chain`) to what its producer emits, in
-        the same pass, before the rows are exploded; a finishing link (the
-        outermost only) then finishes the stepped rows.
+    def step_keep(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
+        """Whether the step of *pushdown* keeps a derived *row* of its source.
 
         Parameters
         ----------
         pushdown : Pushdown
             A pushdown for which :meth:`has_step` holds.
-        rows : Column
-            An array of :data:`~.context.ELEMENT_TYPE` structs, possibly null.
-            Values are as the producer emits them, before the alias conversion,
-            which :meth:`StepContext.converted` applies.  Null times stand for the
-            sample's own.
+        row : Sample
+            The row's times and value as double.  The value is as the producer emits
+            it, before the alias conversion, which :meth:`StepContext.converted`
+            applies.
         ctx : StepContext
-            The conversion factor of the sample's channel.
+            The conversion factor of the row's channel.
+        """
+        return F.lit(True)
+
+    def step_row(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
+        """The row the step of *pushdown* makes of a kept *row* of its source.
+
+        Parameters are those of :meth:`step_keep`.
 
         Returns
         -------
         Column
-            The stepped rows: an array of :data:`~.context.ELEMENT_TYPE` structs.
+            One :data:`~.context.ELEMENT_TYPE` struct built with
+            :meth:`StepContext.element`.  Times left out keep the row's own; the value
+            is the element's.
         """
-        raise NotImplementedError(f"{self.name}: no row-local step")
+        return ctx.element(value=row.value)
 
     @abc.abstractmethod
     def emit(self, ctx: SeriesContext) -> Column:

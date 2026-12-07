@@ -196,7 +196,7 @@ class OffsetRule(_SampleRows, PushdownRule):
 class ScaleRule(_SampleRows, PushdownRule):
     """Test-only row-local ``x * factor`` on a pushed ``x`` whose rows are its samples.
 
-    Only a step (:meth:`PushdownRule.step`): it never reads a channel's samples itself.
+    Only a step (:meth:`PushdownRule.step_row`): it never reads a channel's samples itself.
     """
 
     name = "scale"
@@ -222,11 +222,9 @@ class ScaleRule(_SampleRows, PushdownRule):
     def has_step(self, pushdown):
         return True
 
-    def step(self, pushdown, rows: Column, ctx: StepContext) -> Column:
-        factor = F.lit(dict(pushdown.params)["factor"])
-        return F.transform(
-            rows, lambda e: ctx.element(e["tstart"], e["tend"], e["value"] * factor)
-        )
+    def step_row(self, pushdown, row, ctx: StepContext) -> Column:
+        # Times left out keep the row's own.
+        return ctx.element(value=row.value * F.lit(dict(pushdown.params)["factor"]))
 
     def emit(self, ctx: SeriesContext) -> Column:
         raise AssertionError("scale only runs as a step")
@@ -236,6 +234,38 @@ class ScaleRule(_SampleRows, PushdownRule):
             rule=self,
             selector=source.selector,
             params=(("factor", factor),),
+            consumed=source.consumed,
+            sources=(source,),
+        )
+
+
+class StepRule(_SampleRows, PushdownRule):
+    """Test-only step with the given hooks: ``keep(row)`` and ``row(row, ctx)``."""
+
+    match = OffsetRule.match
+
+    def __init__(self, name: str, keep=None, row=None):
+        self.name = name
+        self._keep = keep
+        self._row = row
+
+    def has_step(self, pushdown):
+        return True
+
+    def step_keep(self, pushdown, row, ctx: StepContext) -> Column:
+        return F.lit(True) if self._keep is None else self._keep(row)
+
+    def step_row(self, pushdown, row, ctx: StepContext) -> Column:
+        return ctx.element(value=row.value) if self._row is None else self._row(row, ctx)
+
+    def emit(self, ctx: SeriesContext) -> Column:
+        raise AssertionError(f"{self.name} only runs as a step")
+
+    def pushdown(self, source: Pushdown) -> Pushdown:
+        return Pushdown(
+            rule=self,
+            selector=source.selector,
+            params=(),
             consumed=source.consumed,
             sources=(source,),
         )

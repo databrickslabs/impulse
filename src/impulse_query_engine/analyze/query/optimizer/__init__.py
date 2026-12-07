@@ -16,7 +16,7 @@ from .pipeline import (
     finishing_rules,
     series_order,
 )
-from .plan import PushedNode, PushdownPlan
+from .plan import ProducerGroup, PushedNode, PushdownPlan, producer_groups
 from .pushdown import (
     FACTOR_COL,
     PRESENCE_VARIANT,
@@ -45,6 +45,7 @@ __all__ = [
     "Classifier",
     "ConditionPushdownRule",
     "Operand",
+    "ProducerGroup",
     "Pushdown",
     "PushdownContext",
     "PushedNode",
@@ -65,6 +66,7 @@ __all__ = [
     "default_rules",
     "finish_rows",
     "finishing_rules",
+    "producer_groups",
     "series_input",
     "series_order",
 ]

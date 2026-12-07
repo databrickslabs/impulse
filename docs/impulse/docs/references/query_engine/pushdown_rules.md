@@ -58,6 +58,10 @@ without additional reads or shuffles of the channel data.
 |-------------|---------|-----------------------|
 | Comparison of a resampled channel | `rpm.resample(1e6) > 4000` | Yes |
 
+Compositions on the same pushed-down subtree share its computation: with
+`rpm.resample(1e6) > 4000` and `rpm.resample(1e6) <= 900` in one solve, the resample is computed
+once.
+
 The limits of every rule in the composition apply, e.g. a whole-number rate on integer
 timestamps. If one of them does not hold, the composition falls back to its pushed-down parts,
 e.g. the resample alone.

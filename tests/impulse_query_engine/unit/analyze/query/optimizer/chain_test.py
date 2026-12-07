@@ -18,6 +18,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     ResamplePushdownRule,
     SeriesContext,
+    apply_pushdowns,
 )
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from tests.conftest import spark
@@ -27,9 +28,13 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test
     _evaluate,
 )
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
+    CONFIG,
     DiffRule,
     OffsetRule,
     ScaleRule,
+    StepRule,
+    channel_rows,
+    plan_for,
     random_series,
     run,
 )
@@ -76,6 +81,49 @@ def test_step_on_a_per_sample_producer_runs_in_the_row_branch(spark):
             nptest.assert_array_equal(result[(cid, ch, 2)].values, raw.values + 1.0)
 
 
+def test_step_reads_the_sample_s_own_times_and_ships_them_unchanged(spark):
+    # A single sample is emitted with its own times, left out of the element.  The step
+    # reads them, and the shipped times are the raw longs, which no double holds.
+    base = 1_700_000_000_123_456_789
+    series = {
+        (1, _CH, 1): ([base], [base + 1000], [2.0]),
+        (2, _CH, 1): ([base], [base], [2.0]),
+    }
+    lasting = StepRule(
+        "lasting",
+        keep=lambda row: row.tend > row.tstart,
+        row=lambda row, ctx: ctx.element(value=row.value + 1),
+    )
+    pushdown = lasting.pushdown(Classifier(_RULES)(_X.resample(1)))
+    df, variants = channel_rows(spark, series)
+    result = apply_pushdowns(df, variants, plan_for({1: pushdown}), CONFIG, include_raw=False)
+    rows = [(r["container_id"], r["tstart"], r["tend"], r["value"]) for r in result.collect()]
+    assert rows == [(1, base, base + 1000, 3.0)]
+
+
+@pytest.mark.parametrize("chunk_size", [None, 3])
+def test_step_row_sets_times_and_keeps_those_left_out(spark, chunk_size):
+    resampled = Classifier(_RULES)(_X.resample(2))
+    capped = StepRule(
+        "capped", row=lambda row, ctx: ctx.element(tend=row.tstart + 1, value=row.value)
+    )
+    series = {(cid, _CH, vid): s for cid, s in _series(13).items() for vid in (1, 2)}
+    result = run(
+        spark,
+        series,
+        {1: capped.pushdown(resampled), 2: resampled},
+        chunk_size=chunk_size,
+        include_raw=False,
+    )
+    sources = {key: rows for key, rows in result.items() if key[2] == 2}
+    assert len(sources) == 4
+    for (cid, ch, _), source in sources.items():
+        actual = result[(cid, ch, 1)]
+        nptest.assert_array_equal(actual.tstarts, source.tstarts)
+        nptest.assert_array_equal(actual.tends, source.tstarts + 1)
+        nptest.assert_array_equal(actual.values, source.values)
+
+
 @pytest.mark.parametrize("chunk_rows", [None, 1, 3])
 def test_two_steps_then_the_finishing_pass(spark, chunk_rows):
     # resample -> scale -> condition: the condition steps on the scaled resampled rows,
@@ -94,8 +142,8 @@ def test_steps_compose_with_plain_variants_of_the_channel(spark):
     plan = QueryOptimizer(_RULES).optimize([e.alias(f"s{i}") for i, e in enumerate(exprs)], _LONG)
     chains = [[link.rule.name for link in p.chain] for p in plan.pushdowns_by_variant.values()]
     assert chains == [["resample"], ["resample", "condition"], ["resample", "scale", "condition"]]
-    ((rule, variants),) = plan.variants_by_producer()
-    assert rule.name == "resample" and sorted(variants) == [1, 2, 3]
+    (group,) = plan.producer_groups()
+    assert group.rule.name == "resample" and sorted(group.variants) == [1, 2, 3]
     for expr in exprs[1:]:
         _assert_parity(_evaluate(spark, expr, _series(11), chunk_rows=3, rules=_RULES), str(expr))
 
