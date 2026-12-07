@@ -372,6 +372,14 @@ sink schema after persistence completes successfully.
 - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
   (which itself defaults to False).
 
+**Raises**:
+
+- `ValueError`: If the calculated-channel tables of this ``table_prefix`` hold another
+``channel_id`` type than the silver ``channel_id`` (string ids into tables with
+integer ids, or the other way round). Integer and long count as the same type.
+No gold table is written; use another ``table_prefix``, or drop those tables
+first.
+
 #### determine\_report
 
 ```python
