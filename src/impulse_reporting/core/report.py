@@ -6,7 +6,7 @@ from typing import Any
 from databricks.sdk import WorkspaceClient
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import DataType, StructType
+from pyspark.sql.types import DataType, StringType, StructType
 
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
@@ -534,6 +534,44 @@ class Report:
             List of calculated channels.
         """
         return self.calculated_channels
+
+    def _validate_calculated_channel_id_type(self) -> None:
+        """Raise if an existing calculated-channel table holds another ``channel_id`` type.
+
+        Integer and long silver ids are stored as ``long``, string ids as ``string``. A table
+        of the other kind can't take this report's ids: an incremental MERGE would cast them
+        into it, no stored id would match ``get_id()`` again, and every channel would be
+        recomputed on every run. The check reads table schemas only and runs before anything
+        is computed.
+
+        Raises
+        ------
+        ValueError
+            If the fact, dimension or metrics table of this ``table_prefix`` stores
+            ``channel_id`` as a string and the silver ids aren't strings, or the other way
+            round.
+        """
+        if self.sink is None or not self.calculated_channels:
+            return
+        channel_id_col = self.solver.config.channel_id_col
+        silver_type = self._resolve_silver_channel_id_type()
+        for channel_type in ChannelType:
+            for uri in (
+                self.sink.config.get_output_uri_fact_table(channel_type),
+                self.sink.config.get_output_uri_dimension_table(channel_type),
+                self.sink.config.get_output_uri_channel_metrics_table(channel_type),
+            ):
+                if not self.spark.catalog.tableExists(uri):
+                    continue
+                stored = self.spark.read.table(uri).schema[channel_id_col].dataType
+                if isinstance(stored, StringType) != isinstance(silver_type, StringType):
+                    raise ValueError(
+                        f"{uri} stores channel_id as {stored.simpleString()}, but the silver "
+                        f"channel_id of this report is {silver_type.simpleString()}. The "
+                        "calculated-channel tables of a table_prefix hold one channel_id type: "
+                        "write this report to another table_prefix, or drop its "
+                        "calculated-channel tables."
+                    )
 
     def _validate_unique_calculated_channels(self):
         """
@@ -1077,11 +1115,11 @@ class Report:
         Raises
         ------
         ValueError
-            If the calculated-channel tables of this ``table_prefix`` hold another
+            If an existing calculated-channel table of this ``table_prefix`` holds another
             ``channel_id`` type than the silver ``channel_id`` (string ids into tables with
-            integer ids, or the other way round). Integer and long count as the same type.
-            No gold table is written; use another ``table_prefix``, or drop those tables
-            first.
+            integer ids, or the other way round; integer and long count as the same type).
+            Raised before anything is computed. Use another ``table_prefix``, or drop those
+            tables first.
 
         Notes
         -----
@@ -1152,6 +1190,11 @@ class Report:
 
         # Validate that any scoped full-recalculation names match registered entities
         self._validate_full_recalculation_scope()
+
+        # Validate the calculated channels: unique identities, and gold tables that can
+        # take their channel ids
+        self._validate_unique_calculated_channels()
+        self._validate_calculated_channel_id_type()
 
         # Pin one consistent Delta snapshot of every configured silver input for
         # the whole run so mid-run table changes cannot leak across lazy stages
@@ -1327,7 +1370,6 @@ class Report:
         # channel type then shapes. Changed definitions recompute over the changed
         # scope (all containers, or gold+capped under a cap); unchanged ones over the
         # incrementally-detected subset.
-        self._validate_unique_calculated_channels()
         channels_by_type = group_selectables_by_type(self.calculated_channels, ChannelType)
         changed_channels_by_type, unchanged_channels_by_type, self._changed_channel_ids = (
             split_by_hash_change(
