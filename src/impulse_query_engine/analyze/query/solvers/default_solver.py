@@ -1759,7 +1759,7 @@ class DefaultSolver(QuerySolver):
             columns[name] = np.concatenate(parts) if parts else np.empty(0)
             parts.clear()
         total = sum(lengths)
-        # Ids are str for string silver channel ids (see set_channel_id_type).
+        # No selections means no ids: keep int64 then (inference would give float64).
         id_dtype = object if channel_ids and isinstance(channel_ids[0], str) else np.int64
         return pd.DataFrame(
             {

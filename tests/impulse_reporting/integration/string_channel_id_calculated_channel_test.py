@@ -195,12 +195,35 @@ def test_string_ids_are_unchanged_on_incremental_rerun(spark, setup_string_chann
     assert after == before
 
 
-def test_string_ids_into_integer_id_tables_raise(spark, setup_string_channel_id_db):
+_MIXED_ID_TYPES = "stores channel_id as \\w+, but the silver channel_id of this report is string"
+
+
+def test_string_ids_into_integer_id_tables_raise_before_the_solve(
+    spark, setup_string_channel_id_db, monkeypatch
+):
     int_report = _report(spark, _INT_SILVER, prefix="shared")
     _add_speed_kmh(int_report)
     int_report.run()
 
+    def _solve(*args, **kwargs):
+        raise AssertionError("the report was solved before the channel_id check")
+
+    monkeypatch.setattr(Report, "_solve_expressions_batched", _solve)
     str_report = _report(spark, _STRING_SILVER, prefix="shared")
     _add_speed_kmh(str_report)
-    with pytest.raises(ValueError, match="stores channel_id as bigint.*string"):
+    with pytest.raises(ValueError, match=_MIXED_ID_TYPES):
+        str_report.run()
+
+
+def test_string_ids_into_integer_fact_without_dimension_raise(spark, setup_string_channel_id_db):
+    int_report = _report(spark, _INT_SILVER, prefix="shared")
+    _add_speed_kmh(int_report)
+    int_report.run()
+    fact, dimension, _ = _gold_tables("shared")
+    spark.sql(f"DROP TABLE {dimension}")
+
+    # Without the dimension, the integer fact table must still reject string ids.
+    str_report = _report(spark, _STRING_SILVER, prefix="shared", incremental=True)
+    _add_speed_kmh(str_report)
+    with pytest.raises(ValueError, match=f"{fact} {_MIXED_ID_TYPES}"):
         str_report.run()

@@ -374,11 +374,11 @@ sink schema after persistence completes successfully.
 
 **Raises**:
 
-- `ValueError`: If the calculated-channel tables of this ``table_prefix`` hold another
+- `ValueError`: If an existing calculated-channel table of this ``table_prefix`` holds another
 ``channel_id`` type than the silver ``channel_id`` (string ids into tables with
-integer ids, or the other way round). Integer and long count as the same type.
-No gold table is written; use another ``table_prefix``, or drop those tables
-first.
+integer ids, or the other way round; integer and long count as the same type).
+Raised before anything is computed. Use another ``table_prefix``, or drop those
+tables first.
 
 #### determine\_report
 
