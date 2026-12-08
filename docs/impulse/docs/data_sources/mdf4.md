@@ -487,13 +487,12 @@ Package path: `src/impulse_data_sources/mdf/`
 ### Dependencies
 
 - **Runtime:** `numpy`, `pyarrow` (`pyspark` is provided by the Databricks runtime).
-- **Tests:** `pytest`, `asammdf` (dev dependency only — synthesises small MDF4
-  files on the fly).
+- **Tests:** `pytest` (small sample MDF4 files are committed under
+  `tests/data/mdf_samples/`).
 
 ### Acknowledgments
 
-The MDF data sources and low-level reader were implemented with reference to
-[asammdf](https://github.com/danielhrisca/asammdf) by
+We gratefully acknowledge [asammdf](https://github.com/danielhrisca/asammdf) by
 [Daniel Hrisca](https://github.com/danielhrisca).
 
 ## See also

@@ -53,8 +53,7 @@ dev = [
     "pytest-xdist==3.6.1",
     "ruff==0.9.10",
     "setuptools==84.2.1",
-    "black==26.10.1",
-    "asammdf==8.8.32",
+    "black==26.10.1"
 ]
 
 # Setuptools options

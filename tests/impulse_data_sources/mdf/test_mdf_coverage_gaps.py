@@ -1604,7 +1604,7 @@ class TestArrowEmitMoreCoverage:
         ts = batches[0].column("timestamp").to_pylist()
         assert ts == pytest.approx([3.0, 4.0, 5.0])
 
-    def test_convert_spec_empty_dt_and_zero_row_window(self):
+    def test_convert_spec_empty_dt_and_zero_row_window(self, tmp_path):
         d, files = sample_mdf_dir()
         if not files:
             pytest.skip("no samples")
@@ -1623,7 +1623,7 @@ class TestArrowEmitMoreCoverage:
         empty_dt_spec = dict(specs[0])
         empty_dt_spec["channels"] = [dict(empty_dt_spec["channels"][0])]
         empty_dt_spec["channels"][0]["data_block_addr"] = 0
-        empty_path = path + ".empty"
+        empty_path = str(tmp_path / "sample.empty")
         with open(empty_path, "wb") as fh:
             fh.write(make_dt_block(b""))
         empty_dt_spec["file_path"] = empty_path

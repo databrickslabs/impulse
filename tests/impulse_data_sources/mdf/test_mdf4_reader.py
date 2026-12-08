@@ -1,9 +1,9 @@
 """
 Tests for the MDF4 binary reader.
 
-Validates metadata scanning and data extraction against MDF4 files generated on
-the fly with asammdf (_mdf_samples.py) — no pre-built fixtures required.
-This also cross-validates our reader against asammdf's own output.
+Validates metadata scanning and data extraction against the committed sample
+MDF4 files (tests/data/mdf_samples/), including a check against the known signal
+contents each file was generated from.
 """
 
 import io
@@ -12,7 +12,7 @@ import pytest
 import numpy as np
 
 from impulse_data_sources.mdf.mdf4_reader import MDF4Reader, CN_TYPE_MASTER, CN_TYPE_VIRTUAL_MASTER
-from ._mdf_samples import sample_mdf_dir, START_TIME
+from ._mdf_samples import EXPECTED_SIGNALS, sample_mdf_dir, START_TIME
 
 _DIR, _FILES = sample_mdf_dir()
 EXAMPLE_DIR = _DIR
@@ -140,100 +140,52 @@ class TestMDF4Reader:
         assert np.all(np.diff(timestamps) >= 0), "Timestamps not monotonic"
 
 
-class TestCrossValidation:
-    """Cross-validate our reader against asammdf (when available)."""
+class TestGroundTruth:
+    """Validate extracted timestamps and values against the known signal contents
+    each sample file was generated from (see _mdf_samples.EXPECTED_SIGNALS)."""
 
-    @pytest.fixture(autouse=True)
-    def _check_asammdf(self):
-        try:
-            import asammdf
+    @staticmethod
+    def _info(ch):
+        return {
+            "data_block_addr": ch.data_block_addr,
+            "record_size": ch.record_size,
+            "byte_offset": ch.byte_offset,
+            "bit_offset": ch.bit_offset,
+            "bit_count": ch.bit_count,
+            "data_type": ch.data_type,
+            "channel_type": ch.channel_type,
+            "cc_type": ch.cc_type,
+            "cc_params": list(ch.cc_params) if ch.cc_params else [],
+        }
 
-            self.asammdf = asammdf
-        except ImportError:
-            pytest.skip("asammdf not installed")
-
-    def test_values_match_asammdf(self, mdf_file):
-        """Verify our extracted values match asammdf's output."""
-        import asammdf
-
-        # Read with asammdf
-        mdf = asammdf.MDF(mdf_file)
-
-        # Read with our reader
+    def test_values_match_expected(self, mdf_file):
+        expected = EXPECTED_SIGNALS[os.path.basename(mdf_file)]
         reader = MDF4Reader(mdf_file)
         channels = reader.scan_metadata()
 
-        masters = {}
-        for ch in channels:
-            if ch.channel_type in (CN_TYPE_MASTER, CN_TYPE_VIRTUAL_MASTER):
-                masters[ch.group_idx] = ch
+        masters = {
+            ch.group_idx: ch
+            for ch in channels
+            if ch.channel_type in (CN_TYPE_MASTER, CN_TYPE_VIRTUAL_MASTER)
+        }
+        signals = {
+            ch.channel_name: ch
+            for ch in channels
+            if ch.channel_type not in (CN_TYPE_MASTER, CN_TYPE_VIRTUAL_MASTER)
+        }
+        assert set(signals) == set(expected)
 
-        # Compare first 5 signal channels
-        compared = 0
-        for ch in channels:
-            if ch.channel_type in (CN_TYPE_MASTER, CN_TYPE_VIRTUAL_MASTER):
-                continue
-            if ch.sample_count == 0:
-                continue
-            if compared >= 5:
-                break
-
-            # Our reader
-            master = masters.get(ch.group_idx)
-            if master:
-                master_info = {
-                    "byte_offset": master.byte_offset,
-                    "bit_offset": master.bit_offset,
-                    "bit_count": master.bit_count,
-                    "data_type": master.data_type,
-                    "channel_type": master.channel_type,
-                    "cc_type": master.cc_type,
-                    "cc_params": list(master.cc_params) if master.cc_params else [],
-                }
-                signal_info = {
-                    "data_block_addr": ch.data_block_addr,
-                    "record_size": ch.record_size,
-                    "byte_offset": ch.byte_offset,
-                    "bit_offset": ch.bit_offset,
-                    "bit_count": ch.bit_count,
-                    "data_type": ch.data_type,
-                    "channel_type": ch.channel_type,
-                    "cc_type": ch.cc_type,
-                    "cc_params": list(ch.cc_params) if ch.cc_params else [],
-                }
-                try:
-                    our_times, our_values = MDF4Reader.read_channel_pair(
-                        mdf_file, master_info, signal_info, ch.sample_count
-                    )
-                except Exception:
-                    continue
-            else:
-                continue
-
-            # asammdf
-            try:
-                sig = mdf.get(ch.channel_name, group=ch.group_idx, index=ch.channel_idx)
-            except Exception:
-                continue
-
-            ref_values = sig.samples.astype(np.float64)
-
-            # Compare (allow small floating point differences)
-            n = min(len(our_values), len(ref_values))
-            if n == 0:
-                continue
-
-            np.testing.assert_allclose(
-                our_values[:n],
-                ref_values[:n],
-                rtol=1e-5,
-                atol=1e-10,
-                err_msg=f"Mismatch for channel {ch.channel_name} "
-                f"(group={ch.group_idx}, idx={ch.channel_idx})",
+        for name, (exp_times, exp_values) in expected.items():
+            ch = signals[name]
+            our_times, our_values = MDF4Reader.read_channel_pair(
+                mdf_file, self._info(masters[ch.group_idx]), self._info(ch), ch.sample_count
             )
-            compared += 1
-
-        assert compared > 0, "No channels could be compared"
+            np.testing.assert_allclose(
+                our_times, exp_times, rtol=1e-5, atol=1e-10, err_msg=f"timestamps of {name}"
+            )
+            np.testing.assert_allclose(
+                our_values, exp_values, rtol=1e-5, atol=1e-10, err_msg=f"values of {name}"
+            )
 
 
 class TestCCConversion:

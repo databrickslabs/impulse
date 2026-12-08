@@ -16,9 +16,7 @@ from impulse_data_sources.mdf.datasources import (
     MdfSignalsReader,
 )
 
-# Sample MDF files are generated on the fly with asammdf (see _mdf_samples.py)
-# so the tests don't depend on any pre-built fixtures. EXAMPLE_FILES is empty when
-# asammdf is unavailable, and the `if not EXAMPLE_FILES: skip` guards handle that.
+# Sample MDF files are committed under tests/data/mdf_samples/ (see _mdf_samples.py).
 from ._mdf_samples import sample_mdf_dir
 
 EXAMPLE_DIR, EXAMPLE_FILES = sample_mdf_dir()
@@ -526,15 +524,9 @@ class TestDatasourcesEdgeCases:
                 return
 
     def test_absolute_time_raises_without_hd_start(self, tmp_path, monkeypatch):
-        from asammdf import MDF, Signal
-        import numpy as np
+        import shutil
 
-        path = tmp_path / "no_start.mf4"
-        mdf = MDF(version="4.10")
-        t = np.arange(5, dtype=np.float64) * 0.1
-        mdf.append([Signal(samples=t, timestamps=t, name="x")])
-        mdf.save(str(path), overwrite=True)
-        mdf.close()
+        shutil.copy(os.path.join(EXAMPLE_DIR, EXAMPLE_FILES[0]), tmp_path / "no_start.mf4")
 
         monkeypatch.setattr(
             "impulse_data_sources.mdf.mdf4_reader.MDF4Reader.read_header_start_epoch_seconds",
@@ -547,16 +539,11 @@ class TestDatasourcesEdgeCases:
             reader.partitions()
 
     def test_masters_absolute_time_raises_without_hd_start(self, tmp_path, monkeypatch):
-        from asammdf import MDF, Signal
-        import numpy as np
+        import shutil
+
         from impulse_data_sources.mdf.datasources import MdfMastersReader
 
-        path = tmp_path / "no_start.mf4"
-        mdf = MDF(version="4.10")
-        t = np.arange(5, dtype=np.float64) * 0.1
-        mdf.append([Signal(samples=t, timestamps=t, name="x")])
-        mdf.save(str(path), overwrite=True)
-        mdf.close()
+        shutil.copy(os.path.join(EXAMPLE_DIR, EXAMPLE_FILES[0]), tmp_path / "no_start.mf4")
 
         monkeypatch.setattr(
             "impulse_data_sources.mdf.mdf4_reader.MDF4Reader.read_header_start_epoch_seconds",
