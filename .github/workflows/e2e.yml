@@ -29,10 +29,12 @@ jobs:
   e2e:
     name: E2E on Databricks (serverless)
     # Fork PRs get no secrets; mirror them with `make fork-sync PR=<n>` (see acceptance.yml).
+    # Runs triggered by Dependabot get none either; run the workflow by hand on its branch.
     if: >-
       github.event.action != 'closed'
       && !github.event.pull_request.draft
       && !github.event.pull_request.head.repo.fork
+      && github.actor != 'dependabot[bot]'
     runs-on:
       group: databrickslabs-protected-runner-group
       labels: linux-ubuntu-latest
@@ -81,7 +83,10 @@ jobs:
   # The PR's bundle is kept while the PR is open, so failed runs can be inspected.
   destroy:
     name: Remove the PR's e2e bundle
-    if: github.event.action == 'closed' && !github.event.pull_request.head.repo.fork
+    if: >-
+      github.event.action == 'closed'
+      && !github.event.pull_request.head.repo.fork
+      && github.actor != 'dependabot[bot]'
     runs-on:
       group: databrickslabs-protected-runner-group
       labels: linux-ubuntu-latest
