@@ -188,6 +188,50 @@ class TestStripeBlockBoundaries:
         assert list(convert_stripe_spec_to_arrow_batches(spec)) == []
 
 
+class TestStripePlanningIO:
+    def test_planning_reads_only_block_headers(self, tmp_path, monkeypatch):
+        # Pad the file with 8 MB the planner has no reason to touch. The old
+        # planner loaded the whole file on the driver.
+        d, _ = sample_mdf_dir()
+        path = tmp_path / "padded.mf4"
+        with open(os.path.join(d, "sample_a.mf4"), "rb") as fh:
+            path.write_bytes(fh.read() + b"\x00" * (8 * 1024 * 1024))
+
+        import builtins
+        import impulse_data_sources.mdf.bin_packer as bin_packer
+        import impulse_data_sources.mdf.mdf4_reader as mdf4_reader
+
+        read_bytes = []
+
+        class _CountingFile:
+            def __init__(self, fh):
+                self._fh = fh
+
+            def read(self, *a):
+                data = self._fh.read(*a)
+                read_bytes.append(len(data))
+                return data
+
+            def __getattr__(self, name):
+                return getattr(self._fh, name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._fh.close()
+
+        def _counting_open(*a, **k):
+            return _CountingFile(builtins.open(*a, **k))
+
+        for mod in (bin_packer, mdf4_reader):
+            monkeypatch.setattr(mod, "open", _counting_open, raising=False)
+        specs = plan_stripes_for_file(str(path))
+        assert specs
+        assert sum(read_bytes) < 64 * 1024
+        assert specs == plan_stripes_for_file(str(path), file_bytes=path.read_bytes())
+
+
 class TestDlRowRangeEmit:
     def test_convert_spec_honors_row_range_on_dl(self):
         records = [struct.pack("<d", float(i)) for i in range(6)]

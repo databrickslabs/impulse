@@ -271,17 +271,15 @@ def plan_stripes_for_file(
     every group's next sub-block starts on a record boundary (MDF4 records may
     span data blocks), and an unsorted DG is never split across stripes.
 
-    Returns stripe spec dicts. file_bytes lets a caller that already loaded the
-    file pass it in (avoids a re-read).
+    Planning runs on the driver and reads only block headers: the file is never
+    loaded whole (data blocks are read later, by the tasks). Returns stripe spec
+    dicts. file_bytes lets a caller that already holds the file in memory plan
+    from that buffer instead.
     """
-    import io
     from .mdf4_reader import MDF4Reader
     from .udf_helpers import parse_subblock_extents
 
-    if file_bytes is None:
-        with open(file_path, "rb") as fh:
-            file_bytes = fh.read()
-    reader = MDF4Reader(file_bytes=file_bytes)
+    reader = MDF4Reader(file_path=file_path, file_bytes=file_bytes)
     organized = reader.scan_channels_organized()
     master_channels = organized["master_channels"]
     signal_channels = organized["signal_channels"]
@@ -303,60 +301,63 @@ def plan_stripes_for_file(
         d["channel_id"] = channel_id_map.get((ch.group_idx, ch.channel_idx), -1)
         return d
 
-    bio = io.BytesIO(file_bytes)
     by_group: dict[int, list] = {}
     for ch in signal_channels:
         by_group.setdefault(ch.group_idx, []).append(ch)
 
     groups_meta = {}
     subblocks = []
-    for group_idx, chans in by_group.items():
-        ch0 = chans[0]
-        rs = ch0.record_size
-        sc = ch0.sample_count
-        if rs == 0 or sc == 0:
-            continue
-        from .mdf_decode import unsorted_fields_from_ctx
-
-        meta = {
-            "group_idx": group_idx,
-            "data_block_addr": ch0.data_block_addr,
-            "record_size": rs,
-            "master_info": _minfo(group_idx),
-            "channels": [_chd(c) for c in chans],
-            "n_channels": len(chans),
-            "sample_count": sc,
-        }
-        meta.update(unsorted_fields_from_ctx(ch0.dg_block_addr, ch0.record_id, unsorted_dg_ctx))
-        groups_meta[group_idx] = meta
-        unsorted = meta.get("rec_id_size", 0) > 0
-        extents = parse_subblock_extents(bio, ch0.data_block_addr, rs, sc)
-        seq = 0
-        for soff, slen, bstart, blen in extents:
-            if blen <= 0 and slen <= 0:
+    # Header-only reads via one open handle (or the caller's buffer).
+    with reader._open() as src:
+        for group_idx, chans in by_group.items():
+            ch0 = chans[0]
+            rs = ch0.record_size
+            sc = ch0.sample_count
+            if rs == 0 or sc == 0:
                 continue
-            # A boundary *into* this sub-block is safe to cut a stripe at only if
-            # the previous block ended on a record boundary. Unsorted DGs are never
-            # split: their records are variable-size/interleaved, so a stripe that
-            # starts mid-DG can't find record boundaries (and the virtual-master
-            # row index would restart at 0).
-            cut_safe_before = seq == 0 or (not unsorted and bstart % rs == 0)
-            subblocks.append(
-                {
-                    "group_idx": group_idx,
-                    "grp": ch0.data_block_addr,
-                    "abs_off": soff,
-                    "on_disk_len": slen,
-                    "seq": seq,
-                    "byte_start": bstart,
-                    "byte_len": blen,
-                    "rec_start": bstart // rs,
-                    "rec_count": (bstart + blen) // rs - bstart // rs,
-                    "_cut_safe_before": cut_safe_before,
-                }
+            from .mdf_decode import unsorted_fields_from_ctx
+
+            meta = {
+                "group_idx": group_idx,
+                "data_block_addr": ch0.data_block_addr,
+                "record_size": rs,
+                "master_info": _minfo(group_idx),
+                "channels": [_chd(c) for c in chans],
+                "n_channels": len(chans),
+                "sample_count": sc,
+            }
+            meta.update(
+                unsorted_fields_from_ctx(ch0.dg_block_addr, ch0.record_id, unsorted_dg_ctx)
             )
-            seq += 1
-        meta["n_subblocks"] = seq
+            groups_meta[group_idx] = meta
+            unsorted = meta.get("rec_id_size", 0) > 0
+            extents = parse_subblock_extents(src, ch0.data_block_addr, rs, sc)
+            seq = 0
+            for soff, slen, bstart, blen in extents:
+                if blen <= 0 and slen <= 0:
+                    continue
+                # A boundary *into* this sub-block is safe to cut a stripe at only if
+                # the previous block ended on a record boundary. Unsorted DGs are never
+                # split: their records are variable-size/interleaved, so a stripe that
+                # starts mid-DG can't find record boundaries (and the virtual-master
+                # row index would restart at 0).
+                cut_safe_before = seq == 0 or (not unsorted and bstart % rs == 0)
+                subblocks.append(
+                    {
+                        "group_idx": group_idx,
+                        "grp": ch0.data_block_addr,
+                        "abs_off": soff,
+                        "on_disk_len": slen,
+                        "seq": seq,
+                        "byte_start": bstart,
+                        "byte_len": blen,
+                        "rec_start": bstart // rs,
+                        "rec_count": (bstart + blen) // rs - bstart // rs,
+                        "_cut_safe_before": cut_safe_before,
+                    }
+                )
+                seq += 1
+            meta["n_subblocks"] = seq
 
     subblocks.sort(key=lambda s: s["abs_off"])
     # (group_idx, seq) -> whether the boundary between seq-1 and seq is cut-safe.

@@ -123,9 +123,8 @@ class MDF4Reader:
     """
 
     def __init__(self, file_path: str = None, file_bytes: "bytes" = None):
-        """Read from a path, or from an in-memory buffer (file_bytes) so a caller
-        that already loaded the whole file once (Design B planning) can scan +
-        build the block map from RAM without re-reading the volume."""
+        """Read from a path, or from an in-memory buffer (file_bytes) when the
+        caller already holds the file in memory. file_bytes takes precedence."""
         self.file_path = file_path
         self._file_bytes = file_bytes
         self._data_groups: list[DataGroupInfo] | None = None

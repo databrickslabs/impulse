@@ -428,8 +428,8 @@ def parse_subblock_extents(f, data_block_addr, record_size, sample_count):
 def parse_subblocks(f, data_block_addr, record_size, sample_count):
     """Return the data sub-blocks of ONE group as a list of
     (abs_offset, on_disk_len, rec_start, rec_count). Used to build the block map
-    during planning; `f` is expected to be the in-RAM whole-file buffer so the
-    per-sub-block header reads are free (no scattered disk IO). A standalone
+    during planning; `f` is any seekable binary source (open file or in-memory
+    buffer). Only block headers are read, never the data payloads. A standalone
     ##DT/##DZ is a single sub-block; a ##DL/##HL chain yields one entry per
     referenced data block.
     """
