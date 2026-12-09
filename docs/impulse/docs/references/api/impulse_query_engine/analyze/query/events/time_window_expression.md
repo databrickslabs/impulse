@@ -73,15 +73,13 @@ to :class:`Intervals`, so it can scope a ``StatsAggregator`` (one statistic per 
 The windows come from :func:`tile_windows`, which the reporting event fact also uses (in
 ``TimeWindowEvent.determine_events``), so both produce the same windows in the same order.
 
-The attributes are descriptive only: :meth:`build` does not convert (the solver computes
-the bounds).  They are part of the string form, so the definition hashes of the event and
-of every aggregation scoped to it change with the channel time frame.
+The reporting ``TimeWindowEvent`` sets the attributes ``channel_time_unit``,
+``channel_time_origin`` (default ``"epoch"``) and ``container_time_unit`` from the solver
+config; they are no constructor arguments.  They are descriptive only: :meth:`build` does
+not convert (the solver computes the bounds).  They are part of the string form, so the
+definition hashes of the event and of every aggregation scoped to it change with the
+channel time frame.
 
-**Arguments**:
-
-- `channel_time_unit` (`str or None`): ``solver_config.channel_time_unit``, set by the reporting ``TimeWindowEvent``.
-- `channel_time_origin` (`str`): ``solver_config.channel_time_origin`` (default ``"epoch"``), set the same way.
-- `container_time_unit` (`str or None`): ``solver_config.container_time_unit``, set the same way.
 
 #### \_\_init\_\_
 
