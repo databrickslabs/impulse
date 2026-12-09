@@ -14,8 +14,8 @@ from impulse_data_sources.mdf.udf_helpers import (
     convert_spec_to_arrow_batches,
     convert_stripe_spec_to_arrow_batches,
 )
-from ._block_fixtures import build_dl_file
-from ._mdf_samples import sample_mdf_dir
+from ._block_fixtures import build_dl_file, make_dt_block, rewrite_with_split_blocks
+from ._mdf_samples import EXPECTED_SIGNALS, sample_mdf_dir
 
 
 def _read_signals(opts):
@@ -56,6 +56,136 @@ class TestStripeParity:
             gv = np.array(group[cid]["value"])[g_order]
             sv = np.array(stripe[cid]["value"])[s_order]
             assert ((gv == sv) | (np.isnan(gv) & np.isnan(sv))).all()
+
+
+def _channel_names(path):
+    from impulse_data_sources.mdf.mdf4_reader import MDF4Reader
+
+    org = MDF4Reader(path).scan_channels_organized()
+    return {
+        org["channel_id_map"][(ch.group_idx, ch.channel_idx)]: ch.channel_name
+        for ch in org["signal_channels"]
+    }
+
+
+class TestStripeBlockBoundaries:
+    """Records that continue from one data block into the next (allowed by MDF4)."""
+
+    # 37 bytes is not a multiple of any record size in the samples (20 and 16), so
+    # almost every block boundary falls mid-record.
+    CHUNK = 37
+
+    @pytest.fixture(params=["sample_a.mf4", "sample_b.mf4"])
+    def split_file(self, request, tmp_path):
+        d, _ = sample_mdf_dir()
+        dst = tmp_path / request.param
+        rewrite_with_split_blocks(os.path.join(d, request.param), str(dst), self.CHUNK)
+        return dst
+
+    @pytest.mark.parametrize("partitioning", ["group", "stripe"])
+    def test_values_match_expected(self, split_file, partitioning):
+        opts = {
+            "path": str(split_file.parent),
+            "files": split_file.name,
+            "partitioning": partitioning,
+            "stripe_target_mb": "0.001",  # ~1 KB stripes -> many stripes per file
+        }
+        got = _by_channel(_read_signals(opts))
+        names = _channel_names(str(split_file))
+        expected = EXPECTED_SIGNALS[split_file.name]
+        assert {names[c] for c in got} == set(expected)
+        for cid, cols in got.items():
+            exp_t, exp_v = expected[names[cid]]
+            order = np.argsort(cols["time"])
+            np.testing.assert_allclose(np.array(cols["time"])[order], exp_t, rtol=1e-9)
+            np.testing.assert_allclose(np.array(cols["value"])[order], exp_v, rtol=1e-9)
+
+    def test_stripes_cut_only_on_record_boundaries(self, split_file):
+        specs = plan_stripes_for_file(str(split_file), stripe_target_mb=0.001)
+        assert len(specs) > 1
+        for spec in specs:
+            for gidx, meta in spec["groups"].items():
+                first = min(
+                    (sb for sb in spec["subblocks"] if str(sb["group_idx"]) == gidx),
+                    key=lambda sb: sb["seq"],
+                )
+                assert first["byte_start"] % meta["record_size"] == 0
+
+    def test_unsorted_group_kept_in_one_stripe(self, split_file, monkeypatch):
+        import impulse_data_sources.mdf.mdf_decode as mdf_decode
+
+        monkeypatch.setattr(
+            mdf_decode,
+            "unsorted_fields_from_ctx",
+            lambda *_a, **_k: {"rec_id_size": 1, "record_id": 1, "cg_record_sizes": {}},
+        )
+        specs = plan_stripes_for_file(str(split_file), stripe_target_mb=0.001)
+        owners = defaultdict(set)
+        for i, spec in enumerate(specs):
+            for sb in spec["subblocks"]:
+                owners[sb["group_idx"]].add(i)
+        assert owners and all(len(v) == 1 for v in owners.values())
+
+    def test_misaligned_run_start_resyncs_to_record_boundary(self, tmp_path):
+        # Stream bytes [24, 64) of 4 (t, v) records of 16 bytes, as if the block
+        # holding bytes [0, 24) had failed to decompress: the 8 bytes of record 1
+        # are skipped and decoding resumes at record 2.
+        rec = b"".join(struct.pack("<dd", float(i), 100.0 + i) for i in range(4))
+        path = tmp_path / "tail.mf4"
+        path.write_bytes(make_dt_block(rec[24:]))
+        field = {"bit_offset": 0, "bit_count": 64, "data_type": 4, "cc_type": -1, "cc_params": []}
+        master = {**field, "byte_offset": 0, "channel_type": 2}
+        sig = {**field, "byte_offset": 8, "channel_type": 0, "channel_id": 7, "cn_flags": 0}
+        spec = {
+            "file_path": str(path),
+            "byte_start": 0,
+            "byte_end": path.stat().st_size,
+            "groups": {"0": {"record_size": 16, "master_info": master, "channels": [sig]}},
+            "subblocks": [
+                {
+                    "group_idx": 0,
+                    "abs_off": 0,
+                    "on_disk_len": path.stat().st_size,
+                    "seq": 1,
+                    "byte_start": 24,
+                    "byte_len": 40,
+                    "rec_start": 1,
+                    "rec_count": 3,
+                }
+            ],
+        }
+        batches = list(convert_stripe_spec_to_arrow_batches(spec))
+        assert [b.column("time").to_pylist() for b in batches] == [[2.0, 3.0]]
+        assert [b.column("value").to_pylist() for b in batches] == [[102.0, 103.0]]
+
+    def test_gap_in_run_drops_partial_record_and_warns(self, tmp_path, caplog):
+        # seq 0 ends mid-record and seq 1 is missing, so the run restarts at seq 2:
+        # the dangling half-record is dropped (with a warning), not mis-joined.
+        rec = b"".join(struct.pack("<dd", float(i), 100.0 + i) for i in range(4))
+        b0, b2 = make_dt_block(rec[:24]), make_dt_block(rec[40:])
+        path = tmp_path / "gap.mf4"
+        path.write_bytes(b0 + b2)
+        field = {"bit_offset": 0, "bit_count": 64, "data_type": 4, "cc_type": -1, "cc_params": []}
+        master = {**field, "byte_offset": 0, "channel_type": 2}
+        sig = {**field, "byte_offset": 8, "channel_type": 0, "channel_id": 7, "cn_flags": 0}
+        sb = {"group_idx": 0, "rec_start": 0, "rec_count": 0}
+        spec = {
+            "file_path": str(path),
+            "byte_start": 0,
+            "byte_end": len(b0) + len(b2),
+            "groups": {"0": {"record_size": 16, "master_info": master, "channels": [sig]}},
+            "subblocks": [
+                {**sb, "abs_off": 0, "on_disk_len": len(b0), "seq": 0, "byte_start": 0},
+                {**sb, "abs_off": len(b0), "on_disk_len": len(b2), "seq": 2, "byte_start": 40},
+            ],
+        }
+        with caplog.at_level("WARNING", logger="impulse_data_sources.mdf.convert"):
+            batches = list(convert_stripe_spec_to_arrow_batches(spec))
+        assert [t for b in batches for t in b.column("time").to_pylist()] == [0.0, 3.0]
+        assert "dropping 8-byte partial record" in caplog.text
+
+        spec["groups"]["0"]["record_size"] = 0
+        assert list(convert_stripe_spec_to_arrow_batches(spec)) == []
 
 
 class TestDlRowRangeEmit:

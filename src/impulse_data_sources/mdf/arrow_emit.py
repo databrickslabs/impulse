@@ -778,7 +778,16 @@ def convert_stripe_spec_to_arrow_batches(
     spec keys: file_path, byte_start, byte_end, time_dtype,
       value_dtype, run_length_encoding, time_offset,
       groups: {str(group_key): {record_size, master_info, channels:[ch_dicts]}},
-      subblocks: [{grp, abs_off, on_disk_len, rec_start, rec_count}].
+      subblocks: [{group_idx, abs_off, on_disk_len, rec_start, rec_count,
+                   seq, byte_start, byte_len}].
+
+    MDF4 lets a record continue from one data block into the next. Within a
+    group, sub-blocks are therefore decoded in stream order (``seq``) and the
+    trailing partial record of one is carried into the next. The planner only
+    cuts stripes on record boundaries, so a run of consecutive sub-blocks always
+    starts aligned; if it doesn't (e.g. a preceding sub-block failed to
+    decompress), decoding resumes at the next record boundary. Specs without
+    ``seq``/``byte_start`` fall back to treating each sub-block independently.
 
     Emits the SAME schema as convert_spec_to_arrow_batches (signals, or the RLE
     variant), so it is a drop-in alternative read path.
@@ -833,7 +842,7 @@ def convert_stripe_spec_to_arrow_batches(
 
         if rec_id_size > 0:
             parts = []
-            for sb in sorted(subs, key=lambda x: x["abs_off"]):
+            for sb in sorted(subs, key=lambda x: x.get("seq", x["abs_off"])):
                 rel = sb["abs_off"] - byte_start
                 try:
                     t0 = _now()
@@ -862,7 +871,10 @@ def convert_stripe_spec_to_arrow_batches(
             )
             continue
 
-        for sb in sorted(subs, key=lambda x: x["rec_start"]):
+        carry = b""  # trailing partial record of the previous sub-block
+        next_seq = None  # seq that continues the current run of sub-blocks
+        rec_idx = 0  # stream record index of the first record in `raw`
+        for sb in sorted(subs, key=lambda x: x.get("seq", x["rec_start"])):
             rel = sb["abs_off"] - byte_start
             try:
                 t0 = _now()
@@ -870,33 +882,44 @@ def convert_stripe_spec_to_arrow_batches(
                 prof["decode"] += _now() - t0
             except Exception as e:
                 log.warning("stripe decompress failed gidx=%s off=%d: %s", gidx, sb["abs_off"], e)
+                carry, next_seq = b"", None
                 continue
-            actual = len(raw) // record_size if record_size else 0
-            if actual == 0:
+            if not record_size:
                 continue
-            t0 = _now()
-            if master_info is not None:
-                try:
-                    ts = extract_timestamps(
-                        raw, record_size, master_info, index_offset=sb["rec_start"]
-                    )
-                except ValueError as e:
-                    log.warning("master decode failed gidx=%s, skipping group: %s", gidx, e)
-                    break
+            if "byte_start" not in sb:
+                rec_idx = sb["rec_start"]
+            elif next_seq is not None and sb["seq"] == next_seq:
+                raw = carry + raw
             else:
-                ts = np.arange(sb["rec_start"], sb["rec_start"] + actual, dtype=np.float64)
-            if time_offset:
-                ts = ts + time_offset
-            prof["decode"] += _now() - t0
-            for ch in channels:
-                try:
-                    t0 = _now()
-                    values = extract_signal(raw, record_size, ch)
-                    prof["decode"] += _now() - t0
-                    if values is None:
-                        continue
-                    yield from emit_fn(ts, values, ch["channel_id"])
-                except Exception as e:
-                    log.warning("stripe extract failed ch=%s: %s", ch.get("channel_id"), e)
-                    continue
+                if carry:
+                    log.warning(
+                        "stripe gidx=%s: dropping %d-byte partial record before seq %s",
+                        gidx,
+                        len(carry),
+                        sb["seq"],
+                    )
+                skip = (-sb["byte_start"]) % record_size
+                raw = raw[skip:]
+                rec_idx = (sb["byte_start"] + skip) // record_size
+            if "seq" in sb:
+                next_seq = sb["seq"] + 1
+            n_rec = len(raw) // record_size
+            carry = raw[n_rec * record_size :] if "byte_start" in sb else b""
+            if n_rec == 0:
+                continue
+            raw = raw[: n_rec * record_size]
+            yield from _emit_prepared_signal_group(
+                raw,
+                channels,
+                record_size,
+                master_info,
+                time_offset,
+                emit_fn,
+                prof,
+                log,
+                meta.get("data_block_addr", 0),
+                _now,
+                index_offset=rec_idx,
+            )
+            rec_idx += n_rec
     yield from flush_fn()

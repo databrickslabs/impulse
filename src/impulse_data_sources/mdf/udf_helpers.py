@@ -19,6 +19,7 @@ from .mdf_blocks import (  # noqa: F401
     read_raw_data,
     dt_data_extent,
     parse_subblocks,
+    parse_subblock_extents,
     _collect_dl_block_addrs,
     _decompress_subblock_blob,
     _read_block_chunks,

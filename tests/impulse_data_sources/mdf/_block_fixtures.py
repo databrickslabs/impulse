@@ -152,3 +152,42 @@ def make_cc_block(
     return (
         b"##CC" + b"\x00" * 4 + struct.pack("<Q", length) + struct.pack("<Q", link_count) + header
     )
+
+
+def rewrite_with_split_blocks(src_path: str, dst_path: str, chunk_bytes: int) -> None:
+    """Copy an MDF4 file so every data group points at a ##DL of small blocks.
+
+    Each group's data stream is cut into ``chunk_bytes``-sized pieces, written
+    alternately as ##DT and ##DZ blocks. When ``chunk_bytes`` isn't a multiple of
+    the record size, records continue from one data block into the next, as MDF4
+    permits. The new blocks and DL are appended; only each DG's data link
+    (``dg_links[2]``) is patched, so the original blocks become unreferenced.
+    """
+    from impulse_data_sources.mdf.mdf4_reader import MDF4Reader
+    from impulse_data_sources.mdf.mdf_blocks import read_raw_data
+
+    with open(src_path, "rb") as fh:
+        blob = bytearray(fh.read())
+    channels = MDF4Reader(file_bytes=bytes(blob)).scan_metadata()
+    groups = {}
+    for ch in channels:
+        groups.setdefault(ch.dg_block_addr, ch)
+
+    def _append(block: bytes) -> int:
+        blob.extend(b"\x00" * (-len(blob) % 8))  # MDF4 blocks are 8-byte aligned
+        addr = len(blob)
+        blob.extend(block)
+        return addr
+
+    for dg_addr, ch in groups.items():
+        payload = read_raw_data(io.BytesIO(bytes(blob)), ch.data_block_addr, ch.record_size, 0)
+        chunks = [payload[i : i + chunk_bytes] for i in range(0, len(payload), chunk_bytes)]
+        addrs = [
+            _append(make_dt_block(c) if i % 2 == 0 else make_dz_block(c))
+            for i, c in enumerate(chunks)
+        ]
+        dl_addr = _append(make_dl_block(0, addrs))
+        blob[dg_addr + 24 + 16 : dg_addr + 24 + 24] = struct.pack("<Q", dl_addr)
+
+    with open(dst_path, "wb") as fh:
+        fh.write(bytes(blob))

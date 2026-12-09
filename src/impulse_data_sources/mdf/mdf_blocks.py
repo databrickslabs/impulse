@@ -388,6 +388,43 @@ def _read_block_chunks(
         yield raw, start
 
 
+def parse_subblock_extents(f, data_block_addr, record_size, sample_count):
+    """Like :func:`parse_subblocks`, but return exact byte extents instead of
+    record counts: a list of ``(abs_offset, on_disk_len, byte_start, byte_len)``.
+
+    ``byte_start``/``byte_len`` locate each sub-block's *uncompressed* payload in
+    the group's logical data stream (the concatenation of all sub-blocks in list
+    order). MDF4 lets a record continue from one ##DT/##DZ into the next, so
+    ``byte_start`` need not be a multiple of ``record_size``; the stripe planner
+    uses it to cut stripes only on record boundaries.
+    """
+    f.seek(data_block_addr)
+    bid = f.read(4)
+    if bid in (b"##DL", b"##HL"):
+        dl = resolve_dl_addr(f, data_block_addr)
+        if dl is None:
+            return []
+        out = []
+        byte_start = 0
+        for sa in _collect_dl_block_addrs(f, dl):
+            f.seek(sa)
+            sid = f.read(4)
+            f.read(4)
+            length = struct.unpack("<Q", f.read(8))[0]
+            if sid == b"##DZ":
+                f.seek(sa + 32)
+                ulen = struct.unpack("<Q", f.read(8))[0]  # dz_org_size (uncompressed)
+            else:  # ##DT
+                ulen = length - 24
+            out.append((sa, length, byte_start, ulen))
+            byte_start += ulen
+        return out
+    # Standalone ##DT/##DZ or unknown block: one sub-block holding the whole stream.
+    f.seek(data_block_addr + 8)
+    length = struct.unpack("<Q", f.read(8))[0]
+    return [(data_block_addr, length, 0, record_size * sample_count)]
+
+
 def parse_subblocks(f, data_block_addr, record_size, sample_count):
     """Return the data sub-blocks of ONE group as a list of
     (abs_offset, on_disk_len, rec_start, rec_count). Used to build the block map

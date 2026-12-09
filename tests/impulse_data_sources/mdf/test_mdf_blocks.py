@@ -14,6 +14,7 @@ from impulse_data_sources.mdf.mdf_blocks import (
     decompress_dz,
     dt_data_extent,
     parse_subblocks,
+    parse_subblock_extents,
     read_data_list_range,
     read_raw_data,
     resolve_dl_addr,
@@ -144,6 +145,23 @@ class TestDlHlBlocks:
         with io.BytesIO(hl_blob) as f:
             subs_hl = parse_subblocks(f, hl_addr, 8, 2)
         assert len(subs_hl) == 2
+
+    def test_parse_subblock_extents_track_mid_record_boundaries(self):
+        dt_blob = make_dt_block(struct.pack("<2d", 1.0, 2.0))
+        with io.BytesIO(dt_blob) as f:
+            assert parse_subblock_extents(f, 0, 8, 2) == [(0, len(dt_blob), 0, 16)]
+
+        # 3 records of 8 bytes split 12 / 4+8: the second block starts mid-record.
+        rec = struct.pack("<3d", 1.0, 2.0, 3.0)
+        dz = make_dz_block(rec[12:])
+        blob, dl_addr = build_dl_file([rec[:12], dz])
+        with io.BytesIO(blob) as f:
+            ext = parse_subblock_extents(f, dl_addr, 8, 3)
+        assert [(e[2], e[3]) for e in ext] == [(0, 12), (12, 12)]
+
+        hl_none = b"##HL" + b"\x00" * 4 + struct.pack("<QQQ", 32, 1, 0)
+        with io.BytesIO(hl_none) as f:
+            assert parse_subblock_extents(f, 0, 8, 1) == []
 
 
 class TestReadBlockChunks:

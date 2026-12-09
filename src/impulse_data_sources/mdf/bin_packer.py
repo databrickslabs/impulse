@@ -267,12 +267,16 @@ def plan_stripes_for_file(
     a sub-block-count cap. A stripe is decoded with one sequential read
     (udf_helpers.convert_stripe_spec_to_arrow_batches).
 
+    Correctness takes precedence over those bounds: stripes are only cut where
+    every group's next sub-block starts on a record boundary (MDF4 records may
+    span data blocks), and an unsorted DG is never split across stripes.
+
     Returns stripe spec dicts. file_bytes lets a caller that already loaded the
     file pass it in (avoids a re-read).
     """
     import io
     from .mdf4_reader import MDF4Reader
-    from .udf_helpers import parse_subblocks
+    from .udf_helpers import parse_subblock_extents
 
     if file_bytes is None:
         with open(file_path, "rb") as fh:
@@ -325,21 +329,38 @@ def plan_stripes_for_file(
         }
         meta.update(unsorted_fields_from_ctx(ch0.dg_block_addr, ch0.record_id, unsorted_dg_ctx))
         groups_meta[group_idx] = meta
-        for soff, slen, rstart, rcount in parse_subblocks(bio, ch0.data_block_addr, rs, sc):
-            if rcount <= 0 and slen <= 0:
+        unsorted = meta.get("rec_id_size", 0) > 0
+        extents = parse_subblock_extents(bio, ch0.data_block_addr, rs, sc)
+        seq = 0
+        for soff, slen, bstart, blen in extents:
+            if blen <= 0 and slen <= 0:
                 continue
+            # A boundary *into* this sub-block is safe to cut a stripe at only if
+            # the previous block ended on a record boundary. Unsorted DGs are never
+            # split: their records are variable-size/interleaved, so a stripe that
+            # starts mid-DG can't find record boundaries (and the virtual-master
+            # row index would restart at 0).
+            cut_safe_before = seq == 0 or (not unsorted and bstart % rs == 0)
             subblocks.append(
                 {
                     "group_idx": group_idx,
                     "grp": ch0.data_block_addr,
                     "abs_off": soff,
                     "on_disk_len": slen,
-                    "rec_start": rstart,
-                    "rec_count": rcount,
+                    "seq": seq,
+                    "byte_start": bstart,
+                    "byte_len": blen,
+                    "rec_start": bstart // rs,
+                    "rec_count": (bstart + blen) // rs - bstart // rs,
+                    "_cut_safe_before": cut_safe_before,
                 }
             )
+            seq += 1
+        meta["n_subblocks"] = seq
 
     subblocks.sort(key=lambda s: s["abs_off"])
+    # (group_idx, seq) -> whether the boundary between seq-1 and seq is cut-safe.
+    cut_safe = {(sb["group_idx"], sb["seq"]): sb.pop("_cut_safe_before") for sb in subblocks}
 
     specs = []
     cur = []
@@ -368,17 +389,36 @@ def plan_stripes_for_file(
             cur_lo = cur_hi = None
             cur_grps = set()
 
+    # A stripe may only be cut where no group has an unsafe boundary "open", i.e.
+    # one side assigned to a stripe and the other not yet. Otherwise a record that
+    # spans two data blocks would be split across stripes and decoded misaligned.
+    assigned = set()
+    open_unsafe = 0
+
+    def _assign(gidx, seq):
+        nonlocal open_unsafe
+        n_sub = groups_meta[gidx]["n_subblocks"]
+        for nb, boundary in ((seq - 1, seq), (seq + 1, seq + 1)):
+            if 0 <= nb < n_sub and not cut_safe[(gidx, boundary)]:
+                open_unsafe += -1 if (gidx, nb) in assigned else 1
+        assigned.add((gidx, seq))
+
     for sb in subblocks:
         gidx = sb["group_idx"]
         rows = sb["rec_count"] * groups_meta[gidx]["n_channels"]
         gap = (sb["abs_off"] - cur_hi) if cur_hi is not None else 0
-        if cur and (
-            cur_rows + rows > target_rows
-            or cur_bytes + sb["on_disk_len"] > stripe_bytes_cap
-            or gap > gap_threshold
-            or len(cur) >= max_subblocks_per_stripe
+        if (
+            cur
+            and open_unsafe == 0
+            and (
+                cur_rows + rows > target_rows
+                or cur_bytes + sb["on_disk_len"] > stripe_bytes_cap
+                or gap > gap_threshold
+                or len(cur) >= max_subblocks_per_stripe
+            )
         ):
             _flush()
+        _assign(gidx, sb["seq"])
         cur.append(sb)
         cur_rows += rows
         cur_bytes += sb["on_disk_len"]

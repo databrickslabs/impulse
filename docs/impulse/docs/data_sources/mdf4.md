@@ -109,7 +109,7 @@ signals = (
 | ------ | ------- | ------- |
 | `target_partition_mb` | `64` | target output size per Spark task |
 | `partitioning` | `stripe` | `stripe` (byte-offset; reads each file once to build a block map) or `group` (per-channel-group) |
-| `stripe_target_mb` | `128` | compressed bytes per stripe (stripe mode) |
+| `stripe_target_mb` | `128` | target compressed bytes per stripe (stripe mode); stripes are only cut on record boundaries, so a stripe can exceed it |
 | `max_groups_per_partition` | `64` | cap on small groups coalesced into one task |
 | `time_dtype` / `value_dtype` | `float64` | `float32` halves a column's on-disk size |
 | `run_length_encoding` | `false` | collapse constant runs into `[tstart, tend)` intervals (+ a terminal point row per channel) |
@@ -404,8 +404,14 @@ on this in production workflows.
 | **Attachments** — `##AT` blocks are not loaded. | LOW | not implemented |
 | **Events / global metadata** — `##EV`, `##FH`, `##CH`, and other non-DG block types are not parsed. | LOW | not implemented |
 
+**Records spanning data blocks:** MDF4 allows a record to continue from one
+`##DT`/`##DZ` into the next. Group mode reads the whole stream; stripe mode
+carries the partial record into the next sub-block and only cuts stripes where
+the next block starts on a record boundary.
+
 **Unsorted DGs:** reads filter interleaved records by `record_id` before decode.
-Stripe mode concatenates sub-blocks, then filters once per channel group.
+Stripe mode keeps each unsorted channel group in a single stripe, concatenates its
+sub-blocks, then filters once.
 
 ### Conversion (`##CC`) fields not applied
 
