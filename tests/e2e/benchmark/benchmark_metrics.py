@@ -60,9 +60,8 @@ EXECUTOR_PEAKS = {
     "peak_executor_onheap_execution_bytes": "OnHeapExecutionMemory",
 }
 
-# Job cluster: wait before each scenario, so that the idle Python workers of the previous one (and
-# their memory) are gone before its stages count. Spark stops a node's idle Python workers once it
-# has run no Python for 60 s, checked every 10 s (`PythonWorkerFactory`).
+# Job cluster: wait before each scenario until Spark has stopped the previous one's idle Python
+# workers (60 s without Python, checked every 10 s), whose memory would count towards this one.
 PYTHON_WORKER_IDLE_S = 80
 
 # Serverless: query metrics summed over a scenario's queries, by result column, with their scale.
