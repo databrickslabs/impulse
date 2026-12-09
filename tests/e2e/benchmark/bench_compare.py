@@ -40,6 +40,7 @@ from benchmark_report import (
     PUSHDOWN_PAIRS,
     broken_invariants,
 )
+from fingerprints import fingerprint_diff
 
 p = params()
 BASELINE_RUNS = 5
@@ -83,24 +84,6 @@ def fmt(metric, value):
     if metric.endswith("_share"):
         return f"{value:.0%}"
     return f"{value:,.0f}"
-
-
-def fingerprint_diff(actual, expected, rtol=FINGERPRINT_RTOL, exact_hashes=False):
-    """Keys that differ; the `rows_hash`es (exactly) only with `exact_hashes`, as last digits
-    of the values may change between commits."""
-    keys = sorted(
-        k
-        for k in set(actual or {}) | set(expected or {})
-        if not k.endswith("_hash") or (exact_hashes and k.endswith(".rows_hash"))
-    )
-    return [
-        k
-        for k in keys
-        if k not in actual
-        or k not in expected
-        or (k.endswith("_hash") and actual[k] != expected[k])
-        or abs(actual[k] - expected[k]) > rtol * max(abs(expected[k]), 1.0)
-    ]
 
 
 def plan_findings(scenario, run, base):
@@ -170,7 +153,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
             f"| `{metric}` | {fmt(metric, value)} | {fmt(metric, median)} | {delta_text} |"
         )
     if run.fingerprint is not None and base and base[0].fingerprint is not None:
-        diff = fingerprint_diff(run.fingerprint, base[0].fingerprint)
+        diff = fingerprint_diff(run.fingerprint, base[0].fingerprint, FINGERPRINT_RTOL)
         if diff:
             warnings.append(f"{scenario}: gold tables differ from the baseline: {diff[:10]}")
     if scenario in PLAN_SCENARIOS:
@@ -183,7 +166,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
 # Re-ingested trips give the same gold tables again.
 full, delta = current.get("full"), current.get("incremental_delta")
 if full and delta and full.fingerprint is not None and delta.fingerprint is not None:
-    diff = fingerprint_diff(delta.fingerprint, full.fingerprint)
+    diff = fingerprint_diff(delta.fingerprint, full.fingerprint, FINGERPRINT_RTOL)
     if diff:
         warnings.append(f"incremental_delta: gold tables differ from full's: {diff[:10]}")
 
