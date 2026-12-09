@@ -130,8 +130,8 @@ the chunk's own rows are visible.
 - `runs` (`Mapping[str, str]`): The rule's run names to pipeline run names.
 - `kept` (`bool`): Whether the hook runs on the kept samples (``kept_columns``, ``emit``).
 - `has_factor` (`bool`): Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
-- `chunk_local` (`bool`): Whether the hooks run chunk by chunk on another pushdown's rows (see the
-rule's :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services
+- `chunk_local` (`bool`): Whether the hooks run chunk by chunk on another pushdown's rows (the
+``CHUNK`` phase, :class:`~.contract.Phase`): the in-chunk services
 only, with :attr:`prev` and :attr:`next` null at the chunk's edges.
 
 #### kept\_stage

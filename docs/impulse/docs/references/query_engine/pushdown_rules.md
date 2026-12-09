@@ -66,6 +66,37 @@ The limits of every rule in the composition apply, e.g. a whole-number rate on i
 timestamps. If one of them does not hold, the composition falls back to its pushed-down parts,
 e.g. the resample alone.
 
+## Rule contract
+
+For contributors adding a rule. Every pushed-down subtree declares a contract, and the contracts
+alone decide whether rules compose:
+
+| Declared | Values |
+|----------|--------|
+| Phases, in order | Row-local (one row at a time), ordered per channel (the series in order), chunk-local (the rows of one chunk in order), ordered per container (all rows of a series of one container in order), aggregate (one value per container, not run yet) |
+| Shape of the rows read and emitted | Samples, intervals, points, scalar |
+| Row order | Whether its rows keep the series order |
+| Presence | Whether a series with samples may emit no rows |
+
+A composition is pushed down when each rule reads the shape the rule below it emits, and Spark
+runs their phases in this order: a first rule reading the channel (row-local or ordered per
+channel), row-local rules on its rows, then at most one chunk-local phase and one phase ordered
+per container.
+
+How a result leaves Spark depends only on the shape a rule emits, so a rule does not implement
+decoding:
+
+| Shape | Result | Without the UDF |
+|-------|--------|-----------------|
+| Samples | `SampleSeries` | Rows of a calculated channel |
+| Intervals | `Intervals` | Value of a `solve()` selection |
+
+Points and scalars have no rule yet.
+
+**API:** [`LinkContract`](../api/impulse_query_engine/analyze/query/optimizer/contract.md),
+[`codecs`](../api/impulse_query_engine/analyze/query/optimizer/codecs.md),
+[`PushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/pushdown.md)
+
 ## Planned rules
 
 - **Scalar maps**, e.g. `rpm * 60 / 1000`, also composed, e.g. `(rpm * 60 / 1000) > 5`.

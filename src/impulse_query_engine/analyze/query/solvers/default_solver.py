@@ -29,7 +29,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushedNode,
     QueryOptimizer,
     apply_pushdowns,
-    builtin_rules,
+    codec_for,
     finish_rows,
     finishing_rules,
 )
@@ -240,20 +240,12 @@ class TimeSeriesCache(SeriesCache):
         Returns
         -------
         Any or None
-            The rule-decoded result, or ``None``.
-
-        Raises
-        ------
-        KeyError
-            If the node's rule is not a built-in rule.
+            The result decoded by the codec of the rows' shape, or ``None``.
         """
         entry = self._pushed.get(id(expression))
         if entry is None or not all(self._has_rows(s, entry.variant) for s in entry.selectors):
             return None
-        rule = builtin_rules().get(entry.rule)
-        if rule is None:
-            raise KeyError(f"no pushdown rule named {entry.rule!r} to decode {expression}")
-        return rule.decode(entry, self)
+        return codec_for(entry.shape).decode(entry, self)
 
     def _has_rows(self, selector, variant: int) -> bool:
         """Whether *selector*'s channel in this container has rows of *variant*."""
@@ -1390,8 +1382,6 @@ class DefaultSolver(QuerySolver):
                 targets = plan.native_targets(calculated_channels)
             elif solve_selections is not None:
                 targets = plan.native_selections(solve_selections)
-            if targets is None:
-                self._check_udf_rules(plan)
             # Raw rows are only read by the UDF, for selectors that are not pushed down.
             include_raw = targets is None and bool(plan.raw_selector_ids)
             channel_data = self._apply_pushdowns(q, channels_df, plan, include_raw)
@@ -1413,26 +1403,6 @@ class DefaultSolver(QuerySolver):
             return None
         logger.info("Spark pushdown plan: %s", plan.describe())
         return plan
-
-    @staticmethod
-    def _check_udf_rules(plan: PushdownPlan) -> None:
-        """Fail on the driver if the UDF could not decode a pushed-down node of *plan*.
-
-        Raises
-        ------
-        ValueError
-            If a rule is not the built-in rule of its name (:func:`builtin_rules`).
-        """
-        builtin = builtin_rules()
-        for pushdown in plan.pushdowns_by_variant.values():
-            # A chain's last link decodes it (PushedNode.rule); the links below it run in
-            # Spark only.
-            rule = pushdown.rule
-            if type(rule) is not type(builtin.get(rule.name)):
-                raise ValueError(
-                    f"pushdown rule {rule.name!r} ({type(rule).__name__}) is not a built-in "
-                    "rule; the UDF can only decode the built-in rules"
-                )
 
     def _apply_pushdowns(
         self,

@@ -1,3 +1,4 @@
+from .codecs import ShapeCodec, codec_for
 from .condition_rule import ConditionPushdownRule
 from .context import (
     ELEMENT_TYPE,
@@ -8,6 +9,7 @@ from .context import (
     SeriesContext,
     StepContext,
 )
+from .contract import LinkContract, Phase, Shape
 from .pipeline import (
     CHUNK_ROWS,
     SeriesPipeline,
@@ -30,7 +32,7 @@ from .pushdown import (
     SeriesInput,
     series_input,
 )
-from .query_optimizer import QueryOptimizer, builtin_rules, default_rules
+from .query_optimizer import QueryOptimizer, default_rules
 from .resample_rule import ResamplePushdownRule
 from .traversal import Classifier
 
@@ -44,7 +46,9 @@ __all__ = [
     "VARIANTS_COL",
     "Classifier",
     "ConditionPushdownRule",
+    "LinkContract",
     "Operand",
+    "Phase",
     "ProducerGroup",
     "Pushdown",
     "PushdownContext",
@@ -60,9 +64,11 @@ __all__ = [
     "SeriesContext",
     "SeriesInput",
     "SeriesPipeline",
+    "Shape",
+    "ShapeCodec",
     "StepContext",
     "apply_pushdowns",
-    "builtin_rules",
+    "codec_for",
     "default_rules",
     "finish_rows",
     "finishing_rules",

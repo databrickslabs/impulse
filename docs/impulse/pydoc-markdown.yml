@@ -25,6 +25,8 @@ loaders:
       - impulse_query_engine.analyze.query.solvers.solver_config
       - impulse_query_engine.analyze.query.solvers.query_solver
       - impulse_query_engine.analyze.query.optimizer.pushdown
+      - impulse_query_engine.analyze.query.optimizer.contract
+      - impulse_query_engine.analyze.query.optimizer.codecs
       - impulse_query_engine.analyze.query.optimizer.context
       - impulse_query_engine.analyze.query.optimizer.pipeline
       - impulse_query_engine.analyze.query.optimizer.plan

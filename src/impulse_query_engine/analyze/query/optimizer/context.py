@@ -163,8 +163,8 @@ class SeriesContext:
     has_factor : bool
         Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
     chunk_local : bool
-        Whether the hooks run chunk by chunk on another pushdown's rows (see the
-        rule's :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services
+        Whether the hooks run chunk by chunk on another pushdown's rows (the
+        ``CHUNK`` phase, :class:`~.contract.Phase`): the in-chunk services
         only, with :attr:`prev` and :attr:`next` null at the chunk's edges.
     """
 

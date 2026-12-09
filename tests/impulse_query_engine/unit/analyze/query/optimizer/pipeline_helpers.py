@@ -22,6 +22,8 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownRule,
     SeriesContext,
     StepContext,
+    LinkContract,
+    Phase,
     apply_pushdowns,
     series_input,
 )
@@ -149,17 +151,13 @@ def _selector_op(node, operand, operation: str) -> TimeSeriesSelector | None:
 
 
 class _SampleRows:
-    """Test-only rules' results: the derived rows of their one selector, as samples."""
+    """Test-only rules' contract: samples to samples, in series order."""
 
-    def decode(self, pushed, cache):
-        (selector,) = pushed.selectors
-        return selector.build(cache, variant=pushed.variant)
+    #: The phases of the rule's pushdowns.
+    phases: tuple[Phase, ...] = (Phase.CHANNEL,)
 
-    def emits_result_rows(self, pushdown):
-        return True
-
-    def emits_in_order(self, pushdown):
-        return True
+    def contract(self, pushdown):
+        return LinkContract(self.phases, keeps_order=True)
 
 
 class DiffRule(_SampleRows, PushdownRule):
@@ -184,7 +182,7 @@ class OffsetRule(_SampleRows, PushdownRule):
     """Test-only per-sample rule adding its ``offset`` parameter to every value."""
 
     name = "offset"
-    ordered = False
+    phases = (Phase.ROW,)
 
     def match(self, node, operand):
         return None
@@ -200,6 +198,7 @@ class ScaleRule(_SampleRows, PushdownRule):
     """
 
     name = "scale"
+    phases = (Phase.ROW,)
 
     def match(self, node, operand):
         if (
@@ -218,9 +217,6 @@ class ScaleRule(_SampleRows, PushdownRule):
         if source is None or not source.sources:
             return None
         return self.pushdown(source.sources[0], float(factor))
-
-    def has_step(self, pushdown):
-        return True
 
     def step_row(self, pushdown, row, ctx: StepContext) -> Column:
         # Times left out keep the row's own.
@@ -243,14 +239,12 @@ class StepRule(_SampleRows, PushdownRule):
     """Test-only step with the given hooks: ``keep(row)`` and ``row(row, ctx)``."""
 
     match = OffsetRule.match
+    phases = (Phase.ROW,)
 
     def __init__(self, name: str, keep=None, row=None):
         self.name = name
         self._keep = keep
         self._row = row
-
-    def has_step(self, pushdown):
-        return True
 
     def step_keep(self, pushdown, row, ctx: StepContext) -> Column:
         return F.lit(True) if self._keep is None else self._keep(row)

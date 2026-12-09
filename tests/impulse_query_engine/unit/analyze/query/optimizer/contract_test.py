@@ -1,0 +1,178 @@
+# pylint: disable=missing-function-docstring
+"""Link contracts: what a link may declare, and which chains of links are accepted."""
+
+import pyspark.sql.types as T
+import pytest
+
+from impulse_query_engine.analyze.query.optimizer import (
+    ConditionPushdownRule,
+    LinkContract,
+    Phase,
+    Pushdown,
+    PushdownContext,
+    ResamplePushdownRule,
+    Shape,
+    codec_for,
+)
+from impulse_query_engine.analyze.query.optimizer.contract import order_kept, shapes_match
+from impulse_query_engine.analyze.query.optimizer.pipeline import runs
+from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
+from impulse_query_engine.model.series.intervals import Intervals
+from impulse_query_engine.model.series.sample_series import SampleSeries
+from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test import _X
+from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
+    DiffRule,
+    OffsetRule,
+    ScaleRule,
+)
+
+_LONG = PushdownContext(T.LongType(), T.LongType())
+_R, _C, _L, _K, _A = Phase.ROW, Phase.CHANNEL, Phase.CHUNK, Phase.CONTAINER, Phase.AGGREGATE
+
+
+def _links(*letters: str, **kwargs) -> list[LinkContract]:
+    return [LinkContract(tuple(Phase(letter) for letter in link), **kwargs) for link in letters]
+
+
+class TestLinkContract:
+    @pytest.mark.parametrize("phases", [(_R,), (_C,), (_C, _K), (_R, _L, _K), (_R, _K, _A)])
+    def test_phases_in_pipeline_order(self, phases):
+        assert LinkContract(phases).letters == "".join(p.value for p in phases)
+
+    @pytest.mark.parametrize("phases", [(), (_K, _C), (_C, _R), (_R, _R), (_K, _L)])
+    def test_phases_out_of_order_are_rejected(self, phases):
+        with pytest.raises(ValueError, match="order R, C, L, K, A"):
+            LinkContract(phases)
+
+    def test_sample_hooks_run_in_one_phase(self):
+        with pytest.raises(ValueError, match="one of CHANNEL and CHUNK"):
+            LinkContract((_C, _L, _K))
+
+    def test_chunk_phase_must_be_finished(self):
+        # Rows merged chunk by chunk must be completed by the finishing pass.
+        with pytest.raises(ValueError, match="needs a CONTAINER phase"):
+            LinkContract((_R, _L))
+
+    def test_built_in_rules(self):
+        resampled = ResamplePushdownRule().match(_X.resample(2), lambda operand: operand)
+        assert resampled.contract == LinkContract((_C,), keeps_order=True)
+        intervals = {"emits": Shape.INTERVALS, "keeps_order": True, "may_emit_nothing": True}
+        on_channel = ConditionPushdownRule().match(_X > 1, lambda operand: operand)
+        assert on_channel.contract == LinkContract((_C, _K), **intervals)
+        on_source = ConditionPushdownRule().match(_X.resample(2) > 1, lambda _: resampled)
+        assert on_source.contract == LinkContract((_R, _L, _K), **intervals)
+
+
+class TestChainChecks:
+    def test_each_link_reads_what_the_one_below_emits(self):
+        samples, intervals = LinkContract((_C,)), LinkContract((_C, _K), emits=Shape.INTERVALS)
+        on_intervals = LinkContract((_R,), reads=Shape.INTERVALS, emits=Shape.INTERVALS)
+        assert shapes_match([samples]) and shapes_match([samples, LinkContract((_R,))])
+        assert shapes_match([intervals, on_intervals])
+        assert not shapes_match([intervals, LinkContract((_R,))])
+        assert not shapes_match([samples, on_intervals])
+        # A chain's first link reads the channel's samples.
+        assert not shapes_match([on_intervals])
+
+    def test_links_below_a_chunk_phase_keep_the_order(self):
+        in_order = {"keeps_order": True}
+        assert order_kept(_links("C", "R"))
+        assert order_kept([*_links("C", "R", **in_order), *_links("RLK")])
+        assert not order_kept([*_links("C", **in_order), *_links("R", "RLK")])
+        assert not order_kept(_links("C", "RLK"))
+
+    @pytest.mark.parametrize(
+        "letters",
+        ["C", "R", "CK", "C R", "R R", "C RK", "C RLK", "R RLK", "C R R RLK", "C K", "C LK"],
+    )
+    def test_phase_sequences_the_pipeline_runs(self, letters):
+        assert runs(_links(*letters.split()))
+
+    @pytest.mark.parametrize(
+        "letters",
+        ["C C", "R C", "CK R", "CK RLK", "C RK R", "C RK K", "CA", "C A", "C RKA", "K", "LK"],
+    )
+    def test_phase_sequences_the_pipeline_does_not_run(self, letters):
+        assert not runs(_links(*letters.split()))
+
+    @pytest.mark.parametrize(
+        "producer", [LinkContract((_R, _K)), LinkContract((_R,), may_emit_nothing=True)]
+    )
+    def test_per_sample_producer_can_neither_finish_nor_emit_nothing(self, producer):
+        with pytest.raises(ValueError, match="need an ordered producer"):
+            runs([producer])
+
+
+def _chain(*rules) -> Pushdown:
+    pushdown = None
+    for rule in rules:
+        pushdown = Pushdown(
+            rule=rule,
+            selector=_X,
+            params=(("offset", 1.0), ("factor", 2.0), ("op", "gt"), ("threshold", 1.0)),
+            consumed=(_X,),
+            sources=() if pushdown is None else (pushdown,),
+        )
+    return pushdown
+
+
+_RESAMPLE, _CONDITION = ResamplePushdownRule(), ConditionPushdownRule()
+_DIFF, _OFFSET, _SCALE = DiffRule(), OffsetRule(), ScaleRule()
+
+
+class TestAcceptedChains:
+    """The chains of the built-in and test-only rules, by the phases of their links."""
+
+    @pytest.mark.parametrize(
+        ("rules", "letters"),
+        [
+            ((_DIFF,), "C"),
+            ((_OFFSET,), "R"),
+            ((_CONDITION,), "CK"),
+            ((_DIFF, _SCALE), "C R"),
+            ((_OFFSET, _SCALE), "R R"),
+            ((_DIFF, _CONDITION), "C RLK"),
+            ((_OFFSET, _CONDITION), "R RLK"),
+            ((_DIFF, _SCALE, _SCALE), "C R R"),
+            ((_DIFF, _SCALE, _CONDITION), "C R RLK"),
+            ((_OFFSET, _SCALE, _CONDITION), "R R RLK"),
+        ],
+    )
+    def test_accepted(self, rules, letters):
+        pushdown = _chain(*rules)
+        assert " ".join(link.contract.letters for link in pushdown.chain) == letters
+        node = _X > 1 if rules[-1] is _CONDITION else _X.diff()
+        assert node.evaluation_type() is codec_for(pushdown.contract.emits).result_type
+        assert _accepted(node, pushdown, _LONG)
+
+    @pytest.mark.parametrize(
+        ("rules", "letters"),
+        [
+            # A second pass over the series in order.
+            ((_DIFF, _DIFF), "C C"),
+            ((_OFFSET, _DIFF), "R C"),
+            # Links after the finishing pass, reading intervals.
+            ((_CONDITION, _SCALE), "CK R"),
+            ((_CONDITION, _CONDITION), "CK RLK"),
+            ((_DIFF, _CONDITION, _SCALE), "C RLK R"),
+        ],
+    )
+    def test_rejected(self, rules, letters):
+        pushdown = _chain(*rules)
+        assert " ".join(link.contract.letters for link in pushdown.chain) == letters
+        for node in (_X > 1, _X.diff()):
+            assert not _accepted(node, pushdown, _LONG)
+
+    def test_node_of_another_result_type_is_rejected(self):
+        assert not _accepted(_X > 1, _chain(_DIFF), _LONG)
+        assert not _accepted(_X.diff(), _chain(_DIFF, _CONDITION), _LONG)
+
+
+class TestCodecs:
+    def test_one_codec_per_shape_with_a_rule(self):
+        samples, intervals = codec_for(Shape.SAMPLES), codec_for(Shape.INTERVALS)
+        assert samples.result_type is SampleSeries and intervals.result_type is Intervals
+        # Samples are a calculated channel's rows; a series has no native solve() value.
+        assert samples.channel_rows and samples.native_value is None
+        assert intervals.native_value is not None and not intervals.channel_rows
+        assert codec_for(Shape.POINTS) is None and codec_for(Shape.SCALAR) is None

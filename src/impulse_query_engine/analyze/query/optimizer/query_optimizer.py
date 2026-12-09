@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from functools import cache, partial
-from types import MappingProxyType
+from collections.abc import Iterable, Sequence
+from functools import partial
 from typing import Any
 
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesExpression
 
+from .codecs import codec_for
 from .condition_rule import ConditionPushdownRule
+from .contract import order_kept, shapes_match
+from .pipeline import runs
 from .plan import PushdownPlan
 from .pushdown import Pushdown, PushdownContext, PushdownRule, check_name
 from .resample_rule import ResamplePushdownRule
@@ -20,12 +22,6 @@ from .traversal import Classifier, discover
 def default_rules() -> tuple[PushdownRule, ...]:
     """All built-in pushdown rules."""
     return (ResamplePushdownRule(), ConditionPushdownRule())
-
-
-@cache
-def builtin_rules() -> Mapping[str, PushdownRule]:
-    """The built-in rules by name; the UDF resolves :attr:`PushedNode.rule` here."""
-    return MappingProxyType({rule.name: rule for rule in default_rules()})
 
 
 class QueryOptimizer:
@@ -56,16 +52,6 @@ class QueryOptimizer:
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise ValueError(f"pushdown rule names must be unique: {duplicates}")
-        for rule in self.rules:
-            # Presence rows and the finishing pass come from the ordered pass only.
-            if not rule.ordered and (rule.may_emit_nothing or rule.finishes):
-                raise ValueError(
-                    f"pushdown rule {rule.name!r}: may_emit_nothing and finishes need an "
-                    "ordered rule"
-                )
-            # Rows merged chunk by chunk must be completed by the finishing pass.
-            if rule.chunk_local and not rule.finishes:
-                raise ValueError(f"pushdown rule {rule.name!r}: chunk_local needs finishes")
 
     def optimize(self, selections: Iterable[Any], context: PushdownContext) -> PushdownPlan:
         """Build the pushdown plan for the *selections* of one solve call.
@@ -81,6 +67,11 @@ class QueryOptimizer:
         -------
         PushdownPlan
             The plan; empty when nothing can be pushed down.
+
+        Raises
+        ------
+        ValueError
+            If a per-sample producer finishes or may emit nothing (:func:`~.pipeline.runs`).
         """
         selections = list(selections)
         if not all(isinstance(s, TimeSeriesExpression) for s in selections):
@@ -121,10 +112,10 @@ class QueryOptimizer:
 def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownContext) -> bool:
     """Whether the pipeline can compute *pushdown* for *node* on the channel data.
 
-    The pipeline computes chains on one channel (:attr:`Pushdown.chain`): the
-    producer's pass, with the row-local steps of the links above it applied to its
-    rows; only the last link may finish them.  A chunk-local last link joins rows
-    chunk by chunk, so the links below it must keep the series order.
+    The pipeline computes chains on one channel (:attr:`Pushdown.chain`).  The links'
+    contracts decide: each link reads what the one below it emits, the links below a
+    chunk-by-chunk phase keep the series order, and the pipeline runs the links' phases
+    in this order (:func:`~.pipeline.runs`).
     """
     chain = pushdown.chain
     if chain is None:
@@ -134,12 +125,8 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     selectors = [*pushdown.consumed, *(link.selector for link in chain)]
     if any(s.selector_id != pushdown.selector.selector_id for s in selectors):
         return False
-    if not all(link.rule.has_step(link) for link in chain[1:]):
-        return False
-    if any(link.rule.finishes for link in chain[:-1]):
-        return False
-    staged = len(chain) > 1 and chain[-1].rule.chunk_local
-    if staged and not all(link.rule.emits_in_order(link) for link in chain[:-1]):
+    links = [link.contract for link in chain]
+    if not (shapes_match(links) and order_kept(links) and runs(links)):
         return False
     return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
         node, pushdown
@@ -147,10 +134,13 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
 
 
 def _has_result_type(node: TimeSeriesExpression, pushdown: Pushdown) -> bool:
-    """Whether *node* evaluates to the type the rule decodes into."""
+    """Whether *node* evaluates to the type results of the pushdown's shape decode into."""
+    codec = codec_for(pushdown.contract.emits)
+    if codec is None:
+        return False
     try:
         actual = node.evaluation_type()
     except Exception:
         # Only disqualifies the candidate; the query's own type inference reports errors.
         return False
-    return actual is pushdown.rule.result_type(pushdown)
+    return actual is codec.result_type

@@ -13,6 +13,8 @@ import pytest
 from impulse_query_engine.analyze.query.optimizer import (
     Classifier,
     ConditionPushdownRule,
+    LinkContract,
+    Phase,
     Pushdown,
     PushdownContext,
     QueryOptimizer,
@@ -159,19 +161,20 @@ class TestAcceptance:
         expr = _X.resample(2.5) > 1
         assert not _accepted(expr, Classifier(_RULES)(expr), _LONG)
 
-    def test_link_without_a_step_rejects_the_chain(self):
+    def test_channel_phase_on_a_source_rejects_the_chain(self):
         resampled = Classifier(_RULES)(_X.resample(2))
-        no_step = Pushdown(
+        on_source = Pushdown(
             rule=ResamplePushdownRule(),
             selector=_X,
             params=(("sample_rate", 1.0),),
             consumed=(_X,),
             sources=(resampled,),
         )
-        # A node of the pushdown's result type, so only the missing step rejects it.
-        assert not _accepted(_X.resample(1), no_step, _LONG)
+        # A node of the pushdown's result type, so only the phase sequence rejects it.
+        assert on_source.contract.phases == (Phase.CHANNEL,)
+        assert not _accepted(_X.resample(1), on_source, _LONG)
 
-    def test_only_the_last_link_may_finish(self):
+    def test_nothing_runs_after_the_finishing_pass(self):
         # A step above a comparison would run before the comparison's finishing pass.
         condition = Classifier(_RULES)(_X > 1)
         above = Pushdown(
@@ -181,19 +184,18 @@ class TestAcceptance:
             consumed=(_X,),
             sources=(condition,),
         )
-        # A node of the pushdown's result type, so only the finishing link rejects it.
-        assert ConditionPushdownRule().has_step(above)
+        assert [link.contract.letters for link in above.chain] == ["CK", "RLK"]
         assert not _accepted(_X > 2, above, _LONG)
 
     def test_scale_of_a_comparison_is_not_matched(self):
-        # Its rows are intervals, not samples (emits_result_rows).
+        # Its rows are intervals, not samples.
         assert Classifier(_RULES)((_X > 1) * 2.0) is None
 
-    def test_chunk_local_link_needs_its_source_in_order(self):
+    def test_chunk_phase_needs_its_source_in_order(self):
         # The condition joins the rows of each chunk, so its source must keep the order.
         class _Unordered(ResamplePushdownRule):
-            def emits_in_order(self, pushdown):
-                return False
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL,), keeps_order=False)
 
         unordered = _Unordered()
         expr = _X.resample(2) > 1
@@ -205,7 +207,7 @@ class TestAcceptance:
 
 @pytest.mark.parametrize("service", ["n", "last", "block", "block_end"])
 def test_chunk_by_chunk_hooks_see_only_their_chunk(spark, service):
-    # Chunk by chunk (chunk_local), nothing beyond the chunk is available.
+    # Chunk by chunk (the CHUNK phase), nothing beyond the chunk is available.
     pushdown = Classifier(_RULES)(_X > 1)
     ctx = SeriesContext(
         pushdown.rule, {1: pushdown}, ["k"], ["ts", "te", "v"], True, {}, chunk_local=True
