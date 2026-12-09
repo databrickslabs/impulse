@@ -24,6 +24,15 @@ updates:
         patterns:
           - "react"
           - "react-dom"
+      docusaurus-security:
+        applies-to: security-updates
+        patterns:
+          - "@docusaurus/*"
+      react-security:
+        applies-to: security-updates
+        patterns:
+          - "react"
+          - "react-dom"
 
   # Disabled for now, pending guidance on how GHA-updates need to be handled.
   #- package-ecosystem: "github-actions"
