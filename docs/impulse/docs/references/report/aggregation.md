@@ -494,3 +494,5 @@ tables (see [StatsAggregator output schema](#output-schema-2)). In the fact rows
 
 Rows from `StatsAggregator` and `PointValueAggregator` coexist in the same tables and are distinguished
 by `agg_type` (`"point_value_aggregator"`).
+
+→ API: [`PointValueAggregator`](../api/impulse_reporting/aggregations/point_value_aggregator.md)

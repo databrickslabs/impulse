@@ -309,7 +309,8 @@ per-container evaluation — see [Query Solvers](../query_solvers.md#container-l
 
 :::note Works through aggregations, events, and calculated channels
 Container-metadata declared on a UDF still reaches it when the UDF is **wrapped** inside a
-histogram, a `SequenceOfEventsExpression`, or a
+histogram, a
+[`SequenceOfEventsExpression`](../../api/impulse_query_engine/analyze/query/events/sequence_of_events_expression.md), or a
 [`CalculatedChannel`](../../report/channel.md): the requirement propagates up the expression
 tree exactly like a required tag, so the wrapping expression does not need to redeclare anything.
 :::
