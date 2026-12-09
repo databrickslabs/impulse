@@ -110,7 +110,7 @@ signals = (
 | `target_partition_mb` | `64` | target output size per Spark task |
 | `partitioning` | `stripe` | `stripe` (byte-offset; the driver builds a block map from each file's block headers, without reading data payloads) or `group` (per-channel-group) |
 | `stripe_target_mb` | `128` | target compressed bytes per stripe (stripe mode); stripes are only cut on record boundaries, so a stripe can exceed it |
-| `max_groups_per_partition` | `64` | cap on small groups coalesced into one task |
+| `max_groups_per_partition` | `64` | cap on small groups coalesced into one task (`partitioning=group` only; ignored with a warning under `stripe`) |
 | `time_dtype` / `value_dtype` | `float64` | `float32` halves a column's on-disk size |
 | `run_length_encoding` | `false` | collapse constant runs into `[tstart, tend)` intervals (+ a terminal point row per channel) |
 | `absolute_time` | `false` | add the MDF start time so timestamps are UTC epoch seconds (forces the time columns to `float64`) |

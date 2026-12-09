@@ -35,8 +35,9 @@ Options (shared by ``mdf_signals``, ``mdf_metadata``, and ``mdf_masters``):
                       ``*.mf4`` file under ``path`` is discovered recursively.
     target_partition_mb (optional, signals/masters): Target partition size in MB.
                       Default 64.
-    max_groups_per_partition (optional, signals/masters): Max small channel groups
-        coalesced into one task. Default 64.
+    max_groups_per_partition (optional, masters; signals only with
+        ``partitioning='group'``): Max small channel groups coalesced into one
+        task. Default 64.
 """
 
 import os
@@ -128,7 +129,14 @@ class MdfSignalsDataSource(DataSource):
         (file_uri, channel_id, tstart, tend, value). Each channel ends with a
         zero-width point row (tstart == tend == last timestamp) so the final
         sample is recoverable.
-      max_groups_per_partition: int (default 64). Upper bound on how many small
+      partitioning: 'stripe' (default) or 'group'. 'stripe' splits each file into
+        contiguous byte ranges of data blocks, built on the driver from the block
+        headers; 'group' plans per channel group / record range.
+      stripe_target_mb: float (default 128). Target compressed bytes per stripe
+        ('stripe' only). Stripes are only cut on record boundaries, so one can
+        exceed this.
+      max_groups_per_partition: int (default 64; 'group' partitioning only, a
+        warning is logged if set with 'stripe'). Upper bound on how many small
         channel groups are coalesced into one Spark task (caps the scattered
         block reads per task). Raise it to further cut task count for files with
         very many tiny groups; lower it for more parallelism per group.
@@ -230,6 +238,13 @@ class MdfSignalsReader(DataSourceReader):
         # partitioning: "stripe" (default, Design B byte-offset stripes — reads
         # each file once to build the map) or "group" (per-group/record-range).
         partitioning = str(self.options.get("partitioning", "stripe")).lower()
+        if partitioning == "stripe" and self.options.get("max_groups_per_partition") is not None:
+            import logging
+
+            logging.getLogger("impulse_data_sources.mdf.convert").warning(
+                "max_groups_per_partition only applies to partitioning='group'; "
+                "it is ignored with partitioning='stripe' (use stripe_target_mb)."
+            )
         stripe_target_mb = float(self.options.get("stripe_target_mb", "128"))
         # Absolute time needs float64 for the time columns.
         time_dtype = "float64" if absolute_time else str(self.options.get("time_dtype", "float64"))

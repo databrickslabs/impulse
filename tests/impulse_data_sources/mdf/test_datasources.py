@@ -599,6 +599,22 @@ class TestDatasourcesEdgeCases:
         MdfSignalsReader({"path": "/x", "files": "a.mf4"}).partitions()
         assert calls == ["/fake/a.mf4"]
 
+    @pytest.mark.parametrize(
+        "opts, warns",
+        [
+            ({"max_groups_per_partition": "8"}, True),
+            ({"max_groups_per_partition": "8", "partitioning": "group"}, False),
+            ({}, False),
+        ],
+    )
+    def test_max_groups_per_partition_warns_under_stripe(self, opts, warns, caplog):
+        if not EXAMPLE_FILES:
+            pytest.skip("no samples")
+        reader = MdfSignalsReader({"path": EXAMPLE_DIR, "files": EXAMPLE_FILES[0], **opts})
+        with caplog.at_level("WARNING", logger="impulse_data_sources.mdf.convert"):
+            reader.partitions()
+        assert ("only applies to partitioning='group'" in caplog.text) == warns
+
     def test_masters_empty_when_no_masters(self, monkeypatch):
         from impulse_data_sources.mdf.datasources import MdfMastersReader
 
