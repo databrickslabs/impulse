@@ -18,12 +18,11 @@ whl = max(glob.glob(f"{dbutils.widgets.get('wheel_dir')}/databricks_impulse-*.wh
 
 # COMMAND ----------
 
-import hashlib
 import os
 import shutil
 
-import pyspark.sql.functions as F
 from bench_utils import RESULTS_SCHEMA, params, spark
+from fleet_utils import check_fleet_source
 
 p = params()
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {p.catalog}.{p.results_schema}")
@@ -65,38 +64,5 @@ for row in stale.collect():
 
 # COMMAND ----------
 
-# The dataset as ingested by benchmark/ingest: 100 trips, their channel and sample counts. Only
-# counts and a checksum, so the repository holds no data derived from the dataset.
-EXPECTED_CONTAINERS = 100
-EXPECTED_SAMPLES = 5_076_151_061
-# SHA-256 of the sorted lines "<container_id>,<channels>,<samples>", joined by newlines.
-EXPECTED_CHECKSUM = "d4e2d13aa60176a4fb6f27b7d3784c27556fff1c90adca9b2c8079448cbe160d"
-
-containers = (
-    spark.read.table(f"{p.source}container_metrics")
-    .select("container_id")
-    .join(
-        spark.read.table(f"{p.source}channel_metrics")
-        .groupBy("container_id")
-        .agg(F.count("*").alias("channels"), F.sum("sample_count").alias("samples")),
-        "container_id",
-        "left",
-    )
-    .collect()
-)
-lines = sorted(f"{r.container_id},{r.channels},{r.samples}" for r in containers)
-checksum = hashlib.sha256("\n".join(lines).encode()).hexdigest()
-samples = sum(r.samples or 0 for r in containers)
-if (len(containers), samples, checksum) != (
-    EXPECTED_CONTAINERS,
-    EXPECTED_SAMPLES,
-    EXPECTED_CHECKSUM,
-):
-    print("container_id,channels,samples")
-    print("\n".join(lines))
-    raise AssertionError(
-        f"source data isn't the benchmark dataset: {len(containers)} containers, {samples} samples, "
-        f"checksum {checksum}; expected {EXPECTED_CONTAINERS}, {EXPECTED_SAMPLES}, "
-        f"{EXPECTED_CHECKSUM}. The actual rows are printed above."
-    )
-print(f"source data OK: {len(containers)} containers, {samples} samples")
+# The full dataset (counts and a checksum).
+check_fleet_source(spark, p.source)

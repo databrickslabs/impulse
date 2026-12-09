@@ -1,0 +1,31 @@
+# Bundle with the AI/BI dashboard of the performance benchmark's results table (see
+# ../../README.md). Separate from the e2e bundle, which every PR and benchmark run deploys.
+bundle:
+  name: impulse-benchmark-dashboard
+
+variables:
+  catalog:
+    description: Catalog of the benchmark results table.
+    default: impulse_testing_catalog
+  results_schema:
+    description: Schema under `catalog` with the benchmark results table.
+    default: impulse_benchmark
+  warehouse_id:
+    description: SQL warehouse that runs the dashboard's queries.
+    lookup:
+      warehouse: Serverless Starter Warehouse
+
+resources:
+  dashboards:
+    benchmark:
+      display_name: Impulse benchmark
+      file_path: ./benchmark.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      # The datasets read `results` from here.
+      dataset_catalog: ${var.catalog}
+      dataset_schema: ${var.results_schema}
+
+targets:
+  # Workspace host and auth come from the environment.
+  dashboard:
+    default: true

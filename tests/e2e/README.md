@@ -4,7 +4,7 @@ Runs Impulse reports on Databricks serverless compute and compares the results w
 
 ## Job
 
-The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this folder. After `setup`, the tests run in parallel in one temporary schema `e2e_<run_id>`, each with its own table prefix (the task name).
+The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this folder. After `setup`, the tests run in one temporary schema `e2e_<run_id>`, each with its own table prefix (the task name). At most 4 run at a time, so that the job leaves serverless capacity to others, e.g. a benchmark run: they run in 4 lanes, each test after the previous one of its lane, whatever its result.
 
 | Task | Notebook | Checks |
 |---|---|---|
@@ -16,9 +16,16 @@ The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this f
 | `container_filter` | `e2e_container_filter` | Baseline report on (`experiment_1` or `experiment_2`) and longer than 30 minutes; must equal those containers' `rpm_histogram` rows, with the containers selected independently in SQL |
 | `events` | `e2e_events` | Points-in-time, sequence and 5-minute window events with point values and window statistics; point events have zero length; windows tile each container without gaps or overlaps; each slow_down has one value per channel, with speed at most 100 |
 | `pushdown` | `e2e_pushdown` | A report of `resample` expressions (calculated channels, one channel at two rates, an event condition, a histogram next to a raw-channel event, a `diff` above a resample, and a channel also used raw) runs without Spark pushdown, with it, and with it on small chunks; the pushdown runs log a pushdown plan with both rates and solve the calculated channels without the pandas UDF, and their gold tables equal the run without pushdown; the calculated channels lie on their 1 s or 5 s grid |
+| `fleet_setup` | `e2e_fleet_setup` | Checks that the [fleet data](#fleet-data) is the benchmark's dataset; the `fleet_*` tests follow it |
+| `fleet_report` | `e2e_fleet_report` | The benchmark's mixed report without pushdown, plus an oracle page (raw signal statistics, a gas pedal histogram) that must equal plain Spark; event invariants. Fingerprint `fleet_report` |
+| `fleet_pushdown` | `e2e_fleet_pushdown` | The same report with Spark pushdown and default batching. Fingerprint `fleet_report` |
+| `fleet_limits_raw` | `e2e_fleet_limits` | The benchmark's 120 limit events without pushdown; they must equal plain Spark. Fingerprint `fleet_limits_raw` |
+| `fleet_limits_debounced` | `e2e_fleet_limits` | The same limits, debounced and merged. Fingerprint `fleet_limits_debounced` |
+| `fleet_limits_pushdown` | `e2e_fleet_limits_pushdown` | Both with Spark pushdown; the same checks |
+| `fleet_udfs` | `e2e_fleet_udfs` | The benchmark's Python UDF report on 5 trips; for 2 trips, a UDF event and channel must equal the UDFs run in pandas. Fingerprint `fleet_udfs` |
 | `teardown` | `teardown` | Drops the schema; runs only if all tests passed, otherwise it ends as upstream failed, which fails the job run |
 
-Shared code (report config, baseline report, comparison) is in `e2e_utils.py`. When a test fails, its schema is kept for debugging.
+Shared code (report config, baseline report, comparison) is in `e2e_utils.py`; the fleet tests' in `fleet_utils.py` and `fleet_limits.py`, and `fingerprints.py` (shared with the benchmark). When a test fails, its schema is kept for debugging.
 
 ## Running
 
@@ -28,7 +35,7 @@ make test-e2e
 
 This deploys the bundle (`databricks.yml`) and runs the job. It needs the Databricks CLI and workspace authentication.
 
-CI runs it via `.github/workflows/e2e.yml` on every push to a PR into main, nightly and on demand. Each PR deploys its own copy of the bundle and job (bundle variable `suffix`, e.g. `-pr-123`), which is removed when the PR is closed. Fork PRs are skipped; mirror them with `make fork-sync PR=<n>`.
+CI runs it via `.github/workflows/e2e.yml` on every push to a PR into main, nightly and on demand. Each PR deploys its own copy of the bundle and job (bundle variable `suffix`, e.g. `-pr-123`), which is removed when the PR is closed. Fork PRs are skipped; mirror them with `make fork-sync PR=<n>`. Dependabot PRs are skipped too; run the workflow by hand on the PR's branch.
 
 ## Input data
 
@@ -36,15 +43,21 @@ The reports read the silver tables in `<source_catalog>.<source_schema>` (bundle
 
 `expected/containers.csv` lists the MF4 file (`experiment_id` folder and `filename`) behind each container id. Use it to rebuild the silver layer from scratch with the accelerator. If the rebuild assigns different container ids, refresh the expected files.
 
+### Fleet data
+
+The `fleet_*` tests run the benchmark's reports (`benchmark/benchmark_report.py`) on 8 trips of the [benchmark's dataset](#re-creating-the-benchmark-dataset) (`FLEET_CONTAINERS` in `fleet_utils.py`, ~4 % of the samples). Unlike the MF4 data, it has epoch-µs timestamps, ~50 channels per trip at different rates, and channels missing in some trips.
+
 ## Expected results
 
 `expected/<test>/<table>.csv` holds the expected gold rows of a test (without `_` bookkeeping columns). `incremental` and `container_filter` reuse `expected/rpm_histogram/`; `incremental_updates` compares with full reference runs instead of expected files. `pushdown` also compares with a reference run without pushdown, and has no expected file for `calculated_channel_fact` (too many rows).
 
-To refresh them after an intended change, run the job. On a mismatch, the test uploads its actual rows as CSV to `<bundle root>/actual/<test>/` and logs the path. Review them, then copy them into `expected/`.
+The fleet tests compare fingerprints instead of rows: `expected/fleet/<name>.json` holds each gold table's row count, column sums (within a relative 1e-9, absolute below 1) and `rows_hash` (exact; see [Metrics](#metrics)).
+
+To refresh them after an intended change, run the job. On a mismatch, the test uploads its actual rows as CSV to `<bundle root>/actual/<test>/` and logs the path. Review them, then copy them into `expected/`. A fleet test uploads its actual fingerprint (`<prefix>.json`) and its smaller gold tables.
 
 ## Adding a test
 
-Add a notebook `e2e_<name>.py` that builds a report with `config(p)` and `new_report(...)` from `e2e_utils`, runs it, and calls `check(p, table, gold(p, table))`. Add a task `<name>` to the job and to the `depends_on` of `teardown`. The first run fails and uploads the actual rows; review them and save them as `expected/<name>/`.
+Add a notebook `e2e_<name>.py` that builds a report with `config(p)` and `new_report(...)` from `e2e_utils`, runs it, and calls `check(p, table, gold(p, table))`. Add a task `<name>` to the job and to the `depends_on` of `teardown`. The first run fails and uploads the actual rows; review them and save them as `expected/<name>/`. A fleet test uses `fleet_report(...)` and `check_fingerprint(p, prefix, name)` instead, and depends on `fleet_setup`.
 
 ## Performance benchmark
 
@@ -69,7 +82,7 @@ The scenarios cover first runs and incremental reruns after new data in the silv
 |---|---|---|
 | `setup` | `bench_setup` | Creates the results table `<catalog>.<bench_results_schema>.results`, or adds new metric columns to it, and the run's schema `bench_<run_id>`. Drops this job's schemas older than one day and checks that the source data is the full dataset. With `plan_capture`, creates the volume of the plan captures |
 | `run`, `run_wide`, `run_udfs`, `run_pushdown`, `run_limits`, `run_limits_pushdown` | `run_benchmark` | Each on its own schema (`TASKS` in `benchmark_report.py`); on the job cluster in parallel on their own clusters, except `run_limits` and `run_limits_pushdown`, which follow `run_udfs` and `run_pushdown` on their clusters; on serverless one after another: `run` runs `full`, `incremental_noop`, `incremental_delta`; `run_wide` runs `wide_report` (job cluster only); `run_udfs` runs `python_udfs`; `run_pushdown` runs `full_pushdown`; `run_limits` runs `limits`, then `limits_debounced`; `run_limits_pushdown` runs `limits_pushdown`, then `limits_debounced_pushdown`. The debounced scenarios start from an empty gold layer: their task's gold tables are dropped first (`FRESH_GOLD_SCENARIOS`). Appends one row per scenario to the results table |
-| `compare` | `bench_compare` | Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the gate (same benchmark version, compute and no `config_overrides`). Also compares the fingerprints of each pushdown scenario with its scenario without pushdown (`PUSHDOWN_PAIRS`: `full_pushdown` with `full`, `limits_pushdown` with `limits`, `limits_debounced_pushdown` with `limits_debounced`): a different `rows_hash`, or a sum of `calculated_channel_metrics` more than 1e-12 apart, is a regression. Shows each pushdown scenario's gated metrics relative to its pair of the same run, and the plan facts of `PLAN_SCENARIOS` with the result of their `PLAN_INVARIANTS` (see [Plan facts](#plan-facts)). Returns the tables as markdown and stores the verdict in `gate_passed`, so a run with a regression never becomes part of a baseline |
+| `compare` | `bench_compare` | Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the gate (same benchmark version, compute and no `config_overrides`). Also compares the fingerprints of each pushdown scenario with its scenario without pushdown (`PUSHDOWN_PAIRS`: `full_pushdown` with `full`, `limits_pushdown` with `limits`, `limits_debounced_pushdown` with `limits_debounced`): a different `rows_hash`, or a sum of `calculated_channel_metrics` more than 1e-12 apart, is a regression. Shows each pushdown scenario's gated metrics relative to its pair of the same run, and the plan facts of `PLAN_SCENARIOS` with the result of their `PLAN_INVARIANTS` (see [Plan facts](#plan-facts)). Returns the tables as markdown and stores the verdict in `gate_passed`, so a run with a regression never becomes part of a baseline. |
 | `gate` | `bench_gate` | Fails if a scenario failed or didn't run, if the gold tables of a pushdown scenario differ from its pair's, if a plan invariant of a compute with `PLAN_INVARIANTS_GATED` is broken or unverifiable, or if a gated metric of `full`, `wide_report`, `python_udfs` or a scenario of `PUSHDOWN_PAIRS` is more than `max_regression` above the baseline. A metric is gated only once its baseline has 3 runs, and a memory metric (`_bytes`) also only if it grew by more than 0.5 GiB. On the job cluster: `wall_s`, `executor_run_time_s`, `peak_executor_python_rss_bytes`, default 10 % (identical runs differ by less than 1 %). On serverless: `wall_s`, `task_time_s`, `peak_driver_python_rss_bytes`, default 25 %. The incremental scenarios are short, so they're reported but not gated |
 | `teardown` | `bench_teardown` | Drops the run's schemas, also after a failure |
 
@@ -103,7 +116,8 @@ Per scenario, on the job cluster:
 | `peak_executor_jvm_rss_bytes`, `peak_executor_jvm_heap_bytes`, `peak_executor_onheap_execution_bytes` | The executors' JVM memory peaks, same source |
 | `peak_driver_jvm_heap_bytes` | The driver's JVM heap peak (over the cluster's lifetime) |
 | `peak_driver_python_rss_bytes` | Peak memory of the notebook's Python process, where Impulse plans and collects (psutil, every second) |
-| `fingerprint` | Row count and sums of the numeric columns of each gold table, without ids and hashes, which differ per run. If it differs from the baseline's, `compare` warns: a faster run with other results isn't comparable. Also `<table>.rows_hash`, an exact hash of the rows that doesn't depend on their order: the sum of the xxHash64 of each row (ids included; bookkeeping and `_hash` columns left out), modulo 2^52. It's left out for `calculated_channel_metrics`, whose Spark aggregations aren't bit-identical between runs, and only compared between the scenarios of a pushdown pair of one run |
+| `fingerprint` | Row count and sums of the numeric columns of each gold table, without ids and hashes, which differ per run. If it differs from the baseline's, `compare` warns: a faster run with other results isn't comparable. Also `<table>.rows_hash`, an exact hash of the rows that doesn't depend on their order: the sum of the xxHash64 of each row (ids included; bookkeeping and `_hash` columns left out), modulo 2^52. It's left out for `calculated_channel_metrics`, whose Spark aggregations aren't bit-identical between runs, and compared between the scenarios of a pushdown pair of one run (the fleet e2e tests also compare it with their expected files) |
+| `gated`, `pushdown_pair`, `plan_broken` | For the [dashboard](#dashboard), written with each row: whether the scenario's metrics are gated (`GATED_SCENARIOS` in `benchmark_report.py`), its scenario without pushdown (`PUSHDOWN_PAIRS`), and its broken plan invariants (`; `-joined; empty if they all hold, null if it declares none or failed) |
 
 Serverless has no Spark UI and no executor memory metrics. There, `num_queries`, `max_query_s`, `task_time_s`, `photon_task_time_s`, `read_bytes`, `read_rows`, `written_bytes`, `written_rows`, `spilled_bytes`, `num_tasks` and `failed_tasks` come from the query history of the task run, summed over the queries the scenario ran. `wall_s`, `peak_driver_python_rss_bytes` and `fingerprint` are measured as on the job cluster. A run fills the columns of its compute; the others stay empty.
 
@@ -145,6 +159,28 @@ SELECT ts, git_ref, git_sha, impulse_version, scenario, status, wall_s, executor
 FROM impulse_testing_catalog.impulse_benchmark.results ORDER BY ts DESC
 ```
 
+### Dashboard
+
+The AI/BI dashboard `Impulse benchmark` (`benchmark/dashboard/benchmark.lvdash.json`) shows the results table. It compares every run with the same baseline as `compare`, and flags the same regressions:
+
+| Page | Shows |
+|---|---|
+| Latest run | Tiles per compute for the latest run of a git ref (default `main`): commit, gate, failed scenarios (failed, or with a broken plan invariant) and the largest change of each gated metric among the gated scenarios. Below them, each scenario's change and plan invariants |
+| Trends | The gated metrics of each run over time, for one compute (job cluster by default), git ref (`main`) and the gated scenarios |
+| Pushdown | Per pushdown scenario and compute: the wall-time and task-time speedup over its scenario without pushdown in the same run, whether their gold tables are bit-identical, its plan invariants, and the facts of its executed plans |
+| Run history | One row per run and scenario, with its gate and error |
+
+The changes are green below half the regression limit, yellow below the limit and red above it. The limits are the jobs' default `max_regression`: 10 % on the job cluster, 25 % on serverless. Task time is `executor_run_time_s` on the job cluster and `task_time_s` on serverless. Python memory is `peak_executor_python_rss_bytes` on the job cluster and `peak_driver_python_rss_bytes` on serverless, as in the gate. Which scenarios are gated, and each pushdown scenario's pair, come from the rows (`gated`, `pushdown_pair`); rows from before those columns use the scenarios and pairs of their runs.
+
+The dashboard has its own bundle (`benchmark/dashboard/databricks.yml`), so that the e2e bundle that every PR and benchmark run deploys doesn't create a copy of it. To deploy it:
+
+```bash
+cd tests/e2e/benchmark/dashboard
+databricks bundle deploy
+```
+
+The bundle variables `catalog` and `results_schema` (defaults `impulse_testing_catalog`, `impulse_benchmark`) choose the results table, and `warehouse_id` the SQL warehouse (by default the one named `Serverless Starter Warehouse`). After editing the dashboard in the workspace, write the changes back into the repository with `databricks bundle generate dashboard --resource benchmark --force`.
+
 ## Re-creating the benchmark dataset
 
 The benchmark reads `<source_catalog>.<bench_source_schema>` (`impulse_testing_catalog.impulse_renumics` by default). The silver tables there come from the [Synthetic Vehicle Fleet Telemetry](https://huggingface.co/datasets/renumics/synthetic-vehicle-fleet-telemetry) dataset on Hugging Face (CC BY-SA 4.0). It is published by [Renumics](https://renumics.com/), based on joint work between Volkswagen AG Group Innovation, IPG Automotive and Renumics; see `NOTICE.md` for the citation. The bundle in `benchmark/ingest/` builds them: it downloads ~52 GB and takes about 35 minutes on serverless.
@@ -180,7 +216,7 @@ The benchmark reads `<source_catalog>.<bench_source_schema>` (`impulse_testing_c
           (SELECT count(*) FROM impulse_testing_catalog.impulse_renumics.channels)
    ```
 
-   The benchmark's `setup` task also checks the number of containers and samples, and a checksum of every container's id, channel count and sample count (constants in `bench_setup.py`). This keeps data derived from the dataset out of the repository. If a rebuild assigns other container ids or counts, `setup` fails and prints the actual rows. Review them, update the constants, and bump `BENCHMARK_VERSION`, since the old baseline no longer applies.
+   The benchmark's `setup` task also checks the number of containers and samples, and a checksum of every container's id, channel count and sample count (constants in `fleet_utils.py`; the e2e job's `fleet_setup` checks them too). This keeps data derived from the dataset out of the repository. If a rebuild assigns other container ids or counts, `setup` fails and prints the actual rows. Review them, update the constants, and bump `BENCHMARK_VERSION`, since the old baseline no longer applies.
 6. **Grant the CI service principal read access:**
 
    ```sql

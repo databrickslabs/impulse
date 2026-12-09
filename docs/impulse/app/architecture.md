@@ -65,7 +65,7 @@ flowchart LR
 |---|---|
 | Reports and their chat history | `/Users/<user>/Impulse/<report>/` |
 | Each user's settings (SQL warehouse, chat model) | `/Users/<user>/Impulse/settings.json` |
-| The shared data model | `/Workspace/Shared/Impulse/config.yaml` |
+| The shared data model | `/Users/<service principal>/Impulse/config.yaml` |
 | Generated notebooks | `/Users/<service principal>/Impulse/<user>/<report>/report` |
 | The Impulse wheel that report jobs install | `/Users/<service principal>/Impulse/wheels/` |
 | Report jobs | `Impulse <report> (<user>)`, tagged with the app, report, user and Impulse version |
