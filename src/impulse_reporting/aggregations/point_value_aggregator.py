@@ -29,8 +29,8 @@ class PointValueAggregator(Aggregation):
     """Reporting aggregation that samples channels at a set of points in time.
 
     Each input expression (a ``SampleSeries``) is sampled at every instant of the
-    ``event`` (any event whose expression evaluates to ``PointsInTime``, e.g. a
-    :class:`PointsInTimeEvent`). One fact row is produced per (channel, instant) with the
+    ``event`` (any event whose expression evaluates to ``PointsInTime``, such as a
+    ``PointsInTimeEvent``). One fact row is produced per (channel, instant) with the
     sampled value, written to the shared ``stats_aggregator_fact`` table. The
     ``aggregation_label`` is always ``"value"`` and each row's ``event_instance_id``
     matches the corresponding zero-duration instance materialized by the event.
