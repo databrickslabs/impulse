@@ -15,6 +15,15 @@ updates:
       default-days: 7
     schedule:
       interval: "daily"
+    # Packages that must share one version are bumped in one PR.
+    groups:
+      docusaurus:
+        patterns:
+          - "@docusaurus/*"
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
 
   # Disabled for now, pending guidance on how GHA-updates need to be handled.
   #- package-ecosystem: "github-actions"
