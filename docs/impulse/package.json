@@ -29,7 +29,7 @@
   "devDependencies": {
     "@docusaurus/module-type-aliases": "3.9.2",
     "@docusaurus/tsconfig": "3.9.2",
-    "@docusaurus/types": "3.9.2",
+    "@docusaurus/types": "3.10.2",
     "@tailwindcss/typography": "0.5.20",
     "autoprefixer": "10.4.24",
     "postcss": "8.5.33",
