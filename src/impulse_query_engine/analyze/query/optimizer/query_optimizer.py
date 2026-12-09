@@ -11,8 +11,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import TimeSer
 
 from .codecs import codec_for
 from .condition_rule import ConditionPushdownRule
-from .contract import order_kept, shapes_match
-from .pipeline import runs
+from .pipeline import computes
 from .plan import PushdownPlan
 from .pushdown import Pushdown, PushdownContext, PushdownRule, check_name
 from .resample_rule import ResamplePushdownRule
@@ -113,9 +112,9 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     """Whether the pipeline can compute *pushdown* for *node* on the channel data.
 
     The pipeline computes chains on one channel (:attr:`Pushdown.chain`).  The links'
-    contracts decide: each link reads what the one below it emits, the links below a
-    chunk-by-chunk phase keep the series order, and the pipeline runs the links' phases
-    in this order (:func:`~.pipeline.runs`).
+    contracts decide (:func:`~.pipeline.computes`): each link reads what the one below
+    it emits, the links below a chunk-by-chunk phase keep the series order, and the
+    pipeline runs the links' phases in this order.
     """
     chain = pushdown.chain
     if chain is None:
@@ -125,8 +124,7 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     selectors = [*pushdown.consumed, *(link.selector for link in chain)]
     if any(s.selector_id != pushdown.selector.selector_id for s in selectors):
         return False
-    links = [link.contract for link in chain]
-    if not (shapes_match(links) and order_kept(links) and runs(links)):
+    if not computes(chain):
         return False
     return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
         node, pushdown

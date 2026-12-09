@@ -7,6 +7,7 @@ mechanism itself, independently of the built-in rules.
 
 import numpy as np
 import numpy.testing as nptest
+import pyspark.sql.functions as F
 import pyspark.sql.types as T
 import pytest
 
@@ -20,8 +21,11 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     ResamplePushdownRule,
     SeriesContext,
+    Shape,
     apply_pushdowns,
+    producer_groups,
 )
+from impulse_query_engine.analyze.query.optimizer.pipeline import _partition
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from tests.conftest import spark
 from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test import (
@@ -148,6 +152,63 @@ def test_steps_compose_with_plain_variants_of_the_channel(spark):
     assert group.rule.name == "resample" and sorted(group.variants) == [1, 2, 3]
     for expr in exprs[1:]:
         _assert_parity(_evaluate(spark, expr, _series(11), chunk_rows=3, rules=_RULES), str(expr))
+
+
+def test_link_without_a_row_phase_is_not_stepped(spark):
+    # Its step hooks would drop every row; only a ROW phase runs them.
+    class _Finishing(StepRule):
+        phases = (Phase.CONTAINER,)
+
+    diff = Pushdown(rule=DiffRule(), selector=_X, params=(), consumed=(_X,))
+    dropping = {"keep": lambda _: F.lit(False)}
+    stepped = StepRule("dropping", **dropping).pushdown(diff)
+    unstepped = _Finishing("finishing", **dropping).pushdown(diff)
+    series = {(cid, _CH, vid): s for cid, s in _series(11).items() for vid in (1, 2, 3)}
+    result = run(spark, series, {1: diff, 2: stepped, 3: unstepped}, include_raw=False)
+    assert {vid for _, _, vid in result} == {1, 3}
+    for (cid, ch, vid), rows in result.items():
+        if vid == 3:
+            nptest.assert_array_equal(rows.values, result[(cid, ch, 1)].values)
+            nptest.assert_array_equal(rows.tstarts, result[(cid, ch, 1)].tstarts)
+
+
+def test_chunk_phase_on_a_per_sample_producer_runs_in_the_ordered_pass(spark):
+    # Without presence rows: only the CHUNK phase takes the chain to the ordered pass.
+    class _NoPresence(ConditionPushdownRule):
+        def contract(self, pushdown):
+            phases = (Phase.ROW, Phase.CHUNK, Phase.CONTAINER)
+            return LinkContract(phases, emits=Shape.INTERVALS, keeps_order=True)
+
+    offset = Pushdown(rule=OffsetRule(), selector=_X, params=(("offset", 1.0),), consumed=(_X,))
+    above = Pushdown(
+        rule=_NoPresence(),
+        selector=_X,
+        params=(("op", "gt"), ("threshold", 1.0), ("alias", False)),
+        consumed=(_X,),
+        sources=(offset,),
+    )
+    ordered, per_sample = _partition(producer_groups({1: above}))
+    assert [group.id for group in ordered] == [1] and not per_sample
+    # Four touching samples above the threshold ship as one piece, not as four rows.
+    series = {(0, _CH, 1): ([0, 1, 2, 3], [1, 2, 3, 4], [5.0, 5.0, 5.0, 5.0])}
+    result = run(spark, series, {1: above}, include_raw=False)
+    (pieces,) = result.values()
+    assert (list(pieces.tstarts), list(pieces.tends)) == ([0], [4])
+
+
+def test_pipeline_refuses_a_chain_it_does_not_run(spark):
+    # A second ordered pass on derived rows: the plan was not built by the optimizer.
+    resampled = Classifier(_RULES)(_X.resample(2))
+    on_source = Pushdown(
+        rule=ResamplePushdownRule(),
+        selector=_X,
+        params=(("sample_rate", 1.0),),
+        consumed=(_X,),
+        sources=(resampled,),
+    )
+    df, variants = channel_rows(spark, {(0, _CH, 1): ([0, 1], [1, 2], [1.0, 2.0])})
+    with pytest.raises(ValueError, match=r"cannot compute .* \(phases C C\)"):
+        apply_pushdowns(df, variants, plan_for({1: on_source}), CONFIG)
 
 
 class TestAcceptance:

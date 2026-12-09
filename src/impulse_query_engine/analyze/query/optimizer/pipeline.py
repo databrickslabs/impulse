@@ -100,7 +100,7 @@ from .context import (
     run_col,
 )
 from .context import ELEMENT_TYPE as _ELEMENT_TYPE
-from .contract import LinkContract, Phase
+from .contract import LinkContract, Phase, order_kept, shapes_match
 from .plan import ProducerGroup, PushdownPlan, _grouped
 from .pushdown import (
     FACTOR_COL,
@@ -167,7 +167,18 @@ def apply_pushdowns(
         (:attr:`~.contract.LinkContract.may_emit_nothing`) also ships one row of
         :data:`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
         :func:`finish_rows`.
+
+    Raises
+    ------
+    ValueError
+        If the pipeline cannot compute a variant's chain (:func:`computes`).
     """
+    for pushdown in plan.pushdowns_by_variant.values():
+        if not computes(pushdown.chain):
+            phases = " ".join(link.contract.letters for link in pushdown.chain)
+            raise ValueError(
+                f"the pipeline cannot compute {pushdown.describe()} (phases {phases})"
+            )
     ordered, per_sample = _partition(plan.producer_groups())
     key = [config.container_id_col, config.channel_id_col]
     schema = _output_schema(rows)
@@ -215,9 +226,25 @@ def runs(links: Sequence[LinkContract]) -> bool:
     return _RUNNABLE.fullmatch("".join(link.letters for link in links)) is not None
 
 
+def computes(chain: Sequence[Pushdown]) -> bool:
+    """Whether the pipeline computes *chain*, producer first, by its links' contracts.
+
+    Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
+    keep the series order, and the pipeline runs the links' phases in this order
+    (:func:`runs`, which raises for a per-sample producer that finishes or may emit nothing).
+    """
+    links = [link.contract for link in chain]
+    return shapes_match(links) and order_kept(links) and runs(links)
+
+
 def _may_emit_nothing(pushdown: Pushdown) -> bool:
     """Whether a link of the variant's chain may emit nothing, so it ships presence rows."""
     return any(link.contract.may_emit_nothing for link in pushdown.chain)
+
+
+def _needs_ordered_pass(pushdown: Pushdown) -> bool:
+    """Whether the variant ships presence rows or has a ``CHUNK`` phase."""
+    return _may_emit_nothing(pushdown) or Phase.CHUNK in pushdown.contract.phases
 
 
 def _partition(
@@ -226,14 +253,14 @@ def _partition(
     """The producer *groups* that run in the ordered pass, and the others.
 
     A group runs in the ordered pass if its producer needs the series in order (a
-    ``CHANNEL`` phase), or a link of one of its chains may emit nothing: presence rows
-    come from the ordered pass.
+    ``CHANNEL`` phase), or one of its chains may emit nothing or has a ``CHUNK`` phase:
+    presence rows and the chunk-by-chunk stage come from the ordered pass.
     """
     ordered: list[ProducerGroup] = []
     per_sample: list[ProducerGroup] = []
     for group in groups:
         in_order = group.producer.contract.phases[0] is Phase.CHANNEL or any(
-            map(_may_emit_nothing, group.variants.values())
+            map(_needs_ordered_pass, group.variants.values())
         )
         (ordered if in_order else per_sample).append(group)
     return ordered, per_sample
@@ -266,21 +293,16 @@ def _copy_ids(copies: Mapping[int, int]) -> Column:
     return F.array_distinct(F.transform(shipped, lambda vid: F.try_element_at(ids, vid)))
 
 
-def _stepped(pushdown: Pushdown, rows: Column, has_factor: bool) -> Column:
-    """*rows* the producer of *pushdown*'s chain emits, through the steps of its other links."""
-    for link in pushdown.chain[1:]:
-        if Phase.ROW in link.contract.phases:
-            rows = _step(link, rows, has_factor)
-    return rows
-
-
 def _step(link: Pushdown, rows: Column, has_factor: bool) -> Column:
     """*rows*, the array a sample emits, through the row-local step of *link*.
 
     The step's hooks see each row with its times resolved (null times stand for the
     sample's own); the stepped rows keep null times the step does not set.  A hook the
-    rule does not override costs no pass over the array.
+    rule does not override costs no pass over the array.  A link without a ``ROW`` phase
+    has no step.
     """
+    if Phase.ROW not in link.contract.phases:
+        return rows
     rule = link.rule
     ctx = StepContext(has_factor and rule.needs_factor(link))
 

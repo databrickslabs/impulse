@@ -39,6 +39,10 @@ channel's unit-conversion factor, for rules that compute on converted values
 - `chunk_rows` (`int`): Average number of rows per chunk of a channel in the ordered pass, counting a
 sample once per producer (:class:`~.plan.ProducerGroup`).
 
+**Raises**:
+
+- `ValueError`: If the pipeline cannot compute a variant's chain (:func:`computes`).
+
 **Returns**:
 
 `pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  Every
@@ -59,6 +63,19 @@ Whether the pipeline runs the phases of a chain's *links*, producer first, in th
 
 - `ValueError`: If a per-sample producer finishes or may emit nothing: presence rows and the
 finishing pass need an ordered producer.
+
+#### computes
+
+```python
+def computes(chain: Sequence[Pushdown]) -> bool
+```
+
+Whether the pipeline computes *chain*, producer first, by its links' contracts.
+
+Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
+keep the series order, and the pipeline runs the links' phases in this order
+(:func:`runs`, which raises for a per-sample producer that finishes or may emit nothing).
+
 
 ## SeriesPipeline
 
