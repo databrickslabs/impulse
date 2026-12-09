@@ -1246,8 +1246,8 @@ class DefaultSolver(QuerySolver):
 
         Notes
         -----
-        When every selection is a pushdown as a whole whose rule builds its result in
-        Spark (see :meth:`PushdownPlan.native_selections`), e.g. ``(rpm > 5000)``, the
+        When every selection is a pushdown as a whole whose shape has a native value
+        (see :meth:`PushdownPlan.native_selections`), e.g. ``(rpm > 5000)``, the
         result is computed in Spark from the derived rows and no pandas UDF runs.
         """
         col_map = self.config.col_map

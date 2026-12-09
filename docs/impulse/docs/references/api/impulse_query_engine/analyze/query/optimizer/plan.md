@@ -179,7 +179,8 @@ calculated channels (by output ``channel_id``) whose rows are the
 given variant's rows of the channel resolved for ``selector_id``.
 ``None`` unless every selection is a ``CalculatedChannel`` whose
 whole expression is a pushdown whose rows are the channel's rows
-(:attr:`~.codecs.ShapeCodec.channel_rows`).
+(:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
+(:attr:`Pushdown.finishes`).
 
 #### native\_selections
 

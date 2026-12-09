@@ -137,6 +137,15 @@ def contract() -> LinkContract
 What the pushdown declares as a link (:meth:`PushdownRule.contract`).
 
 
+#### finishes
+
+```python
+def finishes() -> bool
+```
+
+Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase).
+
+
 #### variant\_key
 
 ```python

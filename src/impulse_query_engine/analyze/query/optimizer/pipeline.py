@@ -874,7 +874,7 @@ def finishing_rules(plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pu
     """The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants."""
     groups = []
     for rule, variants in plan.variants_by_rule():
-        finishing = {vid: p for vid, p in variants.items() if Phase.CONTAINER in p.contract.phases}
+        finishing = {vid: p for vid, p in variants.items() if p.finishes}
         if finishing:
             groups.append((rule, finishing))
     return groups

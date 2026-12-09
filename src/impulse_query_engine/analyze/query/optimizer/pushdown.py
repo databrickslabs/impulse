@@ -19,7 +19,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesSelector,
 )
 
-from .contract import LinkContract, Shape
+from .contract import LinkContract, Phase, Shape
 
 if TYPE_CHECKING:
     from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
@@ -159,6 +159,11 @@ class Pushdown:
     def contract(self) -> LinkContract:
         """What the pushdown declares as a link (:meth:`PushdownRule.contract`)."""
         return self.rule.contract(self)
+
+    @property
+    def finishes(self) -> bool:
+        """Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase)."""
+        return Phase.CONTAINER in self.contract.phases
 
     @property
     def variant_key(self) -> tuple:

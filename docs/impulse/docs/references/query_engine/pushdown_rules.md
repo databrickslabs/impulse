@@ -78,10 +78,10 @@ alone decide whether rules compose:
 | Row order | Whether its rows keep the series order |
 | Presence | Whether a series with samples may emit no rows |
 
-A composition is pushed down when each rule reads the shape the rule below it emits, and Spark
-runs their phases in this order: a first rule reading the channel (row-local or ordered per
-channel), row-local rules on its rows, then at most one chunk-local phase and one phase ordered
-per container.
+A composition is pushed down when each rule reads the shape the rule below it emits, the rules
+below a chunk-local phase keep the series order, and Spark runs their phases in this order: a
+first rule reading the channel (row-local or ordered per channel), row-local rules on its rows,
+then at most one chunk-local phase and one phase ordered per container.
 
 How a result leaves Spark depends only on the shape a rule emits, so a rule does not implement
 decoding:

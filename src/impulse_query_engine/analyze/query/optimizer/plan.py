@@ -15,7 +15,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 )
 
 from .codecs import codec_for
-from .contract import Phase, Shape
+from .contract import Shape
 from .pushdown import RAW_VARIANT, Pushdown, PushdownRule
 
 
@@ -225,7 +225,8 @@ class PushdownPlan:
             given variant's rows of the channel resolved for ``selector_id``.
             ``None`` unless every selection is a ``CalculatedChannel`` whose
             whole expression is a pushdown whose rows are the channel's rows
-            (:attr:`~.codecs.ShapeCodec.channel_rows`).
+            (:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
+            (:attr:`Pushdown.finishes`).
         """
         from impulse_query_engine.analyze.query.channels.calculated_channel import (
             CalculatedChannel,
@@ -330,8 +331,7 @@ def _has_channel_rows(pushdown: Pushdown) -> bool:
     """Whether *pushdown*'s rows are a calculated channel's rows as the pass ships them."""
     codec = codec_for(pushdown.contract.emits)
     # The native calculated-channel rows skip the finishing pass.
-    finishes = any(Phase.CONTAINER in link.contract.phases for link in pushdown.chain)
-    return codec is not None and codec.channel_rows and not finishes
+    return codec is not None and codec.channel_rows and not pushdown.finishes
 
 
 def _has_native_value(pushdown: Pushdown) -> bool:
