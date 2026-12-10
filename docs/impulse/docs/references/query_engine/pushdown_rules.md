@@ -30,7 +30,7 @@ sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
     pandas.
   - The rule is meant for downsampling: a rate finer than the channel's sample spacing produces
     **more** rows than the raw channel.
-- **API:** [`ResamplePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/resample_rule.md)
+- **API:** [`ResamplePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/resample.md)
 
 ## condition
 
@@ -45,7 +45,7 @@ sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
   ([Compositions](#compositions)).
 - **Without the UDF:** solves whose selections are all comparisons
   ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)).
-- **API:** [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/condition_rule.md)
+- **API:** [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/condition.md)
 
 ## Compositions
 

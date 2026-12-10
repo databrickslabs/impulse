@@ -29,7 +29,7 @@ from impulse_query_engine.analyze.query.optimizer import (
 from impulse_query_engine.model.series.intervals import Intervals
 from impulse_query_engine.model.series.sample_series import SampleSeries
 from tests.conftest import spark
-from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test import (
+from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.condition_test import (
     _CASES as _SAMPLE_CASES,
     _CH,
     _TIME_CASES,
@@ -45,7 +45,7 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers im
     channel_rows,
     random_series,
 )
-from tests.impulse_query_engine.unit.analyze.query.optimizer.resample_rule_test import (
+from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.resample_test import (
     _CASES as _RESAMPLE_CASES,
     _as_seconds,
 )
