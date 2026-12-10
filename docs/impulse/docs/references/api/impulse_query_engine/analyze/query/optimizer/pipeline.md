@@ -39,13 +39,43 @@ channel's unit-conversion factor, for rules that compute on converted values
 - `chunk_rows` (`int`): Average number of rows per chunk of a channel in the ordered pass, counting a
 sample once per producer (:class:`~.plan.ProducerGroup`).
 
+**Raises**:
+
+- `ValueError`: If the pipeline cannot compute a variant's chain (:func:`computes`).
+
 **Returns**:
 
-`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  When a
-rule may emit nothing (:attr:`~.pushdown.PushdownRule.may_emit_nothing`),
-every channel shipping one of its variants also ships one row of
-:data:`PRESENCE_VARIANT`.  Rules that finish
-(:attr:`~.pushdown.PushdownRule.finishes`) still need :func:`finish_rows`.
+`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  Every
+channel shipping a variant that may emit nothing
+(:attr:`~.contract.LinkContract.may_emit_nothing`) also ships one row of
+:data:`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
+:func:`finish_rows`.
+
+#### runs
+
+```python
+def runs(links: Sequence[LinkContract]) -> bool
+```
+
+Whether the pipeline runs the phases of a chain's *links*, producer first, in this order.
+
+**Raises**:
+
+- `ValueError`: If a per-sample producer finishes or may emit nothing: presence rows and the
+finishing pass need an ordered producer.
+
+#### computes
+
+```python
+def computes(chain: Sequence[Pushdown]) -> bool
+```
+
+Whether the pipeline computes *chain*, producer first, by its links' contracts.
+
+Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
+keep the series order, and the pipeline runs the links' phases in this order
+(:func:`runs`, which raises for a per-sample producer that finishes or may emit nothing).
+
 
 ## SeriesPipeline
 
@@ -92,7 +122,7 @@ def finishing_rules(
         plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pushdown]]]
 ```
 
-The plan's rules with a finishing pass, with their variants.
+The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants.
 
 
 #### series\_order

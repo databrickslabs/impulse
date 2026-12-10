@@ -11,6 +11,8 @@ from impulse_query_engine.analyze.query.channels.calculated_channel import Calcu
 from impulse_query_engine.analyze.query.optimizer import (
     Classifier,
     ConditionPushdownRule,
+    LinkContract,
+    Phase,
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
@@ -111,16 +113,21 @@ class TestNativeTargets:
             assert plan.native_targets(selections) is None
         assert QueryOptimizer().optimize([native], _LONG).native_targets([]) is None
 
-    def test_rule_whose_rows_are_not_the_result_is_not_native(self, selectors):
-        class _DecodesItsRows(ResamplePushdownRule):
-            def decode(self, pushed, cache):
-                return super().decode(pushed, cache)
+    def test_pushdown_whose_rows_are_not_samples_is_not_native(self, selectors):
+        # Intervals are not the rows of a channel.
+        channels = [_cc(selectors["pushed"] > 1, "rpm_high")]
+        plan = QueryOptimizer().optimize(channels, _LONG)
+        assert not plan.is_empty
+        assert plan.native_targets(channels) is None
 
-            def emits_result_rows(self, pushdown):
-                return False
+    def test_pushdown_that_finishes_is_not_native(self, selectors):
+        # The native rows skip the finishing pass.
+        class _Finishing(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL, Phase.CONTAINER))
 
         channels = [_cc(selectors["pushed"].resample(1e6), "rpm_1s")]
-        plan = QueryOptimizer([_DecodesItsRows()]).optimize(channels, _LONG)
+        plan = QueryOptimizer([_Finishing()]).optimize(channels, _LONG)
         assert not plan.is_empty
         assert plan.native_targets(channels) is None
 

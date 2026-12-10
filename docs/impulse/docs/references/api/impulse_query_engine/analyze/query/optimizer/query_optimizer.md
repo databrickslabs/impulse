@@ -15,15 +15,6 @@ def default_rules() -> tuple[PushdownRule, ...]
 All built-in pushdown rules.
 
 
-#### builtin\_rules
-
-```python
-def builtin_rules() -> Mapping[str, PushdownRule]
-```
-
-The built-in rules by name; the UDF resolves :attr:`PushedNode.rule` here.
-
-
 ## QueryOptimizer
 
 ```python
@@ -60,6 +51,10 @@ Build the pushdown plan for the *selections* of one solve call.
 
 - `selections` (`Iterable`): The query's selections.
 - `context` (`PushdownContext`): Plan-time facts about the channel data.
+
+**Raises**:
+
+- `ValueError`: If a per-sample producer finishes or may emit nothing (:func:`~.pipeline.runs`).
 
 **Returns**:
 

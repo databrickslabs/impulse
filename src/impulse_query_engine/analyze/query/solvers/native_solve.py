@@ -1,7 +1,7 @@
 """``solve()`` results produced in Spark, without the pandas UDF.
 
-When every selection of a solve is a pushdown as a whole whose rule builds its
-result in Spark (:meth:`PushdownPlan.native_selections`), each container's result
+When every selection of a solve is a pushdown as a whole whose shape has a native
+value (:meth:`PushdownPlan.native_selections`), each container's result
 row is aggregated from the shipped rows.  It must equal what
 :meth:`DefaultSolver._solve_udf` emits, including which containers get a row: every
 container with shipped rows (presence rows included), like the containers that
@@ -20,6 +20,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     VARIANT_COL,
     Pushdown,
     PushdownPlan,
+    codec_for,
     series_order,
 )
 
@@ -81,6 +82,6 @@ def native_solve_rows(
                 r["tstart"].alias("tstart"), r["tend"].alias("tend"), r["value"].alias("value")
             ),
         )
-        value = pushdown.rule.native_value(pushdown, elements)
+        value = codec_for(pushdown.contract.emits).native_value(elements)
         values.append(value.cast(field.dataType).alias(selection._alias))
     return rows.groupBy(cid).agg(*values).select(*schema.fieldNames())

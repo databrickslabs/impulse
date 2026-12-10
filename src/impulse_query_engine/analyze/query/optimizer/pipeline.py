@@ -30,7 +30,7 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
 7. Rules ``emit`` the derived rows; the row-local steps of chained variants
    (:attr:`~.pushdown.Pushdown.chain`) filter and map them, row by row.  Each
    variant of the producer gets its rows, tagged with its variant id.
-8. A chain's last link that is :attr:`~.pushdown.PushdownRule.chunk_local` runs its
+8. A chain's last link with a ``CHUNK`` phase (:class:`~.contract.Phase`) runs its
    hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 
 Windows never span more than a chunk of samples (or the chunk summaries of a
@@ -54,6 +54,7 @@ seeing the same plan below the shuffle:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import reduce
@@ -99,6 +100,7 @@ from .context import (
     run_col,
 )
 from .context import ELEMENT_TYPE as _ELEMENT_TYPE
+from .contract import LinkContract, Phase, order_kept, shapes_match
 from .plan import ProducerGroup, PushdownPlan, _grouped
 from .pushdown import (
     FACTOR_COL,
@@ -160,12 +162,23 @@ def apply_pushdowns(
     Returns
     -------
     pyspark.sql.DataFrame
-        Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  When a
-        rule may emit nothing (:attr:`~.pushdown.PushdownRule.may_emit_nothing`),
-        every channel shipping one of its variants also ships one row of
-        :data:`PRESENCE_VARIANT`.  Rules that finish
-        (:attr:`~.pushdown.PushdownRule.finishes`) still need :func:`finish_rows`.
+        Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  Every
+        channel shipping a variant that may emit nothing
+        (:attr:`~.contract.LinkContract.may_emit_nothing`) also ships one row of
+        :data:`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
+        :func:`finish_rows`.
+
+    Raises
+    ------
+    ValueError
+        If the pipeline cannot compute a variant's chain (:func:`computes`).
     """
+    for pushdown in plan.pushdowns_by_variant.values():
+        if not computes(pushdown.chain):
+            phases = " ".join(link.contract.letters for link in pushdown.chain)
+            raise ValueError(
+                f"the pipeline cannot compute {pushdown.describe()} (phases {phases})"
+            )
     ordered, per_sample = _partition(plan.producer_groups())
     key = [config.container_id_col, config.channel_id_col]
     schema = _output_schema(rows)
@@ -190,9 +203,48 @@ def apply_pushdowns(
     return reduce(lambda a, b: a.unionByName(b), parts)
 
 
+#: The phase sequences of a chain the pipeline runs, as the letters of its links' phases:
+#: a producer, row-local steps, then a chunk-local stage and the finishing pass.
+_RUNNABLE = re.compile(r"[RC]R*(L?K)?")
+
+
+def runs(links: Sequence[LinkContract]) -> bool:
+    """Whether the pipeline runs the phases of a chain's *links*, producer first, in this order.
+
+    Raises
+    ------
+    ValueError
+        If a per-sample producer finishes or may emit nothing: presence rows and the
+        finishing pass need an ordered producer.
+    """
+    producer = links[0]
+    if producer.phases[0] is Phase.ROW and (len(producer.phases) > 1 or producer.may_emit_nothing):
+        raise ValueError(
+            f"a per-sample producer (phases {producer.letters!r}) can neither finish nor "
+            "emit nothing: both need an ordered producer"
+        )
+    return _RUNNABLE.fullmatch("".join(link.letters for link in links)) is not None
+
+
+def computes(chain: Sequence[Pushdown]) -> bool:
+    """Whether the pipeline computes *chain*, producer first, by its links' contracts.
+
+    Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
+    keep the series order, and the pipeline runs the links' phases in this order
+    (:func:`runs`, which raises for a per-sample producer that finishes or may emit nothing).
+    """
+    links = [link.contract for link in chain]
+    return shapes_match(links) and order_kept(links) and runs(links)
+
+
 def _may_emit_nothing(pushdown: Pushdown) -> bool:
     """Whether a link of the variant's chain may emit nothing, so it ships presence rows."""
-    return any(link.rule.may_emit_nothing for link in pushdown.chain)
+    return any(link.contract.may_emit_nothing for link in pushdown.chain)
+
+
+def _needs_ordered_pass(pushdown: Pushdown) -> bool:
+    """Whether the variant ships presence rows or has a ``CHUNK`` phase."""
+    return _may_emit_nothing(pushdown) or Phase.CHUNK in pushdown.contract.phases
 
 
 def _partition(
@@ -200,14 +252,16 @@ def _partition(
 ) -> tuple[list[ProducerGroup], list[ProducerGroup]]:
     """The producer *groups* that run in the ordered pass, and the others.
 
-    A group runs in the ordered pass if its producer needs the series in order, or a
-    link of one of its chains may emit nothing: presence rows come from the ordered
-    pass.
+    A group runs in the ordered pass if its producer needs the series in order (a
+    ``CHANNEL`` phase), or one of its chains may emit nothing or has a ``CHUNK`` phase:
+    presence rows and the chunk-by-chunk stage come from the ordered pass.
     """
     ordered: list[ProducerGroup] = []
     per_sample: list[ProducerGroup] = []
     for group in groups:
-        in_order = group.rule.ordered or any(map(_may_emit_nothing, group.variants.values()))
+        in_order = group.producer.contract.phases[0] is Phase.CHANNEL or any(
+            map(_needs_ordered_pass, group.variants.values())
+        )
         (ordered if in_order else per_sample).append(group)
     return ordered, per_sample
 
@@ -239,20 +293,16 @@ def _copy_ids(copies: Mapping[int, int]) -> Column:
     return F.array_distinct(F.transform(shipped, lambda vid: F.try_element_at(ids, vid)))
 
 
-def _stepped(pushdown: Pushdown, rows: Column, has_factor: bool) -> Column:
-    """*rows* the producer of *pushdown*'s chain emits, through the steps of its other links."""
-    for link in pushdown.chain[1:]:
-        rows = _step(link, rows, has_factor)
-    return rows
-
-
 def _step(link: Pushdown, rows: Column, has_factor: bool) -> Column:
     """*rows*, the array a sample emits, through the row-local step of *link*.
 
     The step's hooks see each row with its times resolved (null times stand for the
     sample's own); the stepped rows keep null times the step does not set.  A hook the
-    rule does not override costs no pass over the array.
+    rule does not override costs no pass over the array.  A link without a ``ROW`` phase
+    has no step.
     """
+    if Phase.ROW not in link.contract.phases:
+        return rows
     rule = link.rule
     ctx = StepContext(has_factor and rule.needs_factor(link))
 
@@ -394,7 +444,7 @@ class SeriesPipeline:
             link.rule.needs_factor(link) for p in variants.values() for link in p.chain
         )
         # Chains whose last link also runs its hooks chunk by chunk on the stepped rows.
-        self.staged = {vid: p for vid, p in variants.items() if p.sources and p.rule.chunk_local}
+        self.staged = {vid: p for vid, p in variants.items() if Phase.CHUNK in p.contract.phases}
         self.runs = [_Run(BLOCK, block_break)]
         self.rule_runs: dict[str, dict[str, str]] = {}
         for rule, _ in self.rules:
@@ -493,7 +543,7 @@ class SeriesPipeline:
 
         *df* holds the emitted rows with their chunk; rows of other variants and
         presence rows pass unchanged.  The hooks see the rows of a chunk in series
-        order, as they see samples (:attr:`~.pushdown.PushdownRule.chunk_local`).  The
+        order, as they see samples (the ``CHUNK`` phase).  The
         window is partitioned like the chunk pass, so it adds a sort, no shuffle.
         """
         in_chunk = Window.partitionBy(*self.key, CHUNK).orderBy(*self.order)
@@ -821,8 +871,13 @@ def _row_branch(
 
 
 def finishing_rules(plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-    """The plan's rules with a finishing pass, with their variants."""
-    return [(rule, variants) for rule, variants in plan.variants_by_rule() if rule.finishes]
+    """The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants."""
+    groups = []
+    for rule, variants in plan.variants_by_rule():
+        finishing = {vid: p for vid, p in variants.items() if p.finishes}
+        if finishing:
+            groups.append((rule, finishing))
+    return groups
 
 
 def series_order(config) -> list[Column]:

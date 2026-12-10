@@ -235,6 +235,9 @@ Auto-generated symbol-level docs:
 - [`QueryOptimizer`](../api/impulse_query_engine/analyze/query/optimizer/query_optimizer.md)
   and [`PushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/pushdown.md)
   — the Spark pushdown optimizer and the interface for its rules;
+  [`LinkContract`](../api/impulse_query_engine/analyze/query/optimizer/contract.md) and
+  [`codecs`](../api/impulse_query_engine/analyze/query/optimizer/codecs.md): what a rule
+  declares about a pushed-down subtree, and how results leave Spark per shape of their rows;
   [`pipeline`](../api/impulse_query_engine/analyze/query/optimizer/pipeline.md) and
   [`SeriesContext`](../api/impulse_query_engine/analyze/query/optimizer/context.md) — how rules
   run in Spark and what they can use;

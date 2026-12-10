@@ -27,7 +27,9 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
+    Shape,
     apply_pushdowns,
+    codec_for,
     finish_rows,
 )
 from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
@@ -364,15 +366,18 @@ def test_non_numeric_values_are_vetoed():
     assert plan.is_empty
 
 
-def test_result_type_and_native_value():
+def test_contract_and_codec():
     rule = ConditionPushdownRule()
     plan = QueryOptimizer([rule]).optimize(
         [(_X > 1).alias("a")], PushdownContext(T.LongType(), T.LongType())
     )
     (pushdown,) = plan.pushdowns_by_variant.values()
-    assert rule.result_type(pushdown) is Intervals
-    assert rule.has_native_value(pushdown)
-    assert not rule.emits_result_rows(pushdown)
+    contract = pushdown.contract
+    assert contract.letters == "CK" and contract.may_emit_nothing and contract.keeps_order
+    assert (contract.reads, contract.emits) == (Shape.SAMPLES, Shape.INTERVALS)
+    codec = codec_for(contract.emits)
+    assert codec.result_type is Intervals
+    assert codec.native_value is not None and not codec.channel_rows
     assert pushdown.describe() == "condition(op=gt, threshold=1.0, alias=False)"
 
 
