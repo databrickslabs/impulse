@@ -312,16 +312,42 @@ def channel_alias(name):
     return F.lower(F.regexp_replace(name, "[^A-Za-z0-9]+", "_"))
 
 
+# Suffix of a signal's second copy (e.g. `Vhcl.PoI.vx_1`): the fallback source of its alias.
+FALLBACK_SUFFIX = "_1"
+
+
 def channel_mapping_df(signal_info_df: DataFrame) -> DataFrame:
-    """``channel_mapping``: one alias per signal, to its target unit (`units.TARGET_UNITS`)."""
+    """``channel_mapping``: one alias per signal, to its target unit (`units.TARGET_UNITS`).
+
+    The signal is the alias's source with priority 1. A signal with a second copy of the same
+    unit (`FALLBACK_SUFFIX`) also gets the copy as a source with priority 2.
+    """
+    signals = signal_info_df.select(F.col("signal_name").alias("name"), "unit")
+    primary = signals.select(
+        F.col("name").alias("aliased"),
+        F.col("name").alias("source"),
+        F.lit(1).alias("priority"),
+        "unit",
+    )
+    a, b = signals.alias("a"), signals.alias("b")
+    fallback = a.join(
+        b,
+        (F.col("b.name") == F.concat(F.col("a.name"), F.lit(FALLBACK_SUFFIX)))
+        & (F.col("b.unit") == F.col("a.unit")),
+    ).select(
+        F.col("a.name").alias("aliased"),
+        F.col("b.name").alias("source"),
+        F.lit(2).alias("priority"),
+        F.col("b.unit").alias("unit"),
+    )
     targets = F.create_map(*[F.lit(x) for pair in sorted(TARGET_UNITS.items()) for x in pair])
-    return signal_info_df.select(
-        channel_alias(F.col("signal_name")).alias("channel_alias"),
-        F.col("signal_name").alias("source_channel"),
-        F.lit(None).cast("int").alias("priority"),
+    return primary.unionByName(fallback).select(
+        channel_alias(F.col("aliased")).alias("channel_alias"),
+        F.col("source").alias("source_channel"),
+        F.col("priority").cast("int").alias("priority"),
         F.col("unit").alias("source_unit"),
         F.try_element_at(targets, F.col("unit")).alias("target_unit"),
-    ).select(*[F.col(f.name).cast(f.dataType) for f in CHANNEL_MAPPING_SCHEMA.fields])
+    )
 
 
 def unit_conversion_df(spark) -> DataFrame:

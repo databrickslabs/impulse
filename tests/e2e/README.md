@@ -16,12 +16,13 @@ The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this f
 | `container_filter` | `e2e_container_filter` | Baseline report on (`experiment_1` or `experiment_2`) and longer than 30 minutes; must equal those containers' `rpm_histogram` rows, with the containers selected independently in SQL |
 | `events` | `e2e_events` | Points-in-time, sequence and 5-minute window events with point values and window statistics; point events have zero length; windows tile each container without gaps or overlaps; each slow_down has one value per channel, with speed at most 100 |
 | `pushdown` | `e2e_pushdown` | A report of `resample` expressions (calculated channels, one channel at two rates, an event condition, a histogram next to a raw-channel event, a `diff` above a resample, and a channel also used raw) runs without Spark pushdown, with it, and with it on small chunks; the pushdown runs log a pushdown plan with both rates and solve the calculated channels without the pandas UDF, and their gold tables equal the run without pushdown; the calculated channels lie on their 1 s or 5 s grid |
-| `fleet_setup` | `e2e_fleet_setup` | Checks that the [fleet data](#fleet-data) is the benchmark's dataset; the `fleet_*` tests follow it |
+| `fleet_setup` | `e2e_fleet_setup` | Checks that the [fleet data](#fleet-data) is the benchmark's dataset, with its channel mapping and unit table; the `fleet_*` tests follow it |
 | `fleet_report` | `e2e_fleet_report` | The benchmark's mixed report without pushdown, plus an oracle page (raw signal statistics, a gas pedal histogram) that must equal plain Spark; event invariants. Fingerprint `fleet_report` |
 | `fleet_pushdown` | `e2e_fleet_pushdown` | The same report with Spark pushdown and default batching. Fingerprint `fleet_report` |
 | `fleet_limits_raw` | `e2e_fleet_limits` | The benchmark's 120 limit events without pushdown; they must equal plain Spark. Fingerprint `fleet_limits_raw` |
 | `fleet_limits_debounced` | `e2e_fleet_limits` | The same limits, debounced and merged. Fingerprint `fleet_limits_debounced` |
-| `fleet_limits_pushdown` | `e2e_fleet_limits_pushdown` | Both with Spark pushdown; the same checks |
+| `fleet_limits_aliased` | `e2e_fleet_limits` | The raw limits with the signals selected by alias and compared in their target units; they must equal plain Spark on the converted values. Fingerprint `fleet_limits_aliased` |
+| `fleet_limits_pushdown` | `e2e_fleet_limits_pushdown` | All three with Spark pushdown; the same checks |
 | `fleet_udfs` | `e2e_fleet_udfs` | The benchmark's Python UDF report on 5 trips; for 2 trips, a UDF event and channel must equal the UDFs run in pandas. Fingerprint `fleet_udfs` |
 | `teardown` | `teardown` | Drops the schema; runs only if all tests passed, otherwise it ends as upstream failed, which fails the job run |
 
@@ -230,7 +231,7 @@ The benchmark reads `<source_catalog>.<bench_source_schema>` (`impulse_testing_c
    ```
 
 Besides the signals, every run writes two dataset-level tables:
-- `channel_mapping`: one alias per signal, its name in lower case with `_` for other characters (`Vhcl.PoI.vx_1` is `vhcl_poi_vx_1`), and a target unit for 450 signals (`TARGET_UNITS` in `ingest/modules/utils/units.py`). Unitless signals, and `degC`, which a factor can't convert, keep their values.
+- `channel_mapping`: one alias per signal, its name in lower case with `_` for other characters (`Vhcl.PoI.vx` is `vhcl_poi_vx`), and a target unit for 450 signals (`TARGET_UNITS` in `ingest/modules/utils/units.py`). Unitless signals, and `degC`, which a factor can't convert, keep their values. The 9 signals logged twice (`Vhcl.PoI.vx` and `Vhcl.PoI.vx_1`) have the copy as a second source with priority 2, so aliases resolve by priority.
 - `unit_conversion`: the unit families of those units with their factors (`UNIT_FAMILIES`).
 
 Quirks of the data:

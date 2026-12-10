@@ -8,14 +8,19 @@ from fleet_utils import (
     fleet_report,
     limit_conditions,
     oracle_intervals,
+    signal_aliases,
     wide_signal_stats,
 )
 
-# `build_limits_report` options by variant.
+# `build_limits_report` options by variant; `aliased` selects the signals by alias, in their
+# target units.
 VARIANTS = {
     "raw": {},
     "debounced": {"debounced": True},
+    "aliased": {"aliased": True},
 }
+# The variants of raw comparisons, checked against plain Spark.
+RAW_VARIANTS = {"raw", "aliased"}
 
 
 def run_limits(p, prefixes, pushdown):
@@ -24,12 +29,15 @@ def run_limits(p, prefixes, pushdown):
     signals = wide_signal_stats(spark, p.fleet_source)
     failures = []
     for variant, prefix in prefixes.items():
-        report = fleet_report(p, prefix, pushdown=pushdown)
-        build_limits_report(report, signals, **VARIANTS[variant])
+        options = dict(VARIANTS[variant])
+        aliased = options.pop("aliased", False)
+        aliases = signal_aliases(spark, p.fleet_source) if aliased else None
+        report = fleet_report(p, prefix, pushdown=pushdown, aliased=aliased)
+        build_limits_report(report, signals, aliases=aliases, **options)
         report.run()
         checks = [lambda: check_fingerprint(p, prefix, f"fleet_limits_{variant}")]
-        if variant == "raw":
-            checks.insert(0, lambda: check_raw_limits(p, prefix, signals))
+        if variant in RAW_VARIANTS:
+            checks.insert(0, lambda: check_raw_limits(p, prefix, signals, aliases))
         for check in checks:
             try:
                 check()
@@ -39,7 +47,7 @@ def run_limits(p, prefixes, pushdown):
     assert not failures, "\n".join(failures)
 
 
-def check_raw_limits(p, prefix, signals):
+def check_raw_limits(p, prefix, signals, aliases=None):
     """The raw limit events equal `oracle_intervals`."""
     names = gold(p, "event_dimension", prefix=prefix).select("event_id", "event_name")
     actual = (
@@ -53,7 +61,7 @@ def check_raw_limits(p, prefix, signals):
         )
     )
     expected = oracle_intervals(
-        spark, p.fleet_source, FLEET_CONTAINERS, limit_conditions(signals)
+        spark, p.fleet_source, FLEET_CONTAINERS, limit_conditions(signals, aliases)
     ).select(F.col("container_id").cast("long"), "event_name", "start_ts", "end_ts")
     assert expected.count() > 0, "no limit violations in the fleet trips"
     assert_same_rows(f"{prefix} limit events", actual, expected)

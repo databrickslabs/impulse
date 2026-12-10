@@ -665,8 +665,8 @@ def build_wide_report(report, signals, max_channels=None):
 
 
 def signal_aliases(spark, source):
-    """Each signal's alias and conversion factor (`None` without one) in `channel_mapping` and
-    `unit_conversion` of `source`, computed as the solver computes it."""
+    """Each signal's alias (whose first source it is) and conversion factor (`None` without one)
+    in `channel_mapping` and `unit_conversion` of `source`, computed as the solver computes it."""
     rows = spark.sql(f"""
         SELECT m.source_channel AS name, m.channel_alias AS alias,
                src.conversion_factor / tgt.conversion_factor AS factor
@@ -674,6 +674,7 @@ def signal_aliases(spark, source):
         LEFT JOIN {source}unit_conversion src ON src.unit = m.source_unit
         LEFT JOIN {source}unit_conversion tgt
           ON tgt.unit = m.target_unit AND tgt.group_id = src.group_id
+        WHERE m.priority = 1
         """).collect()
     return {r.name: (r.alias, r.factor) for r in rows}
 

@@ -2,7 +2,8 @@
 # MAGIC %md
 # MAGIC ### Channel mapping and unit conversion of the dataset
 # MAGIC * `channel_mapping`: one alias per signal of `dim_signal_info` (its name in lower case,
-# MAGIC   e.g. `vhcl_poi_vx_1`), with the signal's unit and a target unit (`utils/units.py`)
+# MAGIC   e.g. `vhcl_poi_vx`), with the signal's unit and a target unit (`utils/units.py`); a
+# MAGIC   signal's second copy (`Vhcl.PoI.vx_1`) is its alias's fallback source (priority 2)
 # MAGIC * `unit_conversion`: the unit families and their factors
 # MAGIC * Dataset-level, independent of the batch: both tables are rewritten as a whole on every run
 

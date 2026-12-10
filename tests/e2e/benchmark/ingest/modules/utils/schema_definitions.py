@@ -135,7 +135,7 @@ CONTAINER_METRICS_SCHEMA = T.StructType(
     ]
 )
 
-# `channel_mapping`: one alias per signal; `priority` must exist, even if null.
+# `channel_mapping`: the sources of each alias, by `priority` (1 first).
 CHANNEL_MAPPING_SCHEMA = T.StructType(
     [
         T.StructField("channel_alias", T.StringType(), nullable=False),
