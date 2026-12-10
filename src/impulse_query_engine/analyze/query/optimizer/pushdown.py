@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .plan import PushedNode
     from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 
-    from .context import RowsContext, RunBreak, SeriesContext
+    from .context import RowsContext, RunBreak, Sample, SeriesContext, StepContext
 
 #: Column tagging each channel-data row with the series variant it belongs to.
 VARIANT_COL = "__impulse_variant"
@@ -130,8 +130,10 @@ class Pushdown:
     :attr:`variant_key` to identify equivalent pushdowns.
 
     A pushdown reads the samples of its channel, possibly absorbing pushed
-    operands into that pass, or computes on the result of another pushdown, its
-    :attr:`source`.  The pipeline computes the former only.
+    operands into that pass, or computes on the results of other pushdowns, its
+    sources (:attr:`sources`).  The pipeline computes chains (:attr:`chain`): a
+    producer reading the samples, and above it links with a row-local step
+    (:meth:`PushdownRule.step_keep`, :meth:`PushdownRule.step_row`).
 
     Parameters
     ----------
@@ -143,34 +145,87 @@ class Pushdown:
         Canonical, hashable operation parameters (e.g. ``(("sample_rate", 1e6),)``).
     consumed : tuple of TimeSeriesSelector
         Every selector occurrence inside the subtree (its ``get_selectors()``).
-    source : Pushdown, optional
-        The pushdown whose result this one computes on; ``None`` when it reads
-        the channel's samples.
+    sources : tuple of Pushdown
+        The pushdowns whose results this one computes on; empty when it reads the
+        channel's samples.  *selector* is the channel whose rows ship the result.
     """
 
     rule: PushdownRule
     selector: TimeSeriesSelector
     params: tuple[tuple[str, Any], ...]
     consumed: tuple[TimeSeriesSelector, ...]
-    source: Pushdown | None = None
+    sources: tuple[Pushdown, ...] = ()
 
     @property
     def variant_key(self) -> tuple:
         """Identity of the derived series, independent of the input channel."""
         key = (self.rule.name, self.params)
-        return key if self.source is None else (*key, self.source.variant_key)
+        if not self.sources:
+            return key
+        return (*key, tuple(source.variant_key for source in self.sources))
 
     def describe(self) -> str:
         """Human-readable ``rule(param=value, ...)`` label."""
         params = ", ".join(f"{k}={v}" for k, v in self.params)
         label = f"{self.rule.name}({params})"
-        return label if self.source is None else f"{label} on {self.source.describe()}"
+        if not self.sources:
+            return label
+        if len(self.sources) == 1:
+            return f"{label} on {self.sources[0].describe()}"
+        return f"{label} on ({', '.join(source.describe() for source in self.sources)})"
+
+    @property
+    def chain(self) -> tuple[Pushdown, ...] | None:
+        """The links from the producer up to this pushdown, or ``None`` unless a chain.
+
+        A chain's links have at most one source each; its first link, the
+        producer, has none and reads the channel's samples.
+        """
+        links = [self]
+        while links[-1].sources:
+            if len(links[-1].sources) > 1:
+                return None
+            links.append(links[-1].sources[0])
+        return tuple(reversed(links))
 
 
 #: Classification of an operand of the node a rule matches: the selector of a
 #: channel, the :class:`Pushdown` computing the operand, or ``None`` when the
 #: operand is evaluated in pandas or is not an expression.
 Operand = Callable[[Any], "TimeSeriesSelector | Pushdown | None"]
+
+
+@dataclass(frozen=True, eq=False)
+class SeriesInput:
+    """How a rule reads a series operand: the channel itself, or a pushdown's rows.
+
+    Attributes
+    ----------
+    selector : TimeSeriesSelector
+        The channel whose rows the rule's result ships on.
+    consumed : tuple of TimeSeriesSelector
+        The selector occurrences the operand covers, for the rule's ``consumed``.
+    sources : tuple of Pushdown
+        The pushdown the rule computes on (a chain's source), or empty for the channel.
+    """
+
+    selector: TimeSeriesSelector
+    consumed: tuple[TimeSeriesSelector, ...]
+    sources: tuple[Pushdown, ...]
+
+
+def series_input(classified: TimeSeriesSelector | Pushdown | None) -> SeriesInput | None:
+    """The series an operand classified as *classified* gives a rule, or ``None``.
+
+    A channel is read as its samples; a pushdown whose derived rows are its result's
+    samples (:meth:`PushdownRule.emits_result_rows`) is read as the source of a chain.
+    Other operands are not series a rule can compute on in Spark.
+    """
+    if isinstance(classified, TimeSeriesSelector):
+        return SeriesInput(classified, (classified,), ())
+    if isinstance(classified, Pushdown) and classified.rule.emits_result_rows(classified):
+        return SeriesInput(classified.selector, classified.consumed, (classified,))
+    return None
 
 
 class PushdownRule(abc.ABC):
@@ -199,6 +254,13 @@ class PushdownRule(abc.ABC):
     6. :meth:`finish_keep` selects the rows that are shipped;
     7. :meth:`finish_row` the shipped row.
 
+    A rule with a row-local step (:meth:`has_step`: :meth:`step_keep` and
+    :meth:`step_row`, each seeing one row) can also compute on the derived rows of
+    another pushdown (its source), in the source's pass: e.g. a comparison of a
+    resampled channel.  A finishing rule whose ordered hooks only see the chunk
+    (:attr:`chunk_local`) then also runs them on the stepped rows, chunk by chunk,
+    so that fewer rows reach its finishing pass.
+
     Rules never handle DataFrames, so every rule shares the pipeline's reads and
     shuffles.  Derived rows have the channel-data shape
     ``(container_id, channel_id, variant, tstart, tend, value)``.
@@ -219,6 +281,16 @@ class PushdownRule(abc.ABC):
     #: :meth:`finish_keep`, :meth:`finish_row`).  Only ordered rules can finish (checked
     #: by :class:`~.query_optimizer.QueryOptimizer`).
     finishes: ClassVar[bool] = False
+    #: Whether the rule's ordered hooks only see the sample's chunk: the in-chunk
+    #: window, :attr:`~.context.SeriesContext.first_in_chunk`, and the neighbours of
+    #: samples inside their chunk.  As the last link of a chain, the rule then also
+    #: runs them chunk by chunk on the rows its step leaves, which must be
+    #: rows its finishing pass completes to the same result: they ship fewer rows.
+    #: The result must not depend on where chunk edges fall, and the source must
+    #: emit its rows in series order (resample does): each chunk then holds
+    #: consecutive rows.  Only finishing rules can set it (checked by
+    #: the :class:`~.query_optimizer.QueryOptimizer`).
+    chunk_local: ClassVar[bool] = False
 
     @abc.abstractmethod
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
@@ -226,9 +298,12 @@ class PushdownRule(abc.ABC):
 
         Nodes are classified bottom-up: *operand* returns the classification of
         any operand of *node*.  A pushdown reading the channel's samples sets no
-        ``source``; when it absorbs a pushed operand into that pass, its
+        ``sources``; when it absorbs a pushed operand into that pass, its
         ``consumed`` includes the operand's and :meth:`supports` covers both.  A
-        pushdown computing on a pushed operand's result sets ``source`` to it.
+        pushdown computing on a pushed operand's result lists it in ``sources``;
+        the pipeline computes it when the rule has a step (:meth:`has_step`; a
+        chain, see the pushdown's :attr:`Pushdown.chain`).  Every link's :meth:`supports`
+        must hold.
 
         Purely syntactic and driver-only: checks of the channel data belong in
         :meth:`supports`.
@@ -291,6 +366,58 @@ class PushdownRule(abc.ABC):
         element's.
         """
         return ctx.element(value=ctx.value)
+
+    def has_step(self, pushdown: Pushdown) -> bool:
+        """Whether *pushdown* can run as a row-local step on its source's rows.
+
+        The step is :meth:`step_keep`, then :meth:`step_row` on the rows it keeps.
+        It is unary and row-local: it sees one derived row of one series at a time,
+        never other rows or channels.  The pipeline applies the steps of a chain
+        (:attr:`Pushdown.chain`) to the rows its producer emits, in the same pass; a
+        finishing link (the outermost only) then finishes the stepped rows.
+        """
+        return False
+
+    def emits_in_order(self, pushdown: Pushdown) -> bool:
+        """Whether *pushdown*'s rows keep the series order, chunk by chunk.
+
+        As a producer: the rows its samples emit follow each other in series order,
+        and the rows of a chunk precede those of the next.  As a step: it keeps the
+        order of the rows it is given.  A chunk-local last link
+        (:attr:`chunk_local`) needs every link below it to keep the order, as it
+        joins the rows of each chunk.  Default ``False``.
+        """
+        return False
+
+    def step_keep(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
+        """Whether the step of *pushdown* keeps a derived *row* of its source.
+
+        Parameters
+        ----------
+        pushdown : Pushdown
+            A pushdown for which :meth:`has_step` holds.
+        row : Sample
+            The row's times and value as double.  The value is as the producer emits
+            it, before the alias conversion, which :meth:`StepContext.converted`
+            applies.
+        ctx : StepContext
+            The conversion factor of the row's channel.
+        """
+        return F.lit(True)
+
+    def step_row(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
+        """The row the step of *pushdown* makes of a kept *row* of its source.
+
+        Parameters are those of :meth:`step_keep`.
+
+        Returns
+        -------
+        Column
+            One :data:`~.context.ELEMENT_TYPE` struct built with
+            :meth:`StepContext.element`.  Times left out keep the row's own; the value
+            is the element's.
+        """
+        return ctx.element(value=row.value)
 
     @abc.abstractmethod
     def emit(self, ctx: SeriesContext) -> Column:

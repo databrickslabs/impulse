@@ -114,8 +114,10 @@ Expression nodes overload ``==``, so pushdowns compare by identity; use
 :attr:`variant_key` to identify equivalent pushdowns.
 
 A pushdown reads the samples of its channel, possibly absorbing pushed
-operands into that pass, or computes on the result of another pushdown, its
-:attr:`source`.  The pipeline computes the former only.
+operands into that pass, or computes on the results of other pushdowns, its
+sources (:attr:`sources`).  The pipeline computes chains (:attr:`chain`): a
+producer reading the samples, and above it links with a row-local step
+(:meth:`PushdownRule.step_keep`, :meth:`PushdownRule.step_row`).
 
 **Arguments**:
 
@@ -123,8 +125,8 @@ operands into that pass, or computes on the result of another pushdown, its
 - `selector` (`TimeSeriesSelector`): The physical channel selector the subtree reads.
 - `params` (`tuple of (str, Any)`): Canonical, hashable operation parameters (e.g. ``(("sample_rate", 1e6),)``).
 - `consumed` (`tuple of TimeSeriesSelector`): Every selector occurrence inside the subtree (its ``get_selectors()``).
-- `source` (`Pushdown`): The pushdown whose result this one computes on; ``None`` when it reads
-the channel's samples.
+- `sources` (`tuple of Pushdown`): The pushdowns whose results this one computes on; empty when it reads the
+channel's samples.  *selector* is the channel whose rows ship the result.
 
 #### variant\_key
 
@@ -144,12 +146,53 @@ def describe() -> str
 Human-readable ``rule(param=value, ...)`` label.
 
 
+#### chain
+
+```python
+def chain() -> tuple[Pushdown, ...] | None
+```
+
+The links from the producer up to this pushdown, or ``None`` unless a chain.
+
+A chain's links have at most one source each; its first link, the
+producer, has none and reads the channel's samples.
+
+
 #### Operand
 
 Classification of an operand of the node a rule matches: the selector of a
 
 channel, the :class:`Pushdown` computing the operand, or ``None`` when the
 operand is evaluated in pandas or is not an expression.
+
+
+## SeriesInput
+
+```python
+class SeriesInput()
+```
+
+How a rule reads a series operand: the channel itself, or a pushdown's rows.
+
+**Arguments**:
+
+- `selector` (`TimeSeriesSelector`): The channel whose rows the rule's result ships on.
+- `consumed` (`tuple of TimeSeriesSelector`): The selector occurrences the operand covers, for the rule's ``consumed``.
+- `sources` (`tuple of Pushdown`): The pushdown the rule computes on (a chain's source), or empty for the channel.
+
+#### series\_input
+
+```python
+def series_input(
+        classified: TimeSeriesSelector | Pushdown | None
+) -> SeriesInput | None
+```
+
+The series an operand classified as *classified* gives a rule, or ``None``.
+
+A channel is read as its samples; a pushdown whose derived rows are its result's
+samples (:meth:`PushdownRule.emits_result_rows`) is read as the source of a chain.
+Other operands are not series a rule can compute on in Spark.
 
 
 ## PushdownRule
@@ -183,9 +226,7 @@ rows, all of a series in order, once they are grouped by container
 6. :meth:`finish_keep` selects the rows that are shipped;
 7. :meth:`finish_row` the shipped row.
 
-Rules never handle DataFrames, so every rule shares the pipeline's reads and
-shuffles.  Derived rows have the channel-data shape
-``(container_id, channel_id, variant, tstart, tend, value)``.
+A rule with a row-local step (:meth:`has_step`: :meth:`step_keep` and
 
 
 #### name
@@ -216,6 +257,20 @@ Only ordered rules may set it (checked by :class:`~.query_optimizer.QueryOptimiz
 Whether the rule has the finishing pass (:meth:`finish_columns`,
 
 
+#### chunk\_local
+
+Whether the rule's ordered hooks only see the sample's chunk: the in-chunk
+
+window, :attr:`~.context.SeriesContext.first_in_chunk`, and the neighbours of
+samples inside their chunk.  As the last link of a chain, the rule then also
+runs them chunk by chunk on the rows its step leaves, which must be
+rows its finishing pass completes to the same result: they ship fewer rows.
+The result must not depend on where chunk edges fall, and the source must
+emit its rows in series order (resample does): each chunk then holds
+consecutive rows.  Only finishing rules can set it (checked by
+the :class:`~.query_optimizer.QueryOptimizer`).
+
+
 #### match
 
 ```python
@@ -226,9 +281,12 @@ Return the pushdown for *node*, or ``None`` if the rule does not apply.
 
 Nodes are classified bottom-up: *operand* returns the classification of
 any operand of *node*.  A pushdown reading the channel's samples sets no
-``source``; when it absorbs a pushed operand into that pass, its
+``sources``; when it absorbs a pushed operand into that pass, its
 ``consumed`` includes the operand's and :meth:`supports` covers both.  A
-pushdown computing on a pushed operand's result sets ``source`` to it.
+pushdown computing on a pushed operand's result lists it in ``sources``;
+the pipeline computes it when the rule has a step (:meth:`has_step`; a
+chain, see the pushdown's :attr:`Pushdown.chain`).  Every link's :meth:`supports`
+must hold.
 
 Purely syntactic and driver-only: checks of the channel data belong in
 
@@ -332,6 +390,68 @@ The shipped row: one :data:`~.context.ELEMENT_TYPE` struct.
 Times left out keep the row's own ``tstart`` / ``tend``; the value is the
 element's.
 
+
+#### has\_step
+
+```python
+def has_step(pushdown: Pushdown) -> bool
+```
+
+Whether *pushdown* can run as a row-local step on its source's rows.
+
+The step is :meth:`step_keep`, then :meth:`step_row` on the rows it keeps.
+It is unary and row-local: it sees one derived row of one series at a time,
+never other rows or channels.  The pipeline applies the steps of a chain
+(:attr:`Pushdown.chain`) to the rows its producer emits, in the same pass; a
+finishing link (the outermost only) then finishes the stepped rows.
+
+
+#### emits\_in\_order
+
+```python
+def emits_in_order(pushdown: Pushdown) -> bool
+```
+
+Whether *pushdown*'s rows keep the series order, chunk by chunk.
+
+As a producer: the rows its samples emit follow each other in series order,
+and the rows of a chunk precede those of the next.  As a step: it keeps the
+order of the rows it is given.  A chunk-local last link
+(:attr:`chunk_local`) needs every link below it to keep the order, as it
+joins the rows of each chunk.  Default ``False``.
+
+
+#### step\_keep
+
+```python
+def step_keep(pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column
+```
+
+Whether the step of *pushdown* keeps a derived *row* of its source.
+
+**Arguments**:
+
+- `pushdown` (`Pushdown`): A pushdown for which :meth:`has_step` holds.
+- `row` (`Sample`): The row's times and value as double.  The value is as the producer emits
+it, before the alias conversion, which :meth:`StepContext.converted`
+applies.
+- `ctx` (`StepContext`): The conversion factor of the row's channel.
+
+#### step\_row
+
+```python
+def step_row(pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column
+```
+
+The row the step of *pushdown* makes of a kept *row* of its source.
+
+Parameters are those of :meth:`step_keep`.
+
+**Returns**:
+
+`Column`: One :data:`~.context.ELEMENT_TYPE` struct built with
+:meth:`StepContext.element`.  Times left out keep the row's own; the value
+is the element's.
 
 #### emit
 

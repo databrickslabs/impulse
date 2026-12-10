@@ -206,7 +206,7 @@ class _OnPushedOperand(ResamplePushdownRule):
             selector=inner.selector,
             params=(("inner", inner.variant_key),),
             consumed=inner.consumed,
-            source=inner if self.chained else None,
+            sources=(inner,) if self.chained else (),
         )
 
     def supports(self, pushdown, context):
@@ -231,7 +231,7 @@ class TestBottomUpClassification:
         assert pushed.describe() == _RESAMPLE
         assert evaluated_in_pandas is None
 
-    def test_chained_pushdown_is_not_planned_but_its_operand_is(self, rpm):
+    def test_chained_pushdown_without_a_step_is_not_planned_but_its_operand_is(self, rpm):
         expr = rpm.resample(1e6).cumtrapz()
         plan = _plan(expr, rules=[_OnPushedOperand(chained=True), ResamplePushdownRule()])
         assert _described(plan) == [_RESAMPLE]
@@ -243,7 +243,7 @@ class TestBottomUpClassification:
         expr = rpm.resample(1e6).cumtrapz()
         plan = _plan(expr, rules=[_OnPushedOperand(), ResamplePushdownRule()])
         (pushdown,) = plan.pushdowns_by_variant.values()
-        assert pushdown.rule.name == "on_pushed" and pushdown.source is None
+        assert pushdown.rule.name == "on_pushed" and not pushdown.sources
         assert pushdown.consumed == (rpm,)
         hit, variant = plan.variant_of(expr)
         assert hit.variant_key == pushdown.variant_key and variant == 1
@@ -283,16 +283,30 @@ class TestBottomUpClassification:
         assert len(matched) == len({id(node) for node in matched}) == 3
         assert plan.pushed_selector_ids == {rpm.selector_id}
 
-    def test_chained_pushdowns_are_their_own_variant_and_cannot_be_planned(self, rpm):
+    def test_chained_pushdowns_are_their_own_variant(self, rpm):
         inner = Classifier([ResamplePushdownRule()])(rpm.resample(1e6))
         chained = Pushdown(
-            rule=inner.rule, selector=rpm, params=inner.params, consumed=(rpm,), source=inner
+            rule=inner.rule, selector=rpm, params=inner.params, consumed=(rpm,), sources=(inner,)
         )
         assert inner.variant_key == ("resample", (("sample_rate", 1e6),))
         assert chained.variant_key != inner.variant_key
         assert chained.describe() == f"{_RESAMPLE} on {_RESAMPLE}"
-        with pytest.raises(ValueError, match="has a source"):
-            PushdownPlan.build([(rpm.resample(1e6), chained)], [rpm.selector_id])
+        assert chained.chain == (inner, chained) and inner.chain == (inner,)
+
+    def test_pushdowns_with_several_sources_cannot_be_planned(self, rpm, spd):
+        rpm_1s = Classifier([ResamplePushdownRule()])(rpm.resample(1e6))
+        spd_1s = Classifier([ResamplePushdownRule()])(spd.resample(1e6))
+        combined = Pushdown(
+            rule=rpm_1s.rule,
+            selector=rpm,
+            params=(),
+            consumed=(rpm, spd),
+            sources=(rpm_1s, spd_1s),
+        )
+        assert combined.chain is None
+        assert combined.describe() == f"resample() on ({_RESAMPLE}, {_RESAMPLE})"
+        with pytest.raises(ValueError, match="several sources"):
+            PushdownPlan.build([(rpm.resample(1e6), combined)], [rpm.selector_id])
 
 
 class TestRuleNames:
@@ -311,6 +325,12 @@ class TestRuleNames:
         # Presence rows and the finishing pass only exist in the ordered pass.
         rule = type("_PerSample", (ResamplePushdownRule,), {"ordered": False, flag: True})()
         with pytest.raises(ValueError, match="need an ordered rule"):
+            QueryOptimizer([rule])
+
+    def test_chunk_local_rules_must_finish(self):
+        # Rows merged chunk by chunk must be completed by the finishing pass.
+        rule = type("_ChunkLocal", (ResamplePushdownRule,), {"chunk_local": True})()
+        with pytest.raises(ValueError, match="chunk_local needs finishes"):
             QueryOptimizer([rule])
 
     def test_plan_rejects_two_rules_sharing_a_name(self, rpm, spd):

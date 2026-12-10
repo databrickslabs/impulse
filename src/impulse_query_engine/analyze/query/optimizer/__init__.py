@@ -1,5 +1,13 @@
 from .condition_rule import ConditionPushdownRule
-from .context import ELEMENT_TYPE, RowsContext, Run, RunBreak, Sample, SeriesContext
+from .context import (
+    ELEMENT_TYPE,
+    RowsContext,
+    Run,
+    RunBreak,
+    Sample,
+    SeriesContext,
+    StepContext,
+)
 from .pipeline import (
     CHUNK_ROWS,
     SeriesPipeline,
@@ -8,7 +16,7 @@ from .pipeline import (
     finishing_rules,
     series_order,
 )
-from .plan import PushedNode, PushdownPlan
+from .plan import ProducerGroup, PushedNode, PushdownPlan, producer_groups
 from .pushdown import (
     FACTOR_COL,
     PRESENCE_VARIANT,
@@ -19,6 +27,8 @@ from .pushdown import (
     Pushdown,
     PushdownContext,
     PushdownRule,
+    SeriesInput,
+    series_input,
 )
 from .query_optimizer import QueryOptimizer, builtin_rules, default_rules
 from .resample_rule import ResamplePushdownRule
@@ -35,6 +45,7 @@ __all__ = [
     "Classifier",
     "ConditionPushdownRule",
     "Operand",
+    "ProducerGroup",
     "Pushdown",
     "PushdownContext",
     "PushedNode",
@@ -47,11 +58,15 @@ __all__ = [
     "RunBreak",
     "Sample",
     "SeriesContext",
+    "SeriesInput",
     "SeriesPipeline",
+    "StepContext",
     "apply_pushdowns",
     "builtin_rules",
     "default_rules",
     "finish_rows",
     "finishing_rules",
+    "producer_groups",
+    "series_input",
     "series_order",
 ]

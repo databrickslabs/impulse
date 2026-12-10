@@ -17,7 +17,8 @@ down](query_solvers.md#spark-pushdown-opt-in)); otherwise it runs in pandas as b
 
 Both apply to continuous `channel()` and `channel_with_alias()` selections, and their subtree can
 sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
-`(rpm > 4000).debounce(1e6)`.
+`(rpm > 4000).debounce(1e6)`. Rules also compose on one channel
+([Compositions](#compositions)), e.g. `rpm.resample(1e6) > 4000`.
 
 ## resample
 
@@ -40,17 +41,36 @@ sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
   `Intervals(..., merge_overlaps=True)`.
   - Comparisons follow numpy: NaN and null values satisfy only `!=`.
   - Aliased selections compare the unit-converted values.
-- **Limits:**
-  - The comparison must be on the channel itself: in `rpm.resample(1e6) > 4000`, only the
-    resample is pushed down.
+- **Also matches** a comparison of a pushed-down series, e.g. `rpm.resample(1e6) > 4000`
+  ([Compositions](#compositions)).
 - **Without the UDF:** solves whose selections are all comparisons
   ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)).
 - **API:** [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/condition_rule.md)
 
+## Compositions
+
+A rule can compute on the result of another pushed-down subtree on the same channel: in
+`rpm.resample(1e6) > 4000`, the comparison runs on the resampled rows, in the same Spark pass as
+the resample. The whole expression is pushed down, with the result of the pandas evaluation, and
+without additional reads or shuffles of the channel data.
+
+| Composition | Example | Solve without the UDF |
+|-------------|---------|-----------------------|
+| Comparison of a resampled channel | `rpm.resample(1e6) > 4000` | Yes |
+
+Compositions on the same pushed-down subtree share its computation: with
+`rpm.resample(1e6) > 4000` and `rpm.resample(1e6) <= 900` in one solve, the resample is computed
+once.
+
+The limits of every rule in the composition apply, e.g. a whole-number rate on integer
+timestamps. If one of them does not hold, the composition falls back to its pushed-down parts,
+e.g. the resample alone.
+
 ## Planned rules
 
-- **Scalar maps**, e.g. `rpm * 60 / 1000`.
+- **Scalar maps**, e.g. `rpm * 60 / 1000`, also composed, e.g. `(rpm * 60 / 1000) > 5`.
 - **`where` on the same channel**, e.g. `veh_spd.where(veh_spd > 0)`.
-- **Compositions** on one channel, e.g. `rpm.resample(1e6) > 4000`.
+- **Compositions across channels**, e.g. `eng_rpm.where(veh_spd > 0)` or
+  `eng_rpm * eng_torque.resample(5)`.
 - **Interval operations**: `debounce`, `merge_intervals`, `&`, `|`, `~`.
 - **Per-series aggregates**: statistics and histograms in Spark.

@@ -140,7 +140,9 @@ class SeriesContext:
     Every series is one channel's samples of one variant, ordered by
     ``(tstart, tend, value)``; all variants of a channel have the same samples.
     Rules running in series order (``ordered``) see neighbours, runs and series
-    facts; per-sample rules see only the sample.
+    facts; per-sample rules see only the sample.  Chunk by chunk (``chunk_local``),
+    the "samples" are the rows another pushdown emitted for the variant, and only
+    the chunk's own rows are visible.
 
     Parameters
     ----------
@@ -160,6 +162,10 @@ class SeriesContext:
         Whether the hook runs on the kept samples (``kept_columns``, ``emit``).
     has_factor : bool
         Whether the rows carry the channel's conversion factor (:data:`FACTOR_COL`).
+    chunk_local : bool
+        Whether the hooks run chunk by chunk on another pushdown's rows (see the
+        rule's :attr:`~.pushdown.PushdownRule.chunk_local`): the in-chunk services
+        only, with :attr:`prev` and :attr:`next` null at the chunk's edges.
     """
 
     def __init__(
@@ -172,6 +178,7 @@ class SeriesContext:
         runs: Mapping[str, str],
         kept: bool = False,
         has_factor: bool = False,
+        chunk_local: bool = False,
     ):
         self._rule = rule
         self._variants = variants
@@ -181,6 +188,7 @@ class SeriesContext:
         self._runs = dict(runs)
         self._kept = kept
         self._has_factor = has_factor
+        self._chunk_local = chunk_local
 
     def kept_stage(self) -> SeriesContext:
         """This context, for the hooks that run on the kept samples."""
@@ -193,6 +201,7 @@ class SeriesContext:
             self._runs,
             kept=True,
             has_factor=self._has_factor,
+            chunk_local=self._chunk_local,
         )
 
     # --- always available -------------------------------------------------------
@@ -271,28 +280,40 @@ class SeriesContext:
         if not self._ordered:
             raise TypeError(f"{self._rule.name}: {what} needs an ordered rule")
 
+    def _require_series(self, what: str) -> None:
+        """Like :meth:`_require_ordered`, for services that see beyond the chunk."""
+        self._require_ordered(what)
+        if self._chunk_local:
+            raise TypeError(f"{self._rule.name}: {what} is not available chunk by chunk")
+
     @property
     def prev(self) -> Sample:
-        """The previous sample of the series; null columns for its first sample."""
+        """The previous sample of the series; null columns for its first sample.
+
+        Chunk by chunk (``chunk_local``), the previous sample of the chunk.
+        """
         self._require_ordered("prev")
         return Sample(F.col(PREV_TS), F.col(PREV_TE), F.col(PREV_VALUE))
 
     @property
     def next(self) -> Sample:
-        """The next sample of the series; null columns for its last sample."""
+        """The next sample of the series; null columns for its last sample.
+
+        Chunk by chunk (``chunk_local``), the next sample of the chunk.
+        """
         self._require_ordered("next")
         return Sample(F.col(NEXT_TS), F.col(NEXT_TE), F.col(NEXT_VALUE))
 
     @property
     def n(self) -> Column:
         """Number of samples in the series."""
-        self._require_ordered("n")
+        self._require_series("n")
         return F.col(COUNT)
 
     @property
     def last(self) -> Sample:
         """The series' last sample."""
-        self._require_ordered("last")
+        self._require_series("last")
         last = F.col(LAST)
         return Sample(last.getField("tstart"), last.getField("tend"), last.getField("value"))
 
@@ -306,9 +327,11 @@ class SeriesContext:
     def in_chunk(self) -> WindowSpec:
         """Window over the sample's chunk in series order, for local neighbour access.
 
-        Chunks are consecutive slices of a channel, the same for all its series;
-        use :attr:`prev`, :attr:`next` and runs for anything that must see across
-        chunk boundaries.
+        Chunks are consecutive slices of a channel, the same for all its series.  In
+        the ordered pass, use :attr:`prev`, :attr:`next` and runs for anything that
+        must see across chunk boundaries; chunk by chunk (``chunk_local``), nothing
+        crosses them: ``prev`` and ``next`` are null at the chunk's edges and runs are
+        not available.
         """
         self._require_ordered("in_chunk")
         return Window.partitionBy(*self._key, CHUNK).orderBy(*self._order)
@@ -316,21 +339,52 @@ class SeriesContext:
     @property
     def block(self) -> Run:
         """The continuous block the sample belongs to (gaps end blocks)."""
-        self._require_ordered("block")
+        self._require_series("block")
         return _run(BLOCK)
 
     def run(self, name: str) -> Run:
         """The sample's run of the rule's run definition *name* (see :meth:`PushdownRule.runs`)."""
-        self._require_ordered("run")
+        self._require_series("run")
         return _run(self._runs[name])
 
     @property
     def block_end(self) -> Column:
         """``nanmax`` of the ``tend`` values of the sample's block (kept samples only)."""
-        self._require_ordered("block_end")
+        self._require_series("block_end")
         if not self._kept:
             raise TypeError(f"{self._rule.name}: block_end is available to kept samples only")
         return F.col(BLOCK_END)
+
+
+class StepContext:
+    """What a rule's row-local step sees besides its row.
+
+    The step is :meth:`~.pushdown.PushdownRule.step_keep` and
+    :meth:`~.pushdown.PushdownRule.step_row`.
+
+    Parameters
+    ----------
+    converts : bool
+        Whether the step computes on converted values (its rule's
+        needs_factor, :meth:`~.pushdown.PushdownRule.needs_factor`) and the rows
+        carry the channel's conversion factor (:data:`FACTOR_COL`).
+    """
+
+    def __init__(self, converts: bool):
+        self._converts = converts
+
+    def converted(self, value: Column) -> Column:
+        """*value* (a derived row's) as the UDF's cache converts the channel's values.
+
+        Multiplied by the channel's conversion factor where the step's rule needs
+        it (:meth:`~.pushdown.PushdownRule.needs_factor`), unless the factor is null
+        or NaN; otherwise *value* unchanged.
+        """
+        if not self._converts:
+            return value
+        return converted(value, F.col(FACTOR_COL).cast("double"), F.lit(True))
+
+    element = staticmethod(element)
 
 
 #: Columns of the finishing pass, shared by all finishing rules.

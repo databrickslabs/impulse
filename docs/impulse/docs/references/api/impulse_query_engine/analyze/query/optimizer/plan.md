@@ -19,6 +19,47 @@ the rule computes from) are the objects inside them; the UDF finds the node by
 identity.  :attr:`rule` names a built-in rule (:func:`~.query_optimizer.builtin_rules`).
 
 
+## ProducerGroup
+
+```python
+class ProducerGroup()
+```
+
+The variants computed from one producer, in one pass over a copy of its samples.
+
+Chains with the same producer (the first link, by :attr:`Pushdown.variant_key`)
+differ only in the row-local steps above it: e.g. ``rpm.resample(1e6)``,
+``rpm.resample(1e6) > 4000`` and ``rpm.resample(1e6) <= 900``.
+
+**Arguments**:
+
+- `id` (`int`): Tags the group's copy of the samples during the pass: the smallest of its
+variant ids.
+- `producer` (`Pushdown`): The first link of the variants' chains; the pass runs its rule's hooks.
+- `variants` (`Mapping[int, Pushdown]`): The chains on the producer, by variant id.
+
+#### rule
+
+```python
+def rule() -> PushdownRule
+```
+
+The producer's rule.
+
+
+#### producer\_groups
+
+```python
+def producer_groups(pushdowns: Mapping[int, Pushdown]) -> list[ProducerGroup]
+```
+
+The variants *pushdowns* grouped by their producer, in variant order.
+
+**Raises**:
+
+- `ValueError`: If two different rules share a name: their producers would be mistaken for
+one, and their pipeline columns would collide.
+
 ## PushdownPlan
 
 ```python
@@ -55,8 +96,8 @@ down entirely.  A repeated node is recorded once.
 
 **Raises**:
 
-- `ValueError`: If a pushdown computes on another pushdown's result (``source``),
-which the pipeline cannot compute.
+- `ValueError`: If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
+cannot compute a pushdown with several sources.
 
 #### is\_empty
 
@@ -82,7 +123,23 @@ Selectors whose raw channel data is replaced by derived variants.
 def variants_by_rule() -> list[tuple[PushdownRule, dict[int, Pushdown]]]
 ```
 
-Group the variants by the rule that computes them.
+Group the variants by the rule that computes their result (a chain's last link).
+
+**Raises**:
+
+- `ValueError`: If two different rules share a name: their pipeline columns would
+collide.
+
+#### producer\_groups
+
+```python
+def producer_groups() -> list[ProducerGroup]
+```
+
+Group the variants by their producer (a chain's first link).
+
+The pipeline runs each producer once, on one copy of a channel's samples,
+for all variants of its group (:func:`producer_groups`).
 
 **Raises**:
 

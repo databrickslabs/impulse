@@ -9,10 +9,13 @@ from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
 from impulse_query_engine.analyze.query.optimizer import (
+    Classifier,
+    ConditionPushdownRule,
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
     ResamplePushdownRule,
+    producer_groups,
 )
 from tests.conftest import spark
 
@@ -126,3 +129,41 @@ class TestNativeTargets:
         plan = QueryOptimizer().optimize(channels, _LONG)
         assert plan.native_targets(channels) is not None
         assert plan.native_targets([_cc(selectors["pushed"].resample(1e6), "rpm_1s")]) is None
+
+
+class TestProducerGroups:
+    def test_chains_on_one_producer_share_a_group(self):
+        x = _channel("x")
+        selections = [
+            x.resample(2),
+            x.resample(2) > 1,
+            x.resample(2) <= 1,
+            x.resample(3) > 1,
+            x > 1,
+        ]
+        plan = QueryOptimizer().optimize(
+            [s.alias(f"s{i}") for i, s in enumerate(selections)], _LONG
+        )
+        groups = plan.producer_groups()
+        # A group's id is its smallest variant.
+        assert [(g.id, g.rule.name, sorted(g.variants)) for g in groups] == [
+            (1, "resample", [1, 2, 3]),
+            (4, "resample", [4]),
+            (5, "condition", [5]),
+        ]
+        shipped, unshipped, plain = groups
+        # The producer is the chains' first link, whether it is shipped itself or not.
+        assert shipped.producer is plan.pushdowns_by_variant[1]
+        assert unshipped.producer is plan.pushdowns_by_variant[4].chain[0]
+        assert unshipped.producer.describe() == "resample(sample_rate=3.0)"
+        assert plain.producer is plan.pushdowns_by_variant[5]
+
+    def test_two_rules_sharing_a_name_are_rejected(self):
+        x = _channel("x")
+        first, second = ResamplePushdownRule(), ResamplePushdownRule()
+        pushdowns = {
+            1: Classifier([first])(x.resample(2)),
+            2: Classifier([second, ConditionPushdownRule()])(x.resample(2) > 1),
+        }
+        with pytest.raises(ValueError, match="two different pushdown rules"):
+            producer_groups(pushdowns)
