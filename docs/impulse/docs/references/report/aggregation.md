@@ -133,6 +133,8 @@ bins = [float(i) for i in range(0, 5000, 250)]
 
 This creates 20 bins from 0 to 4750 in steps of 250.
 
+→ API: [`impulse_reporting.aggregations.histogram`](../api/impulse_reporting/aggregations/histogram.md)
+
 ---
 
 ## Histogram2D
@@ -226,6 +228,8 @@ page.add_aggregation(heatmap)
 | `x_bins_unit`          | `str`           | Unit of x-axis bins.           |
 | `y_bins_unit`          | `str`           | Unit of y-axis bins.           |
 | `definition_hash`      | `long`          | Hash of the aggregation definition; used by incremental processing to detect definition changes. |
+
+→ API: [`impulse_reporting.aggregations.histogram2d`](../api/impulse_reporting/aggregations/histogram2d.md)
 
 ---
 
@@ -433,6 +437,8 @@ counts as more than one. If a group has more channels than the cap, split it int
 Spreading aggregations over several pages or reports does not improve performance: batching runs
 over all aggregations of a report, regardless of their page.
 
+→ API: [`StatsAggregator`](../api/impulse_reporting/aggregations/stats_aggregator.md)
+
 ---
 
 ## PointValueAggregator
@@ -494,3 +500,5 @@ tables (see [StatsAggregator output schema](#output-schema-2)). In the fact rows
 
 Rows from `StatsAggregator` and `PointValueAggregator` coexist in the same tables and are distinguished
 by `agg_type` (`"point_value_aggregator"`).
+
+→ API: [`PointValueAggregator`](../api/impulse_reporting/aggregations/point_value_aggregator.md)
