@@ -22,7 +22,7 @@ import benchmark_report as br  # noqa: E402
 from utils.transforms import channel_mapping_df, unit_conversion_df  # noqa: E402
 from utils.units import TARGET_UNITS, UNIT_FAMILIES  # noqa: E402
 
-# (signal_id, signal_name, unit) of `dim_signal_info`; `Vhcl.PoI.vx_1` is a copy of `Vhcl.PoI.vx`.
+# (signal_id, signal_name, unit) of `dim_signal_info`; `Vhcl.PoI.vx_1` is the twin of `Vhcl.PoI.vx`.
 _SIGNALS = [
     (1, "PwrL.Total", "W"),
     (2, "Vhcl.PoI.vx_1", "m/s"),
@@ -46,7 +46,7 @@ def test_one_alias_per_signal_with_its_target_unit(mapping):
         # Unitless and offset units keep their values.
         ("brake_park", "Brake.Park"): (1, "none", None),
         ("env_temperature", "Env.Temperature"): (1, "degC", None),
-        # The copy is the second source of the alias.
+        # The twin is the second source of the alias.
         ("vhcl_poi_vx", "Vhcl.PoI.vx"): (1, "m/s", "km/h"),
         ("vhcl_poi_vx", "Vhcl.PoI.vx_1"): (2, "m/s", "km/h"),
     }
@@ -129,7 +129,7 @@ def test_aliases_resolve_by_priority(spark: SparkSession, mapping, mock_workspac
     q = db.query
     selection = q.channel_with_alias(channel_alias="vhcl_poi_vx").alias("vx")
     pdf = q.select(selection).toPandas(spark, solver=_solver(spark)).set_index("container_id")
-    # Container 1 has both sources: the first, `Vhcl.PoI.vx`; container 2 only the copy.
+    # Container 1 has both sources: the first, `Vhcl.PoI.vx`; container 2 only the twin.
     np.testing.assert_allclose(pdf.loc[1].vx.values, [39.6, 75.6, 57.6, 21.6], rtol=1e-12)
     np.testing.assert_allclose(pdf.loc[2].vx.values, [36.0, 72.0, 54.0, 18.0], rtol=1e-12)
 
@@ -138,7 +138,11 @@ def test_thresholds_use_the_solver_s_factor(spark: SparkSession, mapping, mock_w
     db, tables = _db(spark, mapping, mock_workspace_client)
     for name, df in tables.items():
         df.createOrReplaceTempView(name)
-    aliases = br.signal_aliases(spark, "")
+    try:
+        aliases = br.signal_aliases(spark, "")
+    finally:
+        for name in tables:
+            spark.catalog.dropTempView(name)
     assert aliases["PwrL.Total"] == ("pwrl_total", 1.0 / 1e3)
     assert aliases["Brake.Park"] == ("brake_park", None)
     # A signal's own alias, not the one it is the fallback of.

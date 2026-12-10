@@ -223,7 +223,7 @@ The benchmark reads `<source_catalog>.<bench_source_schema>` (`impulse_testing_c
           (SELECT count(*) FROM impulse_testing_catalog.impulse_renumics.channels)
    ```
 
-   The benchmark's `setup` task also checks the number of containers and samples, and a checksum of every container's id, channel count and sample count (constants in `fleet_utils.py`; the e2e job's `fleet_setup` checks them too). It checks the channel mapping and unit table the same way: their row counts and a checksum of the mappings. This keeps data derived from the dataset out of the repository. If a rebuild assigns other container ids or counts, `setup` fails and prints the actual rows. Review them, update the constants, and bump `BENCHMARK_VERSION`, since the old baseline no longer applies.
+   The benchmark's `setup` task also checks the number of containers and samples, and a checksum of every container's id, channel count and sample count (constants in `fleet_utils.py`; the e2e job's `fleet_setup` checks them too). It also checks the row counts and contents (checksums) of the channel mapping and unit table. This keeps data derived from the dataset out of the repository. If a rebuild assigns other container ids or counts, `setup` fails and prints the actual rows. Review them, update the constants, and bump `BENCHMARK_VERSION`, since the old baseline no longer applies.
 6. **Grant the CI service principal read access:**
 
    ```sql
@@ -231,7 +231,7 @@ The benchmark reads `<source_catalog>.<bench_source_schema>` (`impulse_testing_c
    ```
 
 Besides the signals, every run writes two dataset-level tables:
-- `channel_mapping`: one alias per signal, its name in lower case with `_` for other characters (`Vhcl.PoI.vx` is `vhcl_poi_vx`), and a target unit for 450 signals (`TARGET_UNITS` in `ingest/modules/utils/units.py`). Unitless signals, and `degC`, which a factor can't convert, keep their values. The 9 signals logged twice (`Vhcl.PoI.vx` and `Vhcl.PoI.vx_1`) have the copy as a second source with priority 2, so aliases resolve by priority.
+- `channel_mapping`: one alias per signal, its name in lower case with `_` for other characters (`Vhcl.PoI.vx` is `vhcl_poi_vx`), and a target unit for 450 signals (`TARGET_UNITS` in `ingest/modules/utils/units.py`). Unitless signals, and `degC`, which a factor can't convert, keep their values. The 9 signals with a twin in frame Fr1 (`Vhcl.PoI.vx` and `Vhcl.PoI.vx_1`) have the twin as a second source with priority 2, so aliases resolve by priority.
 - `unit_conversion`: the unit families of those units with their factors (`UNIT_FAMILIES`).
 
 Quirks of the data:

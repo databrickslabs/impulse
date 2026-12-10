@@ -312,15 +312,16 @@ def channel_alias(name):
     return F.lower(F.regexp_replace(name, "[^A-Za-z0-9]+", "_"))
 
 
-# Suffix of a signal's second copy (e.g. `Vhcl.PoI.vx_1`): the fallback source of its alias.
+# Suffix of a signal's twin, the same quantity in frame Fr1 (e.g. `Vhcl.PoI.vx_1`): the fallback
+# source of the signal's alias.
 FALLBACK_SUFFIX = "_1"
 
 
 def channel_mapping_df(signal_info_df: DataFrame) -> DataFrame:
     """``channel_mapping``: one alias per signal, to its target unit (`units.TARGET_UNITS`).
 
-    The signal is the alias's source with priority 1. A signal with a second copy of the same
-    unit (`FALLBACK_SUFFIX`) also gets the copy as a source with priority 2.
+    The signal is the alias's source with priority 1. A signal with a twin of the same unit
+    (`FALLBACK_SUFFIX`) also gets the twin as a source with priority 2.
     """
     signals = signal_info_df.select(F.col("signal_name").alias("name"), "unit")
     primary = signals.select(
@@ -341,12 +342,16 @@ def channel_mapping_df(signal_info_df: DataFrame) -> DataFrame:
         F.col("b.unit").alias("unit"),
     )
     targets = F.create_map(*[F.lit(x) for pair in sorted(TARGET_UNITS.items()) for x in pair])
-    return primary.unionByName(fallback).select(
-        channel_alias(F.col("aliased")).alias("channel_alias"),
-        F.col("source").alias("source_channel"),
-        F.col("priority").cast("int").alias("priority"),
-        F.col("unit").alias("source_unit"),
-        F.try_element_at(targets, F.col("unit")).alias("target_unit"),
+    return (
+        primary.unionByName(fallback)
+        .select(
+            channel_alias(F.col("aliased")).alias("channel_alias"),
+            F.col("source").alias("source_channel"),
+            F.col("priority").cast("int").alias("priority"),
+            F.col("unit").alias("source_unit"),
+            F.try_element_at(targets, F.col("unit")).alias("target_unit"),
+        )
+        .select(*[F.col(f.name).cast(f.dataType) for f in CHANNEL_MAPPING_SCHEMA.fields])
     )
 
 

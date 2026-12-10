@@ -44,6 +44,8 @@ EXPECTED_MAPPINGS = 690
 EXPECTED_UNITS = 28
 # SHA-256 of the sorted lines "<alias>,<source_channel>,<priority>,<source_unit>,<target_unit>".
 EXPECTED_MAPPING_CHECKSUM = "8b688088796da044824856165ef3c07fe68d80c53b6f829cbc9b577dbede7765"
+# SHA-256 of the sorted lines "<group_id>,<unit>,<conversion_factor>".
+EXPECTED_UNIT_CHECKSUM = "afb71a4c5e2a34a31b32eafb8929784f20bea4ab9a2b82b68ab8a91ddf051755"
 
 
 def check_fleet_source(spark, source):
@@ -78,24 +80,34 @@ def check_fleet_source(spark, source):
     print(f"source data OK: {len(containers)} containers, {samples} samples")
 
 
+def _table_checksum(spark, table, fields):
+    """The row count of `table` and a SHA-256 of its sorted rows, `fields` joined by commas."""
+    rows = spark.read.table(table).collect()
+    lines = sorted(",".join("" if r[f] is None else str(r[f]) for f in fields) for r in rows)
+    return len(rows), hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
 def check_alias_source(spark, source):
     """Fail unless `<source>channel_mapping` and `<source>unit_conversion` are the benchmark's."""
-    rows = spark.read.table(f"{source}channel_mapping").collect()
-    fields = ["channel_alias", "source_channel", "priority", "source_unit", "target_unit"]
-    lines = sorted(",".join("" if r[f] is None else str(r[f]) for f in fields) for r in rows)
-    checksum = hashlib.sha256("\n".join(lines).encode()).hexdigest()
-    units = spark.read.table(f"{source}unit_conversion").count()
-    if (len(rows), checksum, units) != (
-        EXPECTED_MAPPINGS,
-        EXPECTED_MAPPING_CHECKSUM,
-        EXPECTED_UNITS,
-    ):
+    mapping = _table_checksum(
+        spark,
+        f"{source}channel_mapping",
+        ["channel_alias", "source_channel", "priority", "source_unit", "target_unit"],
+    )
+    units = _table_checksum(
+        spark, f"{source}unit_conversion", ["group_id", "unit", "conversion_factor"]
+    )
+    expected = (
+        (EXPECTED_MAPPINGS, EXPECTED_MAPPING_CHECKSUM),
+        (EXPECTED_UNITS, EXPECTED_UNIT_CHECKSUM),
+    )
+    if (mapping, units) != expected:
         raise AssertionError(
-            f"alias tables aren't the benchmark's: {len(rows)} mappings, checksum {checksum}, "
-            f"{units} units; expected {EXPECTED_MAPPINGS}, {EXPECTED_MAPPING_CHECKSUM}, "
-            f"{EXPECTED_UNITS}. Run the ingest job (its channel_mapping task)."
+            f"alias tables aren't the benchmark's: (rows, checksum) of channel_mapping {mapping} "
+            f"and unit_conversion {units}; expected {expected}. Run the ingest job (its "
+            "channel_mapping task)."
         )
-    print(f"alias tables OK: {len(rows)} mappings, {units} units")
+    print(f"alias tables OK: {mapping[0]} mappings, {units[0]} units")
 
 
 def fleet_report(p, prefix, containers=FLEET_CONTAINERS, pushdown=False, aliased=False):
