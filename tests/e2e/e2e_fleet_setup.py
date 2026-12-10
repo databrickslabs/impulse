@@ -6,6 +6,7 @@
 # COMMAND ----------
 
 from e2e_utils import params, spark
-from fleet_utils import check_fleet_source
+from fleet_utils import check_alias_source, check_fleet_source
 
 check_fleet_source(spark, params().fleet_source)
+check_alias_source(spark, params().fleet_source)

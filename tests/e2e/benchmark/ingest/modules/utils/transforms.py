@@ -15,10 +15,13 @@ from pyspark.sql import DataFrame, Window
 
 from .constants import CHANNELS_FORMAT_RLE
 from .schema_definitions import (
+    CHANNEL_MAPPING_SCHEMA,
     CONTAINER_METRICS_SCHEMA,
     TIMESERIES_TIME_SQL_TYPE,
     TIMESERIES_VALUE_SQL_TYPE,
+    UNIT_CONVERSION_SCHEMA,
 )
+from .units import TARGET_UNITS, UNIT_FAMILIES
 
 PERCENTILES = (0.01, 0.10, 0.90, 0.99)
 PERCENTILE_COLUMNS = ("pz1", "pz10", "pz90", "pz99")
@@ -302,3 +305,61 @@ def container_metrics_df(
 def container_tags_df(container_metrics: DataFrame) -> DataFrame:
     """EAV ``container_tags`` from the descriptive ``container_metrics`` columns."""
     return _unpivot_tags(container_metrics, ["container_id"], list(CONTAINER_TAG_COLUMNS))
+
+
+def channel_alias(name):
+    """The logical name of a signal: its name in lower case, with ``_`` for other characters."""
+    return F.lower(F.regexp_replace(name, "[^A-Za-z0-9]+", "_"))
+
+
+# Suffix of a signal's twin, the same quantity in frame Fr1 (e.g. `Vhcl.PoI.vx_1`): the fallback
+# source of the signal's alias.
+FALLBACK_SUFFIX = "_1"
+
+
+def channel_mapping_df(signal_info_df: DataFrame) -> DataFrame:
+    """``channel_mapping``: one alias per signal, to its target unit (`units.TARGET_UNITS`).
+
+    The signal is the alias's source with priority 1. A signal with a twin of the same unit
+    (`FALLBACK_SUFFIX`) also gets the twin as a source with priority 2.
+    """
+    signals = signal_info_df.select(F.col("signal_name").alias("name"), "unit")
+    primary = signals.select(
+        F.col("name").alias("aliased"),
+        F.col("name").alias("source"),
+        F.lit(1).alias("priority"),
+        "unit",
+    )
+    a, b = signals.alias("a"), signals.alias("b")
+    fallback = a.join(
+        b,
+        (F.col("b.name") == F.concat(F.col("a.name"), F.lit(FALLBACK_SUFFIX)))
+        & (F.col("b.unit") == F.col("a.unit")),
+    ).select(
+        F.col("a.name").alias("aliased"),
+        F.col("b.name").alias("source"),
+        F.lit(2).alias("priority"),
+        F.col("b.unit").alias("unit"),
+    )
+    targets = F.create_map(*[F.lit(x) for pair in sorted(TARGET_UNITS.items()) for x in pair])
+    return (
+        primary.unionByName(fallback)
+        .select(
+            channel_alias(F.col("aliased")).alias("channel_alias"),
+            F.col("source").alias("source_channel"),
+            F.col("priority").cast("int").alias("priority"),
+            F.col("unit").alias("source_unit"),
+            F.try_element_at(targets, F.col("unit")).alias("target_unit"),
+        )
+        .select(*[F.col(f.name).cast(f.dataType) for f in CHANNEL_MAPPING_SCHEMA.fields])
+    )
+
+
+def unit_conversion_df(spark) -> DataFrame:
+    """``unit_conversion``: the units of `units.UNIT_FAMILIES` with their factors."""
+    rows = [
+        (group, unit, float(factor))
+        for group, units in UNIT_FAMILIES.items()
+        for unit, factor in units.items()
+    ]
+    return spark.createDataFrame(rows, UNIT_CONVERSION_SCHEMA)

@@ -116,10 +116,17 @@ resources:
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_limits.py, base_parameters: *params}
 
-        - task_key: fleet_limits_pushdown
+        - task_key: fleet_limits_aliased
           environment_key: e2e_env
           disable_auto_optimization: true
           depends_on: [{task_key: fleet_limits_debounced}]
+          run_if: ALL_DONE
+          notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_limits.py, base_parameters: *params}
+
+        - task_key: fleet_limits_pushdown
+          environment_key: e2e_env
+          disable_auto_optimization: true
+          depends_on: [{task_key: fleet_limits_aliased}]
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/e2e_fleet_limits_pushdown.py, base_parameters: *params}
 
@@ -141,6 +148,7 @@ resources:
             - {task_key: fleet_pushdown}
             - {task_key: fleet_limits_raw}
             - {task_key: fleet_limits_debounced}
+            - {task_key: fleet_limits_aliased}
             - {task_key: fleet_limits_pushdown}
             - {task_key: fleet_udfs}
           notebook_task: {notebook_path: ../tests/e2e/teardown.py, base_parameters: *params}

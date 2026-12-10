@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # e2e: fleet limits with pushdown
-# MAGIC Both limit variants with Spark pushdown; the same checks and expected files.
+# MAGIC All limit variants with Spark pushdown; the same checks and expected files.
 
 # COMMAND ----------
 

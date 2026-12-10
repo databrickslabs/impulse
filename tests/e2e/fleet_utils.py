@@ -19,10 +19,12 @@ import benchmark_udfs  # noqa: E402, F401
 from benchmark_report import (  # noqa: E402, F401
     MEASUREMENT_DIMENSIONS,
     US,
+    alias_config,
     build_limits_report,
     build_report,
     build_udf_report,
     limit_signals,
+    signal_aliases,
     wide_signal_stats,
 )
 
@@ -36,6 +38,14 @@ EXPECTED_CONTAINERS = 100
 EXPECTED_SAMPLES = 5_076_151_061
 # SHA-256 of the sorted lines "<container_id>,<channels>,<samples>", joined by newlines.
 EXPECTED_CHECKSUM = "d4e2d13aa60176a4fb6f27b7d3784c27556fff1c90adca9b2c8079448cbe160d"
+# The channel mapping and unit table: one alias per signal of the dataset (450 of them
+# converted), 9 with a second source.
+EXPECTED_MAPPINGS = 690
+EXPECTED_UNITS = 28
+# SHA-256 of the sorted lines "<alias>,<source_channel>,<priority>,<source_unit>,<target_unit>".
+EXPECTED_MAPPING_CHECKSUM = "8b688088796da044824856165ef3c07fe68d80c53b6f829cbc9b577dbede7765"
+# SHA-256 of the sorted lines "<group_id>,<unit>,<conversion_factor>".
+EXPECTED_UNIT_CHECKSUM = "afb71a4c5e2a34a31b32eafb8929784f20bea4ab9a2b82b68ab8a91ddf051755"
 
 
 def check_fleet_source(spark, source):
@@ -70,10 +80,43 @@ def check_fleet_source(spark, source):
     print(f"source data OK: {len(containers)} containers, {samples} samples")
 
 
-def fleet_report(p, prefix, containers=FLEET_CONTAINERS, pushdown=False):
+def _table_checksum(spark, table, fields):
+    """The row count of `table` and a SHA-256 of its sorted rows, `fields` joined by commas."""
+    rows = spark.read.table(table).collect()
+    lines = sorted(",".join("" if r[f] is None else str(r[f]) for f in fields) for r in rows)
+    return len(rows), hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def check_alias_source(spark, source):
+    """Fail unless `<source>channel_mapping` and `<source>unit_conversion` are the benchmark's."""
+    mapping = _table_checksum(
+        spark,
+        f"{source}channel_mapping",
+        ["channel_alias", "source_channel", "priority", "source_unit", "target_unit"],
+    )
+    units = _table_checksum(
+        spark, f"{source}unit_conversion", ["group_id", "unit", "conversion_factor"]
+    )
+    expected = (
+        (EXPECTED_MAPPINGS, EXPECTED_MAPPING_CHECKSUM),
+        (EXPECTED_UNITS, EXPECTED_UNIT_CHECKSUM),
+    )
+    if (mapping, units) != expected:
+        raise AssertionError(
+            f"alias tables aren't the benchmark's: (rows, checksum) of channel_mapping {mapping} "
+            f"and unit_conversion {units}; expected {expected}. Run the ingest job (its "
+            "channel_mapping task)."
+        )
+    print(f"alias tables OK: {mapping[0]} mappings, {units[0]} units")
+
+
+def fleet_report(p, prefix, containers=FLEET_CONTAINERS, pushdown=False, aliased=False):
     """A report on `containers`, writing `<prefix>_*`. Without pushdown, solves hold at most 10
-    channels, which serverless Python workers need."""
+    channels, which serverless Python workers need. `aliased` adds the channel mapping and unit
+    table (`alias_config`)."""
     query_engine = {"enable_pushdown": True} if pushdown else {"max_channels_per_batch": 10}
+    aliases = alias_config(p.fleet_source) if aliased else {}
+    query_engine.update(aliases.get("query_engine", {}))
     cfg = config(
         p,
         source=p.fleet_source,
@@ -86,6 +129,7 @@ def fleet_report(p, prefix, containers=FLEET_CONTAINERS, pushdown=False):
             ]
         },
     )
+    cfg["source"].update(aliases.get("source", {}))
     cfg["measurement_dimensions"] = MEASUREMENT_DIMENSIONS
     cfg["unity_sink"]["table_prefix"] = prefix
     return new_report(cfg)
@@ -215,16 +259,17 @@ def oracle_histogram(spark, source, containers, name, bins):
     )
 
 
-def limit_conditions(signals):
-    """(event name, channel, op, threshold) of `build_limits_report`'s raw limits."""
+def limit_conditions(signals, aliases=None):
+    """(event name, channel, op, threshold, factor) of `build_limits_report`'s raw limits; with
+    `aliases` (`signal_aliases`), in the target units: the channel's values times `factor`."""
     conditions = []
     for i, s in enumerate(limit_signals(signals)):
-        conditions.append(
-            (f"limit_{i:02d}_high", s["name"], ">", benchmark_report._round(s["p90"]))
-        )
-        conditions.append(
-            (f"limit_{i:02d}_low", s["name"], "<", benchmark_report._round(s["p10"]))
-        )
+        factor = aliases[s["name"]][1] if aliases else None
+        for side, op, threshold in [("high", ">", s["p90"]), ("low", "<", s["p10"])]:
+            threshold = benchmark_report._round(
+                threshold if factor is None else threshold * factor
+            )
+            conditions.append((f"limit_{i:02d}_{side}", s["name"], op, threshold, factor))
     return conditions
 
 
@@ -232,15 +277,21 @@ def oracle_intervals(spark, source, containers, conditions):
     """Event instances of raw comparisons: the qualifying rows, merged where they touch or
     overlap, without empty intervals."""
     conds = spark.createDataFrame(
-        conditions, "event_name string, channel_name string, op string, threshold double"
+        conditions,
+        "event_name string, channel_name string, op string, threshold double, factor double",
     )
     names = sorted({c[1] for c in conditions})
     holds = F.when(F.col("op") == ">", F.col("value") > F.col("threshold")).otherwise(
         F.col("value") < F.col("threshold")
     )
+    # Converted like the UDF's cache does: times the factor, unless it is null.
+    converted = F.when(F.col("factor").isNull(), F.col("value")).otherwise(
+        F.col("value") * F.col("factor")
+    )
     selected = (
         raw_rows(spark, source, containers, names)
         .join(conds, "channel_name")
+        .withColumn("value", converted)
         .where(_valid() & holds)
     )
     series = Window.partitionBy("container_id", "event_name").orderBy("tstart", "tend")
