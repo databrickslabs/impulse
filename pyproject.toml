@@ -135,7 +135,7 @@ ignore = [
 convention = "numpy"
 
 [tool.ruff.lint.isort]
-known-first-party = ["impulse_query_engine", "impulse_reporting"]
+known-first-party = ["impulse_query_engine", "impulse_reporting", "impulse_data_sources"]
 
 [tool.black]
 line-length = 99
