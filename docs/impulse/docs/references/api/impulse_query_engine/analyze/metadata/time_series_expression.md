@@ -19,7 +19,6 @@ be reconstructed by interpolation.
 ``POINTS_IN_TIME`` — a time series of discrete events, valid *only at* their timestamps,
 with no interpolation or validity in between.
 
-
 ## TimeSeriesSelector
 
 ```python
@@ -40,16 +39,16 @@ Initialize a TimeSeriesSelector.
 **Arguments**:
 
 - `expr` (`TagExpression`): Tag expression to select.
-- `uses_alias` (`bool`): Whether the channel resolves via the channel-alias table.
-- `series_type` (`SeriesType`): Which object this selector builds. The default (``CONTINUOUS``)
-builds a :class:`SampleSeries`; ``POINTS_IN_TIME`` builds a
-:class:`PointsInTimeSeries`. Matching is identical; only the built
-object and its result dtype differ. This is the plan-time source of
-truth for the series type.
-- `value_type` (`SeriesValueType`): For ``POINTS_IN_TIME``, the declared value data type
-(``DOUBLE`` / ``STRING``); ignored otherwise. Drives plan-time typing
-and string-op gating; validated against the silver
-``poi_channels.dtype`` at solve time.
+- `uses_alias` (`bool, optional`): Whether the channel resolves via the channel-alias table.
+- `series_type` (`SeriesType, optional`): Which object this selector builds. The default (``CONTINUOUS``)
+  builds a `SampleSeries`; ``POINTS_IN_TIME`` builds a
+  `PointsInTimeSeries`. Matching is identical; only the built
+  object and its result dtype differ. This is the plan-time source of
+  truth for the series type.
+- `value_type` (`SeriesValueType, optional`): For ``POINTS_IN_TIME``, the declared value data type
+  (``DOUBLE`` / ``STRING``); ignored otherwise. Drives plan-time typing
+  and string-op gating; validated against the silver
+  ``poi_channels.dtype`` at solve time.
 
 #### dtype
 
@@ -61,8 +60,8 @@ Returns the Spark data type.
 
 **Returns**:
 
-`pyspark.sql.types.DataType`: ``BinaryType`` when this selector builds a :class:`SampleSeries`
-(a serialized blob). When it builds a :class:`PointsInTimeSeries`,
+`pyspark.sql.types.DataType`: ``BinaryType`` when this selector builds a `SampleSeries`
+(a serialized blob). When it builds a `PointsInTimeSeries`,
 the value-type-aware ``PointsInTimeSeries.dtype()``
 (``array<array<double>>`` for numeric,
 ``array<struct<tstart,value>>`` for string).
@@ -73,11 +72,11 @@ the value-type-aware ``PointsInTimeSeries.dtype()``
 def deserialize(d)
 ```
 
-Deserialize a :class:`SampleSeries` result after collection/toPandas.
+Deserialize a `SampleSeries` result after collection/toPandas.
 
-A :class:`PointsInTimeSeries` result is serialized by ``get_data()``
+A `PointsInTimeSeries` result is serialized by ``get_data()``
 (a plain ``[[t, v], ...]`` list) and needs no deserialization, so it is
-returned as-is; only a :class:`SampleSeries` (binary) blob is decoded.
+returned as-is; only a `SampleSeries` (binary) blob is decoded.
 
 **Arguments**:
 
@@ -85,7 +84,7 @@ returned as-is; only a :class:`SampleSeries` (binary) blob is decoded.
 
 **Returns**:
 
-`SampleSeries or Any`: The decoded :class:`SampleSeries`, else *d* unchanged.
+`SampleSeries or Any`: The decoded `SampleSeries`, else *d* unchanged.
 
 #### build
 
@@ -99,8 +98,22 @@ Instantiate the selected series from cache data.
 Resolution is identical regardless of series type — resolve the matching
 candidates, take the first ``(container_id, channel_id)``, and let the
 cache build the right object.  The **data** is authoritative for the built
-type: :meth:`TimeSeriesCache.load_blob` returns a
+type: `TimeSeriesCache.load_blob` returns a
+`PointsInTimeSeries` for a ``POINTS_IN_TIME`` slice and a
+`SampleSeries` otherwise.  The selector's own `series_type` /
+`value_type` are used only for **plan-time** typing (`dtype`
+against an empty cache), so a bare POI selection types correctly and a
+string-only op is rejected before Spark runs.
 
+**Arguments**:
+
+- `cache` (`SeriesCache`): Cache containing time series data.
+- `variant` (`int, optional`): Pushdown variant to load instead of the raw rows (``None``); only
+  caches serving pushdowns accept it.
+
+**Returns**:
+
+`SampleSeries or PointsInTimeSeries`
 
 #### get\_required\_tag\_exprs
 
@@ -238,7 +251,7 @@ Build the time series from cache.
 
 **Returns**:
 
-`SampleSeries or PointsInTimeSeries`: Built series (aliased selectors build a :class:`SampleSeries` today).
+`SampleSeries or PointsInTimeSeries`: Built series (aliased selectors build a `SampleSeries` today).
 
 #### get\_required\_tag\_exprs
 
@@ -307,7 +320,7 @@ Initialize a TimeSeriesOp.
 - `operation` (`callable`): The operation to apply.
 - `optype` (`str`): Type of operation.
 - `*args`: Arguments (like (TimeSeriesSelector<TagOp<eq(TagSelector<channel_name>,Vehicle Speed Sensor)>>, 1))
-for the operation.
+  for the operation.
 - `**kwargs`: Keyword arguments for the operation.
 
 #### get\_required\_tag\_exprs
@@ -355,7 +368,7 @@ def build(cache: SeriesCache)
 Build the time series from cache.
 
 A result the cache already holds for this node (see
-:meth:`SeriesCache.materialized`) is returned as-is, without building the
+`SeriesCache.materialized`) is returned as-is, without building the
 operands.
 
 **Arguments**:
@@ -428,12 +441,12 @@ Initialize a TimeSeriesUDF.
 
 - `func` (`callable`): The user-defined function to apply.
 - `*args`: Arguments for the UDF.
-- `container_tags` (`list of str`): Container-tag keys to inject into *func* as a ``container_tags``
-keyword argument at build time (keyword-only; not treated as an
-operand).
-- `container_metrics` (`list of str`): Container-metric columns to inject into *func* as a
-``container_metrics`` keyword argument at build time
-(keyword-only; not treated as an operand).
+- `container_tags` (`list of str, optional`): Container-tag keys to inject into *func* as a ``container_tags``
+  keyword argument at build time (keyword-only; not treated as an
+  operand).
+- `container_metrics` (`list of str, optional`): Container-metric columns to inject into *func* as a
+  ``container_metrics`` keyword argument at build time
+  (keyword-only; not treated as an operand).
 - `**kwargs`: Keyword arguments for the UDF.
 
 #### build
@@ -486,10 +499,10 @@ Initialize a CallableTimeSeriesExpression.
 **Arguments**:
 
 - `func` (`callable`): Function to wrap.
-- `container_tags` (`list of str`): Container-tag keys forwarded to each :class:`TimeSeriesUDF` this
-wrapper builds.
-- `container_metrics` (`list of str`): Container-metric columns forwarded to each :class:`TimeSeriesUDF`
-this wrapper builds.
+- `container_tags` (`list of str, optional`): Container-tag keys forwarded to each `TimeSeriesUDF` this
+  wrapper builds.
+- `container_metrics` (`list of str, optional`): Container-metric columns forwarded to each `TimeSeriesUDF`
+  this wrapper builds.
 
 #### \_\_call\_\_
 

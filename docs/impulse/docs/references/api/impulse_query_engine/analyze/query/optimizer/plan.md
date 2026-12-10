@@ -5,7 +5,6 @@ title: impulse_query_engine.analyze.query.optimizer.plan
 
 The outcome of query optimization: which subtrees Spark computes ahead of the UDF.
 
-
 ## PushedNode
 
 ```python
@@ -14,11 +13,10 @@ class PushedNode()
 
 A pushed-down node as the UDF receives it.
 
-Pickled with the selections, so :attr:`node` and :attr:`selectors` (the selectors
+Pickled with the selections, so `node` and `selectors` (the selectors
 the rule computes from) are the objects inside them; the UDF finds the node by
-identity.  :attr:`shape` is what the variant's rows are; its codec decodes them
-(:func:`~.codecs.codec_for`).
-
+identity.  `shape` is what the variant's rows are; its codec decodes them
+(`codec_for`).
 
 ## ProducerGroup
 
@@ -28,14 +26,14 @@ class ProducerGroup()
 
 The variants computed from one producer, in one pass over a copy of its samples.
 
-Chains with the same producer (the first link, by :attr:`Pushdown.variant_key`)
+Chains with the same producer (the first link, by `Pushdown.variant_key`)
 differ only in the row-local steps above it: e.g. ``rpm.resample(1e6)``,
 ``rpm.resample(1e6) > 4000`` and ``rpm.resample(1e6) <= 900``.
 
-**Arguments**:
+**Attributes**:
 
 - `id` (`int`): Tags the group's copy of the samples during the pass: the smallest of its
-variant ids.
+  variant ids.
 - `producer` (`Pushdown`): The first link of the variants' chains; the pass runs its rule's hooks.
 - `variants` (`Mapping[int, Pushdown]`): The chains on the producer, by variant id.
 
@@ -46,7 +44,6 @@ def rule() -> PushdownRule
 ```
 
 The producer's rule.
-
 
 #### producer\_groups
 
@@ -59,7 +56,7 @@ The variants *pushdowns* grouped by their producer, in variant order.
 **Raises**:
 
 - `ValueError`: If two different rules share a name: their producers would be mistaken for
-one, and their pipeline columns would collide.
+  one, and their pipeline columns would collide.
 
 ## PushdownPlan
 
@@ -67,10 +64,10 @@ one, and their pipeline columns would collide.
 class PushdownPlan()
 ```
 
-Pushdowns selected for one solve call; the UDF receives only :attr:`pushed_nodes`.
+Pushdowns selected for one solve call; the UDF receives only `pushed_nodes`.
 
 Variant ``0`` is the raw channel data; variants ``1..n`` are derived series,
-one per distinct :attr:`Pushdown.variant_key`.
+one per distinct `Pushdown.variant_key`.
 
 **Arguments**:
 
@@ -92,13 +89,13 @@ Assign variant ids to the pushdowns of *nodes*, in discovery order.
 **Arguments**:
 
 - `nodes` (`Iterable of (TimeSeriesExpression, Pushdown)`): Accepted ``(node, pushdown)`` pairs; each pushdown's selector is pushed
-down entirely.  A repeated node is recorded once.
+  down entirely.  A repeated node is recorded once.
 - `selector_ids` (`Iterable[int]`): Ids of all selectors in the solve.
 
 **Raises**:
 
-- `ValueError`: If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
-cannot compute a pushdown with several sources.
+- `ValueError`: If a pushdown is not a chain (`Pushdown.chain`): the pipeline
+  cannot compute a pushdown with several sources.
 
 #### is\_empty
 
@@ -108,7 +105,6 @@ def is_empty() -> bool
 
 ``True`` when nothing is pushed down.
 
-
 #### pushed\_selector\_ids
 
 ```python
@@ -116,7 +112,6 @@ def pushed_selector_ids() -> frozenset[int]
 ```
 
 Selectors whose raw channel data is replaced by derived variants.
-
 
 #### variants\_by\_rule
 
@@ -129,7 +124,7 @@ Group the variants by the rule that computes their result (a chain's last link).
 **Raises**:
 
 - `ValueError`: If two different rules share a name: their pipeline columns would
-collide.
+  collide.
 
 #### producer\_groups
 
@@ -140,12 +135,12 @@ def producer_groups() -> list[ProducerGroup]
 Group the variants by their producer (a chain's first link).
 
 The pipeline runs each producer once, on one copy of a channel's samples,
-for all variants of its group (:func:`producer_groups`).
+for all variants of its group (`producer_groups`).
 
 **Raises**:
 
 - `ValueError`: If two different rules share a name: their pipeline columns would
-collide.
+  collide.
 
 #### variant\_of
 
@@ -156,7 +151,6 @@ def variant_of(node: TimeSeriesExpression) -> tuple[Pushdown, int] | None
 ``(pushdown, variant)`` if the node object *node* is pushed down, else ``None``.
 
 Matched by identity, not structure.
-
 
 #### native\_targets
 
@@ -179,8 +173,8 @@ calculated channels (by output ``channel_id``) whose rows are the
 given variant's rows of the channel resolved for ``selector_id``.
 ``None`` unless every selection is a ``CalculatedChannel`` whose
 whole expression is a pushdown whose rows are the channel's rows
-(:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
-(:attr:`Pushdown.finishes`).
+(`channel_rows`) without the finishing pass
+(`Pushdown.finishes`).
 
 #### native\_selections
 
@@ -199,7 +193,7 @@ The pushdowns computing the selections of a ``solve`` call, if Spark can produce
 
 `list or None`: ``(pushdown, variant)`` per selection, in order: each selection is a
 pushed-down node as a whole whose shape has a native value
-(:attr:`~.codecs.ShapeCodec.native_value`).  ``None`` unless every selection
+(`native_value`).  ``None`` unless every selection
 is such a node.
 
 #### channel\_variants
@@ -213,7 +207,6 @@ Variant ids a matched channel ships, given its ``selector_ids`` array.
 A channel ships only its raw data (``[0]``) unless every one of its
 selectors is pushed down; then it ships the derived variants instead.
 
-
 #### channel\_selector\_ids
 
 ```python
@@ -222,10 +215,9 @@ def channel_selector_ids(selector_ids: Column | str) -> Column
 
 A matched channel's distinct, non-null ``selector_ids``, as ``long``.
 
-Variant tagging (:meth:`channel_variants`) and the native calculated-channel
+Variant tagging (`channel_variants`) and the native calculated-channel
 rows both read a channel's selectors through this, so they agree on which
 selectors it carries.
-
 
 #### describe
 
@@ -234,5 +226,4 @@ def describe() -> str
 ```
 
 One-line summary of the plan for logging.
-
 

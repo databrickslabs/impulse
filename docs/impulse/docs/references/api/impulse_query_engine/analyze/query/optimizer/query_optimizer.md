@@ -5,7 +5,6 @@ title: impulse_query_engine.analyze.query.optimizer.query_optimizer
 
 Rule-based optimizer choosing the subtrees Spark computes ahead of the pandas UDF.
 
-
 #### default\_rules
 
 ```python
@@ -13,7 +12,6 @@ def default_rules() -> tuple[PushdownRule, ...]
 ```
 
 All built-in pushdown rules.
-
 
 ## QueryOptimizer
 
@@ -23,7 +21,7 @@ class QueryOptimizer()
 
 Plans which subtrees of a solve's selections are computed natively in Spark.
 
-Nodes are classified bottom-up (:class:`~.traversal.Classifier`), and the
+Nodes are classified bottom-up (`Classifier`), and the
 topmost classified nodes whose pushdown the channel data supports are the
 candidates; a node that is not supported leaves its operands as candidates.
 
@@ -36,7 +34,7 @@ subtrees are evaluated in pandas as before.
 
 **Arguments**:
 
-- `rules` (`Sequence[PushdownRule]`): Rules to apply, in priority order.  Defaults to :func:`default_rules`.
+- `rules` (`Sequence[PushdownRule], optional`): Rules to apply, in priority order.  Defaults to `default_rules`.
 
 #### optimize
 
@@ -52,11 +50,11 @@ Build the pushdown plan for the *selections* of one solve call.
 - `selections` (`Iterable`): The query's selections.
 - `context` (`PushdownContext`): Plan-time facts about the channel data.
 
-**Raises**:
-
-- `ValueError`: If a per-sample producer finishes or may emit nothing (:func:`~.pipeline.runs`).
-
 **Returns**:
 
 `PushdownPlan`: The plan; empty when nothing can be pushed down.
+
+**Raises**:
+
+- `ValueError`: If a per-sample producer finishes or may emit nothing (`runs`).
 

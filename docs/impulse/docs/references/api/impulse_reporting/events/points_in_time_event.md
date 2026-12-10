@@ -15,7 +15,6 @@ Each point in time becomes one zero-duration event instance (``start_ts == end_t
 the ``event_instance_fact`` table. This is the point-wise counterpart of ``BasicEvent`` (which
 expects an ``Intervals`` expression); a typical expression is ``channel.rising_edges()``.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -32,10 +31,10 @@ Initialize a PointsInTimeEvent object.
 
 - `name` (`str`): Name of the event.
 - `expr` (`TimeSeriesExpression`): Time series expression for the event. Must evaluate to a ``PointsInTime``
-(e.g. ``channel.rising_edges()``).
-- `desc` (`str`): Description of the event.
-- `required_channels` (`list of str`): List of required channels for the event.
-- `attributes` (`Mapping[str, str]`): Key-value metadata for the event (e.g. limit_type, limit_direction).
+  (e.g. ``channel.rising_edges()``).
+- `desc` (`str, optional`): Description of the event.
+- `required_channels` (`list of str, optional`): List of required channels for the event.
+- `attributes` (`Mapping[str, str], optional`): Key-value metadata for the event (e.g. limit_type, limit_direction).
 
 **Raises**:
 
@@ -142,10 +141,10 @@ deliberately omitted (it would drop every point).
 
 - `spark` (`SparkSession`): Spark session for data processing.
 - `events` (`list of PointsInTimeEvent`): List of PointsInTimeEvent objects to process.
-- `solved_df` (`DataFrame`): Pre-solved wide DataFrame from centralized batch solve. Required.
-- `query` (`QueryBuilder`): Query builder (unused, kept for interface compatibility).
-- `solver` (`QuerySolver`): Query solver (unused, kept for interface compatibility).
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers for incremental processing.
+- `solved_df` (`DataFrame, optional`): Pre-solved wide DataFrame from centralized batch solve. Required.
+- `query` (`QueryBuilder, optional`): Query builder (unused, kept for interface compatibility).
+- `solver` (`QuerySolver, optional`): Query solver (unused, kept for interface compatibility).
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers for incremental processing.
 
 **Returns**:
 

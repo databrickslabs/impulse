@@ -50,7 +50,7 @@ processors:
     exclude_private: true
     exclude_special: true
     skip_empty_modules: true
-  - type: sphinx
+  - type: numpy_docstrings.NumpyProcessor
   - type: crossref
 
 renderer:

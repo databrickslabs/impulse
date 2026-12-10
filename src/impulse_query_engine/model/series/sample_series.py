@@ -1412,8 +1412,8 @@ class SampleSeries:
 
         Examples
         --------
-        from impulse_query_engine.model.series.sample_series import SampleSeries
-        SampleSeries.empty()
+        >>> from impulse_query_engine.model.series.sample_series import SampleSeries
+        >>> SampleSeries.empty()
         <SampleSeries(nan..cnt:0..nan)>
         """
         return SampleSeries([], [], [])

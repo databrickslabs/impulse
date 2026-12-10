@@ -24,7 +24,6 @@ Rule:
   sequence, and the sequence spans from the first event start to the
   next event end.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -37,11 +36,11 @@ Initialize a SequenceOfEventsExpression.
 **Arguments**:
 
 - `expressions` (`list of TimeSeriesExpression`): Ordered list of expressions. Each must return Intervals from build().
-- `max_overlap` (`float`): Maximum allowed overlap time between consecutive events.
-If not None, intervals whose overlap exceeds this value are skipped.
-Expressed in the same time units as the underlying data
-(e.g. milliseconds-since-epoch timestamps), not seconds or
-any other derived unit.
+- `max_overlap` (`float, optional`): Maximum allowed overlap time between consecutive events.
+  If not None, intervals whose overlap exceeds this value are skipped.
+  Expressed in the same time units as the underlying data
+  (e.g. milliseconds-since-epoch timestamps), not seconds or
+  any other derived unit.
 
 #### \_\_str\_\_
 
@@ -77,7 +76,7 @@ Return the union of required tag expressions from all child expressions.
 
 **Returns**:
 
-`set of TagExpression`: 
+`set of TagExpression`
 
 #### required\_tags
 
@@ -89,7 +88,7 @@ Return the union of required tags from all child expressions.
 
 **Returns**:
 
-`set of str`: 
+`set of str`
 
 #### get\_selector\_expr
 
@@ -101,7 +100,7 @@ Return the combined selector expression (OR of all children).
 
 **Returns**:
 
-`selector expression or None`: 
+`selector expression or None`
 
 #### build
 

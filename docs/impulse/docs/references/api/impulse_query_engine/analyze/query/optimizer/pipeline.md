@@ -5,11 +5,60 @@ title: impulse_query_engine.analyze.query.optimizer.pipeline
 
 Spark execution of a pushdown plan: one shared pass for all rules.
 
+`apply_pushdowns` turns the channel data of a solve into the rows the
+solver ships: raw rows where still needed, plus every rule's derived rows, each
+tagged with its variant.  Rules contribute columns only (see
+`PushdownRule`), so the number of reads of the channel data
+does not grow with the number of rules:
+
+* **Ordered rules** (`SeriesPipeline`) read the channel data once in full
+  and once narrowly (channel boundaries, aggregated before their shuffle).  Each
+  sample is shuffled once, by channel and chunk, however many variants its
+  channel ships, and processed per chunk in parallel.
+* **Raw rows and per-sample rules** share one more read, only when present.
+
+The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``):
+
+1. Channel boundaries give each sample its chunk: equal time slices holding
+   about ``chunk_rows`` / k samples on average for a channel with k producers.
+2. A window per chunk derives each sample's neighbours and run breaks.
+3. One summary row per chunk, scanned in chunk order, carries what crosses chunk
+   boundaries: neighbours at chunk edges, run numbers and starts, the channel's
+   sample count and last sample, and block ends.
+4. The samples fan out into one row per producer (`ProducerGroup`):
+   a series, one channel's samples for one producer.  Variants with the same
+   producer (e.g. two comparisons of one resample) share the copy.  Stages 1 to 3
+   are the same for every producer of a channel, so they run once; a chunk again
+   holds about ``chunk_rows`` rows.
+5. Rules add per-sample columns (``row_columns``) and select samples (``keep``).
+6. Kept samples get their block end; rules add ``kept_columns``.
+7. Rules ``emit`` the derived rows; the row-local steps of chained variants
+   (`chain`) filter and map them, row by row.  Each
+   variant of the producer gets its rows, tagged with its variant id.
+8. A chain's last link with a ``CHUNK`` phase (`Phase`) runs its
+   hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
+
+Windows never span more than a chunk of samples (or the chunk summaries of a
+channel), so the memory per task is bounded by the chunk size.  The window of
+step 8 spans the rows a chunk's samples emit for one variant, so its bound grows
+with what the producer emits per sample (e.g. an upsampling resample).
+
+Keeping one full read for the chunk pass and its summaries relies on both
+seeing the same plan below the shuffle:
+
+* The same projected rows: the raw sample columns and a chunk id that cannot be
+  null.  Windows over the samples read raw columns only; a derived window input
+  is computed before the shuffle, and each consumer would keep only the inputs
+  it uses.
+* The same runtime filters: the full read is joined with *variants* like the
+  narrow read, so both copies are pruned alike, and the summaries are joined on
+  keys the planner cannot trace to the scan, so no filter on the chunk pass is
+  built from its own summaries.
+* The value as the last sort key, and summaries that depend on the chunk window.
 
 #### CHUNK\_ROWS
 
 Default ``chunk_rows``: average rows per chunk of a channel, a sample counted once per producer.
-
 
 #### apply\_pushdowns
 
@@ -27,29 +76,29 @@ The rows a solve ships: raw rows (when *include_raw*) and all derived rows.
 **Arguments**:
 
 - `rows` (`pyspark.sql.DataFrame`): Channel data ``(container_id, channel_id, tstart, tend, value)``, one row
-per sample.
+  per sample.
 - `variants` (`pyspark.sql.DataFrame`): ``(container_id, channel_id, VARIANTS_COL)``: the variant ids each matched
-channel ships, one row per channel (see :meth:`PushdownPlan.channel_variants`).
-Channels without a row are dropped.  An optional :data:`FACTOR_COL` holds the
-channel's unit-conversion factor, for rules that compute on converted values
-(:meth:`~.pushdown.PushdownRule.needs_factor`).
+  channel ships, one row per channel (see `PushdownPlan.channel_variants`).
+  Channels without a row are dropped.  An optional `FACTOR_COL` holds the
+  channel's unit-conversion factor, for rules that compute on converted values
+  (`needs_factor`).
 - `plan` (`PushdownPlan`): The solve's pushdown plan.
 - `config` (`SolverConfig`): Provides the internal column names.
 - `include_raw` (`bool`): Whether to keep the raw rows (variant 0).
 - `chunk_rows` (`int`): Average number of rows per chunk of a channel in the ordered pass, counting a
-sample once per producer (:class:`~.plan.ProducerGroup`).
-
-**Raises**:
-
-- `ValueError`: If the pipeline cannot compute a variant's chain (:func:`computes`).
+  sample once per producer (`ProducerGroup`).
 
 **Returns**:
 
-`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  Every
+`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus `VARIANT_COL`.  Every
 channel shipping a variant that may emit nothing
-(:attr:`~.contract.LinkContract.may_emit_nothing`) also ships one row of
-:data:`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
-:func:`finish_rows`.
+(`may_emit_nothing`) also ships one row of
+`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
+`finish_rows`.
+
+**Raises**:
+
+- `ValueError`: If the pipeline cannot compute a variant's chain (`computes`).
 
 #### runs
 
@@ -62,7 +111,7 @@ Whether the pipeline runs the phases of a chain's *links*, producer first, in th
 **Raises**:
 
 - `ValueError`: If a per-sample producer finishes or may emit nothing: presence rows and the
-finishing pass need an ordered producer.
+  finishing pass need an ordered producer.
 
 #### computes
 
@@ -74,8 +123,7 @@ Whether the pipeline computes *chain*, producer first, by its links' contracts.
 
 Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
 keep the series order, and the pipeline runs the links' phases in this order
-(:func:`runs`, which raises for a per-sample producer that finishes or may emit nothing).
-
+(`runs`, which raises for a per-sample producer that finishes or may emit nothing).
 
 ## SeriesPipeline
 
@@ -98,7 +146,7 @@ own runs, on its own series.
 **Arguments**:
 
 - `groups` (`Sequence of ProducerGroup`): The producers of the pass with their variants in this solve
-(:func:`~.plan.producer_groups`).
+  (`producer_groups`).
 - `config` (`SolverConfig`): Provides the internal column names.
 - `chunk_rows` (`int`): Average number of rows per chunk of a channel, counting a sample once per producer.
 
@@ -111,9 +159,8 @@ def run(rows: DataFrame, variants: DataFrame) -> DataFrame
 Replace the samples of the groups' variants with their derived rows.
 
 *rows* holds the channel data, one row per sample; *variants* the variant
-ids of each channel (see :func:`apply_pushdowns`).  Only channels shipping a
+ids of each channel (see `apply_pushdowns`).  Only channels shipping a
 variant of the groups are processed.
-
 
 #### finishing\_rules
 
@@ -123,7 +170,6 @@ def finishing_rules(
 ```
 
 The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants.
-
 
 #### series\_order
 
@@ -136,7 +182,6 @@ Sort keys of a channel's rows as the UDF's cache orders them.
 By ``tstart``, then ``tend``, NaN and null last and equal to each other, as
 ``numpy.lexsort`` orders float64 arrays.
 
-
 #### finish\_rows
 
 ```python
@@ -146,8 +191,8 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame
 Apply the finishing pass of the plan's rules to the shipped rows *df*.
 
 Each finishing rule sees all derived rows of each of its series (one channel's
-rows of one variant in a container) in order (:func:`series_order`), through a
-:class:`~.context.RowsContext`, and decides which rows are shipped and what
+rows of one variant in a container) in order (`series_order`), through a
+`RowsContext`, and decides which rows are shipped and what
 they hold.  Rows of other variants pass unchanged; all columns of *df* are kept.
 
 The window is partitioned by container, channel and variant: called on rows
@@ -156,8 +201,8 @@ rows sorted by container, channel and variant.
 
 **Arguments**:
 
-- `df` (`pyspark.sql.DataFrame`): Shipped rows with :data:`VARIANT_COL` (see :func:`apply_pushdowns`), possibly
-with further columns.
+- `df` (`pyspark.sql.DataFrame`): Shipped rows with `VARIANT_COL` (see `apply_pushdowns`), possibly
+  with further columns.
 - `plan` (`PushdownPlan`): The solve's pushdown plan.
 - `config` (`SolverConfig`): Provides the internal column names.
 

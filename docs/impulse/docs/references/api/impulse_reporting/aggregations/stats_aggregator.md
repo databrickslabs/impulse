@@ -5,7 +5,6 @@ title: impulse_reporting.aggregations.stats_aggregator
 
 StatsAggregator reporting class for computing statistics within event intervals.
 
-
 ## StatsAggregator
 
 ```python
@@ -16,7 +15,6 @@ Class representing a statistics aggregation in a report.
 
 This aggregation computes various statistics (min, max, mean, median, etc.)
 on time series data within defined event intervals.
-
 
 #### \_\_init\_\_
 
@@ -43,21 +41,21 @@ Initialize a StatsAggregator object.
 - `input_expressions` (`list of TimeSeriesExpression`): List of time series expressions to compute statistics on.
 - `channel_names` (`list of str`): Names of the signals associated with input expressions. Must be the same length as input_expressions.
 - `statistics` (`list of str`): List of statistic types to compute (e.g., ['min', 'max', 'mean', 'median']).
-- `event` (`Event`): Event defining intervals for statistics computation. If None, statistics
-are computed over the entire time series.
-- `desc` (`str`): Description of the aggregation.
-- `agg_type` (`str`): Type of aggregation, defaults to "stats_aggregator".
-- `values_unit` (`str`): Unit of the statistic values.
-- `cross_channel_custom_statistics` (`list of CrossChannelStatistic`): Custom statistics computed once per event interval across each
-descriptor's declared input channels (referencing ``channel_names``;
-all channels when none are declared). Fact rows carry the
-descriptor's ``channel_name`` (applied to all its output labels),
-defaulting to each output's ``aggregation_label``. See
-``impulse_query_engine`` ``StatsAggregator`` for the callable contract.
-- `per_channel_custom_statistics` (`list of PerChannelStatistic`): Custom statistics computed once per input channel and event interval,
-exactly like a built-in statistic. Fact rows carry the real channel
-names. Descriptor ``params`` are passed to the callable as keyword
-arguments.
+- `event` (`Event, optional`): Event defining intervals for statistics computation. If None, statistics
+  are computed over the entire time series.
+- `desc` (`str, optional`): Description of the aggregation.
+- `agg_type` (`str, optional`): Type of aggregation, defaults to "stats_aggregator".
+- `values_unit` (`str, optional`): Unit of the statistic values.
+- `cross_channel_custom_statistics` (`list of CrossChannelStatistic, optional`): Custom statistics computed once per event interval across each
+  descriptor's declared input channels (referencing ``channel_names``;
+  all channels when none are declared). Fact rows carry the
+  descriptor's ``channel_name`` (applied to all its output labels),
+  defaulting to each output's ``aggregation_label``. See
+  ``impulse_query_engine`` ``StatsAggregator`` for the callable contract.
+- `per_channel_custom_statistics` (`list of PerChannelStatistic, optional`): Custom statistics computed once per input channel and event interval,
+  exactly like a built-in statistic. Fact rows carry the real channel
+  names. Descriptor ``params`` are passed to the callable as keyword
+  arguments.
 
 #### get\_id
 
@@ -150,10 +148,10 @@ Determine and process aggregations for a list of StatsAggregator visuals.
 
 - `spark` (`pyspark.sql.SparkSession`): Spark session to use for computation.
 - `aggregations` (`list of StatsAggregator`): List of StatsAggregator visual aggregations.
-- `solved_df` (`DataFrame`): Pre-solved wide DataFrame from centralized batch solve. Required.
-- `query` (`QueryBuilder`): Query builder (unused, kept for interface compatibility).
-- `solver` (`QuerySolver`): Solver (unused, kept for interface compatibility).
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers (unused, kept for interface compatibility).
+- `solved_df` (`DataFrame, optional`): Pre-solved wide DataFrame from centralized batch solve. Required.
+- `query` (`QueryBuilder, optional`): Query builder (unused, kept for interface compatibility).
+- `solver` (`QuerySolver, optional`): Solver (unused, kept for interface compatibility).
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers (unused, kept for interface compatibility).
 
 **Returns**:
 

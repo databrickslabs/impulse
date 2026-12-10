@@ -17,7 +17,7 @@ def tile_windows(
 Tile ``[start, stop]`` into consecutive windows of length *window_length*.
 
 The one window implementation behind ``TimeWindowEvent``: the solve calls it through
-:meth:`TimeWindowExpression.build` (scoped aggregations), the event fact through
+`TimeWindowExpression.build` (scoped aggregations), the event fact through
 ``TimeWindowEvent.determine_events``.  ``event_instance_id`` hashes each window's boundaries, so
 both sides must produce identical windows, which a single function guarantees as long as
 both pass in the same values.  Both read the same Spark-computed bounds
@@ -35,16 +35,16 @@ are dropped.
 
 - `start, stop` (`float, int, None`): Container bounds in the channel time frame.
 - `window_length` (`float`): Fixed window length, in the same unit as the bounds. Strictly positive.
-- `max_windows` (`int`): Maximum number of windows (default :data:`MAX_WINDOWS_PER_CONTAINER`).
-
-**Raises**:
-
-- `ValueError`: If the span would produce more than *max_windows* windows.
+- `max_windows` (`int, optional`): Maximum number of windows (default `MAX_WINDOWS_PER_CONTAINER`).
 
 **Returns**:
 
 `tuple of numpy.ndarray`: ``(starts, ends)`` as float64 arrays; empty when a bound is null, NaN or infinite,
 or the span is not strictly positive.
+
+**Raises**:
+
+- `ValueError`: If the span would produce more than *max_windows* windows.
 
 ## TimeWindowExpression
 
@@ -56,30 +56,31 @@ Produce consecutive fixed-duration windows spanning a measurement container.
 
 The windows are derived purely from the container's ``start_ts`` / ``stop_ts`` metadata
 (no channel data), so the expression declares no selectors and instead requests the
-container bounds in the channel time frame via :meth:`required_container_metrics`
+container bounds in the channel time frame via `required_container_metrics`
 (computed by ``solvers.utils.window_bounds.with_window_bounds``).  Windows tile those
 bounds with a fixed length ``window_length`` (expressed in the same time unit as the
 channel timestamps); the final window is clamped to the stop bound when the last full
 window would overrun it.
 
-Visual timeline (window_length = W)::
+Visual timeline (window_length = W):
 
-    time --->
-    container: | ------------------------------- |
-    windows:   | --W-- | --W-- | --W-- | -rest- |
+```
+time --->
+container: | ------------------------------- |
+windows:   | --W-- | --W-- | --W-- | -rest- |
+```
 
 This is the query-engine counterpart of the reporting ``TimeWindowEvent``.  It evaluates
-to :class:`Intervals`, so it can scope a ``StatsAggregator`` (one statistic per window).
-The windows come from :func:`tile_windows`, which the reporting event fact also uses (in
+to `Intervals`, so it can scope a ``StatsAggregator`` (one statistic per window).
+The windows come from `tile_windows`, which the reporting event fact also uses (in
 ``TimeWindowEvent.determine_events``), so both produce the same windows in the same order.
 
 The reporting ``TimeWindowEvent`` sets the attributes ``channel_time_unit``,
 ``channel_time_origin`` (default ``"epoch"``) and ``container_time_unit`` from the solver
-config; they are no constructor arguments.  They are descriptive only: :meth:`build` does
+config; they are no constructor arguments.  They are descriptive only: `build` does
 not convert (the solver computes the bounds).  They are part of the string form, so the
 definition hashes of the event and of every aggregation scoped to it change with the
 channel time frame.
-
 
 #### \_\_init\_\_
 
@@ -93,15 +94,15 @@ Initialize a TimeWindowExpression.
 **Arguments**:
 
 - `window_length` (`float`): Fixed window length, in the same time unit as the underlying timestamps
-(e.g. milliseconds-since-epoch). Must be strictly positive and finite.
-- `max_windows` (`int`): Maximum number of windows per container (default
-:data:`MAX_WINDOWS_PER_CONTAINER`); :meth:`build` raises beyond it. Not part
-of the string form, since it only decides between an error and a result.
+  (e.g. milliseconds-since-epoch). Must be strictly positive and finite.
+- `max_windows` (`int, optional`): Maximum number of windows per container (default
+  `MAX_WINDOWS_PER_CONTAINER`); `build` raises beyond it. Not part
+  of the string form, since it only decides between an error and a result.
 
 **Raises**:
 
 - `ValueError`: If ``window_length`` is not strictly positive and finite, or ``max_windows``
-is not a positive integer.
+  is not a positive integer.
 
 #### \_\_str\_\_
 
@@ -142,7 +143,7 @@ Return required tag expressions (none: windows use container metrics only).
 
 **Returns**:
 
-`set of TagExpression`: 
+`set of TagExpression`
 
 #### required\_tags
 
@@ -154,7 +155,7 @@ Return required tags (none).
 
 **Returns**:
 
-`set of str`: 
+`set of str`
 
 #### required\_container\_tags
 
@@ -166,7 +167,7 @@ Return required container tags (none).
 
 **Returns**:
 
-`set of str`: 
+`set of str`
 
 #### required\_container\_metrics
 
@@ -191,7 +192,7 @@ Return channel selectors (none: windows depend on no channel data).
 
 **Returns**:
 
-`list of TimeSeriesSelector`: 
+`list of TimeSeriesSelector`
 
 #### get\_selector\_expr
 
@@ -203,7 +204,7 @@ Return the combined selector expression (none).
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### build
 
@@ -217,13 +218,13 @@ Build the fixed-duration windows spanning the container.
 
 - `cache` (`SeriesCache`): Cache exposing the requested container metrics via ``container_metrics``.
 
-**Raises**:
-
-- `ValueError`: If the container would produce more than ``max_windows`` windows.
-
 **Returns**:
 
 `Intervals`: Consecutive fixed-length windows over the container bounds, with the final
 window clamped to the stop bound. Empty when the bounds are absent (e.g. the
 empty cache used for type validation), NaN or infinite, or non-positive in span.
+
+**Raises**:
+
+- `ValueError`: If the container would produce more than ``max_windows`` windows.
 
