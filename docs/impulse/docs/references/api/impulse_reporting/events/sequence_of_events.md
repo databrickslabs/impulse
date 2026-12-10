@@ -23,7 +23,6 @@ Rule:
   sequence interval starts at the first event's start and ends at the
   next event's end.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -44,10 +43,10 @@ Initialize a SequenceOfEvents object.
 - `desc` (`str`): Description of the event.
 - `required_channels` (`list of str`): List of required channels for the event.
 - `max_overlap` (`float`): Maximum allowed overlap time between consecutive events.
-If not None, intervals whose overlap exceeds this value are skipped.
-Expressed in the same time units as the underlying data
-(e.g. milliseconds-since-epoch timestamps), not seconds or
-any other derived unit.
+  If not None, intervals whose overlap exceeds this value are skipped.
+  Expressed in the same time units as the underlying data
+  (e.g. milliseconds-since-epoch timestamps), not seconds or
+  any other derived unit.
 
 #### get\_id
 

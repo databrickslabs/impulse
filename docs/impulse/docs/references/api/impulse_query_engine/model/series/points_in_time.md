@@ -5,7 +5,6 @@ title: impulse_query_engine.model.series.points_in_time
 
 PointInTime class implementation
 
-
 ## PointsInTime
 
 ```python

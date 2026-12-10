@@ -5,7 +5,6 @@ title: impulse_query_engine.analyze.query.optimizer.condition_rule
 
 Pushdown rule computing comparisons of a channel with a scalar natively in Spark.
 
-
 ## ConditionPushdownRule
 
 ```python
@@ -36,12 +35,11 @@ Spark computes the merged intervals in two passes:
    trailing zero-duration interval and for dropping empty intervals.
 
 On a pushdown, the comparison runs on the rows its source emits, in the
-source's pass: a row-local step (:meth:`step_keep`) keeps the rows where it holds, and the
-pieces are then built from those rows chunk by chunk (:attr:`chunk_local`), as
+source's pass: a row-local step (`step_keep`) keeps the rows where it holds, and the
+pieces are then built from those rows chunk by chunk (`chunk_local`), as
 from samples.  The source's limits apply as well.
 
 Exact unless two selected samples share a ``tstart``: Spark orders them by
 ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'
 merge depends on the order.
-
 

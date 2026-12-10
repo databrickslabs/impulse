@@ -5,7 +5,6 @@ title: impulse_reporting.events.container_event
 
 ContainerEvent — an event spanning the full measurement container.
 
-
 ## ContainerEvent
 
 ```python
@@ -17,7 +16,6 @@ Event that treats the full measurement container as a single event instance.
 Unlike ``BasicEvent``, no time-series expression is needed — the event
 boundaries are derived directly from the container's ``start_ts`` and
 ``stop_ts`` metadata.
-
 
 #### \_\_init\_\_
 
@@ -43,7 +41,7 @@ ContainerEvent has no time-series expression.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### get\_event\_type\_str
 

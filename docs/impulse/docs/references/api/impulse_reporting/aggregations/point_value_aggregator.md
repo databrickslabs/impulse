@@ -5,7 +5,6 @@ title: impulse_reporting.aggregations.point_value_aggregator
 
 PointValueAggregator reporting class: sample channels at PointsInTimeEvent instants.
 
-
 ## PointValueAggregator
 
 ```python
@@ -20,7 +19,6 @@ Each input expression (a ``SampleSeries``) is sampled at every instant of the
 sampled value, written to the shared ``stats_aggregator_fact`` table. The
 ``aggregation_label`` is always ``"value"`` and each row's ``event_instance_id``
 matches the corresponding zero-duration instance materialized by the event.
-
 
 #### \_\_init\_\_
 
@@ -42,7 +40,7 @@ Initialize a PointValueAggregator object.
 - `input_expressions` (`list of TimeSeriesExpression`): Channel expressions to sample. Each must evaluate to a ``SampleSeries``.
 - `channel_names` (`list of str`): Display names for the signals. Must be the same length as input_expressions.
 - `event` (`Event`): Event whose instants define where the channels are sampled. Required; its
-expression must evaluate to ``PointsInTime`` (e.g. a ``PointsInTimeEvent``).
+  expression must evaluate to ``PointsInTime`` (e.g. a ``PointsInTimeEvent``).
 - `desc` (`str`): Description of the aggregation.
 - `agg_type` (`str`): Type of aggregation, defaults to "point_value_aggregator".
 - `values_unit` (`str`): Unit of the sampled values.

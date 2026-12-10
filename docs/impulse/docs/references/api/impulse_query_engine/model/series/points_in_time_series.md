@@ -5,7 +5,6 @@ title: impulse_query_engine.model.series.points_in_time_series
 
 PointsInTimeSeries class implementation
 
-
 ## PointsInTimeSeries
 
 ```python
@@ -31,9 +30,9 @@ consecutive timestamps.
 - `tstarts` (`Sized`): Array-like of time points.
 - `values` (`Sized`): Array-like of values, one per time point.
 - `value_type` (`SeriesValueType`): The value data type (default ``DOUBLE``). Validated against *values* for a
-non-empty series; carried explicitly so an **empty** series stays typed
-correctly (there are no values to infer from). ``STRING`` series support
-only sampling and equality — see the ``@_numeric_only`` methods.
+  non-empty series; carried explicitly so an **empty** series stays typed
+  correctly (there are no values to infer from). ``STRING`` series support
+  only sampling and equality — see the ``@_numeric_only`` methods.
 
 #### value\_type
 
@@ -43,7 +42,6 @@ def value_type() -> SeriesValueType
 
 This series' value data type (numeric ``DOUBLE`` or ``STRING``).
 
-
 #### is\_string
 
 ```python
@@ -51,7 +49,6 @@ def is_string() -> bool
 ```
 
 Whether this series carries string (rather than numeric) values.
-
 
 #### dtype
 
@@ -81,7 +78,7 @@ Returns the series as a list of ``[tstart, value]`` pairs.
 For numeric values this is a list of two-element double lists. For string
 values, ``column_stack`` would coerce the timestamps to strings, so the
 pairs are built explicitly as ``[float(tstart), str(value)]`` — matching the
-struct element type declared by :meth:`dtype`.
+struct element type declared by `dtype`.
 
 **Returns**:
 
@@ -149,16 +146,16 @@ Find overlaps between a point-like series and another series/interval object.
 
 - `points` (`PointsInTimeSeries or PointsInTime`): Point-like object exposing a ``tstarts`` attribute.
 - `other` (`SampleSeries, Intervals, PointsInTime, or PointsInTimeSeries`): Object to find overlaps with. Interval-like objects (SampleSeries, Intervals) match
-points contained in their half-open intervals; point-like objects (PointsInTime,
-PointsInTimeSeries) match points with equal timestamps.
-
-**Raises**:
-
-- `NotImplementedError`: If ``other`` is not one of the supported types.
+  points contained in their half-open intervals; point-like objects (PointsInTime,
+  PointsInTimeSeries) match points with equal timestamps.
 
 **Returns**:
 
 `list of tuple`: ``(points_idx, other_idx)`` index pairs indicating overlaps.
+
+**Raises**:
+
+- `NotImplementedError`: If ``other`` is not one of the supported types.
 
 #### synchronized
 
@@ -179,13 +176,13 @@ dropped. Both returned series share the same timestamps.
 
 - `other` (`SampleSeries or PointsInTimeSeries`): Value-carrying series to synchronize with.
 
-**Raises**:
-
-- `NotImplementedError`: If ``other`` does not carry values (Intervals, PointsInTime).
-
 **Returns**:
 
 `tuple of PointsInTimeSeries`: Synchronized (this series, other series).
+
+**Raises**:
+
+- `NotImplementedError`: If ``other`` does not carry values (Intervals, PointsInTime).
 
 #### synchronized\_all
 
@@ -204,13 +201,13 @@ series are re-aligned to the narrowed grid.
 
 - `others` (`list of SampleSeries or PointsInTimeSeries`): Series to synchronize with.
 
-**Raises**:
-
-- `NotImplementedError`: If any operand does not carry values (Intervals, PointsInTime).
-
 **Returns**:
 
 `tuple of PointsInTimeSeries`: Synchronized series, one per input series (this series first).
+
+**Raises**:
+
+- `NotImplementedError`: If any operand does not carry values (Intervals, PointsInTime).
 
 #### \_\_add\_\_
 
@@ -222,7 +219,6 @@ def __add__(
 
 Add another series or scalar to this series.
 
-
 #### \_\_radd\_\_
 
 ```python
@@ -232,7 +228,6 @@ def __radd__(
 ```
 
 Add this series to another series or scalar (reversed operands).
-
 
 #### \_\_sub\_\_
 
@@ -244,7 +239,6 @@ def __sub__(
 
 Subtract another series or scalar from this series.
 
-
 #### \_\_rsub\_\_
 
 ```python
@@ -254,7 +248,6 @@ def __rsub__(
 ```
 
 Subtract this series from another series or scalar (reversed operands).
-
 
 #### \_\_mul\_\_
 
@@ -266,7 +259,6 @@ def __mul__(
 
 Multiply this series by another series or scalar.
 
-
 #### \_\_rmul\_\_
 
 ```python
@@ -276,7 +268,6 @@ def __rmul__(
 ```
 
 Multiply another series or scalar by this series (reversed operands).
-
 
 #### \_\_truediv\_\_
 
@@ -288,7 +279,6 @@ def __truediv__(
 
 Divide this series by another series or scalar.
 
-
 #### \_\_rtruediv\_\_
 
 ```python
@@ -299,7 +289,6 @@ def __rtruediv__(
 
 Divide another series or scalar by this series (reversed operands).
 
-
 #### \_\_gt\_\_
 
 ```python
@@ -307,7 +296,6 @@ def __gt__(other: float | SampleSeries | PointsInTimeSeries) -> PointsInTime
 ```
 
 Return points where this series is greater than another.
-
 
 #### \_\_ge\_\_
 
@@ -317,7 +305,6 @@ def __ge__(other: float | SampleSeries | PointsInTimeSeries) -> PointsInTime
 
 Return points where this series is greater than or equal to another.
 
-
 #### \_\_lt\_\_
 
 ```python
@@ -325,7 +312,6 @@ def __lt__(other: float | SampleSeries | PointsInTimeSeries) -> PointsInTime
 ```
 
 Return points where this series is less than another.
-
 
 #### \_\_le\_\_
 
@@ -335,7 +321,6 @@ def __le__(other: float | SampleSeries | PointsInTimeSeries) -> PointsInTime
 
 Return points where this series is less than or equal to another.
 
-
 #### \_\_eq\_\_
 
 ```python
@@ -344,7 +329,6 @@ def __eq__(other: float | SampleSeries | PointsInTimeSeries) -> PointsInTime
 
 Return points where this series is equal to another.
 
-
 #### \_\_ne\_\_
 
 ```python
@@ -352,7 +336,6 @@ def __ne__(other: float | SampleSeries | PointsInTimeSeries) -> PointsInTime
 ```
 
 Return points where this series is not equal to another.
-
 
 #### count
 

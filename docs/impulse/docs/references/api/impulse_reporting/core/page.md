@@ -11,7 +11,6 @@ class Page()
 
 Represents a page in a report, containing aggregations, header, and footer.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -38,7 +37,7 @@ Add an aggregation to the page and set its page number and report ID.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### set\_page\_number
 
@@ -54,7 +53,7 @@ Set the page number for this page and update all associated aggregations.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### set\_report\_id
 
@@ -70,7 +69,7 @@ Set the report ID for this page and update all associated aggregations.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### get\_page\_number
 
@@ -122,7 +121,7 @@ Set the footer for this page.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### get\_footer
 

@@ -11,7 +11,6 @@ class BasicEvent(Event)
 
 Class representing a basic event in a report.
 
-
 #### \_\_init\_\_
 
 ```python

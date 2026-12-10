@@ -15,7 +15,6 @@ Each point in time becomes one zero-duration event instance (``start_ts == end_t
 the ``event_instance_fact`` table. This is the point-wise counterpart of ``BasicEvent`` (which
 expects an ``Intervals`` expression); a typical expression is ``channel.rising_edges()``.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -32,7 +31,7 @@ Initialize a PointsInTimeEvent object.
 
 - `name` (`str`): Name of the event.
 - `expr` (`TimeSeriesExpression`): Time series expression for the event. Must evaluate to a ``PointsInTime``
-(e.g. ``channel.rising_edges()``).
+  (e.g. ``channel.rising_edges()``).
 - `desc` (`str`): Description of the event.
 - `required_channels` (`list of str`): List of required channels for the event.
 - `attributes` (`Mapping[str, str]`): Key-value metadata for the event (e.g. limit_type, limit_direction).

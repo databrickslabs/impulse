@@ -5,7 +5,6 @@ title: impulse_reporting.aggregations.stats_aggregator
 
 StatsAggregator reporting class for computing statistics within event intervals.
 
-
 ## StatsAggregator
 
 ```python
@@ -16,7 +15,6 @@ Class representing a statistics aggregation in a report.
 
 This aggregation computes various statistics (min, max, mean, median, etc.)
 on time series data within defined event intervals.
-
 
 #### \_\_init\_\_
 
@@ -44,20 +42,20 @@ Initialize a StatsAggregator object.
 - `channel_names` (`list of str`): Names of the signals associated with input expressions. Must be the same length as input_expressions.
 - `statistics` (`list of str`): List of statistic types to compute (e.g., ['min', 'max', 'mean', 'median']).
 - `event` (`Event`): Event defining intervals for statistics computation. If None, statistics
-are computed over the entire time series.
+  are computed over the entire time series.
 - `desc` (`str`): Description of the aggregation.
 - `agg_type` (`str`): Type of aggregation, defaults to "stats_aggregator".
 - `values_unit` (`str`): Unit of the statistic values.
 - `cross_channel_custom_statistics` (`list of CrossChannelStatistic`): Custom statistics computed once per event interval across each
-descriptor's declared input channels (referencing ``channel_names``;
-all channels when none are declared). Fact rows carry the
-descriptor's ``channel_name`` (applied to all its output labels),
-defaulting to each output's ``aggregation_label``. See
-``impulse_query_engine`` ``StatsAggregator`` for the callable contract.
+  descriptor's declared input channels (referencing ``channel_names``;
+  all channels when none are declared). Fact rows carry the
+  descriptor's ``channel_name`` (applied to all its output labels),
+  defaulting to each output's ``aggregation_label``. See
+  ``impulse_query_engine`` ``StatsAggregator`` for the callable contract.
 - `per_channel_custom_statistics` (`list of PerChannelStatistic`): Custom statistics computed once per input channel and event interval,
-exactly like a built-in statistic. Fact rows carry the real channel
-names. Descriptor ``params`` are passed to the callable as keyword
-arguments.
+  exactly like a built-in statistic. Fact rows carry the real channel
+  names. Descriptor ``params`` are passed to the callable as keyword
+  arguments.
 
 #### get\_id
 

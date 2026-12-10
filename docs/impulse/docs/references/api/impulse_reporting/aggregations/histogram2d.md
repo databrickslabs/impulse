@@ -10,9 +10,7 @@ class Histogram2DDuration(Histogram2D)
 ```
 
 Class representing a 2D histogram aggregation in a report.
-
 This class uses duration series as the weight of the histogram.
-
 
 #### \_\_init\_\_
 
@@ -57,7 +55,6 @@ class Histogram2DCustomWeights(Histogram2D)
 ```
 
 Class representing a 2D histogram aggregation with custom weights in a report.
-
 
 #### \_\_init\_\_
 
@@ -106,11 +103,11 @@ Initialize a Histogram2DCustomWeights object.
 - `channel_interp_kind` (`str`): Interpolation method for the channel values, defaults to 'previous'.
 - `weights_interp_kind` (`str`): Interpolation method for the weights, defaults to 'previous'.
 - `math_fct_for_weights` (`str`): Optional function name to apply to the weights before aggregation.
-Example: 'diff' to compute the difference of consecutive weight values.
+  Example: 'diff' to compute the difference of consecutive weight values.
 - `math_fct_kwargs` (`dict`): Additional keyword arguments to pass to the math function for weights,
-defaults to an empty dictionary.
-- `weight_type` (`str`): If the custom weighted signal is required to be weighted with time, it must be provided as 'time'.
-By default it is set to None, this option is provided to prevent errors from RLE compression method of the channels.
+  defaults to an empty dictionary.
+- `weight_type: str, optional`: If the custom weighted signal is required to be weighted with time, it must be provided as 'time'.
+  By default it is set to None, this option is provided to prevent errors from RLE compression method of the channels.
 
 #### as\_dict
 
@@ -135,7 +132,6 @@ Class representing a 2D histogram aggregation weighted by distance.
 This class extends Histogram2DCustomWeights to compute a 2D histogram
 where the weights are derived from the difference of consecutive weight
 values (using the 'diff' math function), typically representing distance.
-
 
 #### \_\_init\_\_
 
@@ -178,5 +174,5 @@ Initialize a Histogram2DDistance object.
 - `channel_interp_kind` (`str`): Interpolation method for the channel values, defaults to 'previous'.
 - `weights_interp_kind` (`str`): Interpolation method for the weights, defaults to 'previous'.
 - `math_fct_kwargs` (`dict`): Additional keyword arguments to pass to the 'diff' math function,
-defaults to an empty dictionary.
+  defaults to an empty dictionary.
 

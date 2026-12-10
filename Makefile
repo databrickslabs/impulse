@@ -68,8 +68,10 @@ benchmark-serverless:
 build:
 	uv build --require-hashes --build-constraints=.build-constraints.txt
 
+# Regenerate the API reference. PYTHONPATH makes the custom docstring processor in
+# docs/impulse/numpy_docstrings.py importable; CI fails when the committed pages differ.
 update-api-docs:
-	cd docs/impulse && uv run pydoc-markdown
+	cd docs/impulse && PYTHONPATH=. uv run pydoc-markdown
 
 lock-dependencies: UV_LOCKED := 0
 lock-dependencies:

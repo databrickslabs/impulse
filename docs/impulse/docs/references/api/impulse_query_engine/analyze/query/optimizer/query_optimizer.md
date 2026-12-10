@@ -5,7 +5,6 @@ title: impulse_query_engine.analyze.query.optimizer.query_optimizer
 
 Rule-based optimizer choosing the subtrees Spark computes ahead of the pandas UDF.
 
-
 #### default\_rules
 
 ```python
@@ -14,15 +13,13 @@ def default_rules() -> tuple[PushdownRule, ...]
 
 All built-in pushdown rules.
 
-
 #### builtin\_rules
 
 ```python
 def builtin_rules() -> Mapping[str, PushdownRule]
 ```
 
-The built-in rules by name; the UDF resolves :attr:`PushedNode.rule` here.
-
+The built-in rules by name; the UDF resolves `PushedNode.rule` here.
 
 ## QueryOptimizer
 
@@ -32,7 +29,7 @@ class QueryOptimizer()
 
 Plans which subtrees of a solve's selections are computed natively in Spark.
 
-Nodes are classified bottom-up (:class:`~.traversal.Classifier`), and the
+Nodes are classified bottom-up (`Classifier`), and the
 topmost classified nodes whose pushdown the channel data supports are the
 candidates; a node that is not supported leaves its operands as candidates.
 
@@ -45,7 +42,7 @@ subtrees are evaluated in pandas as before.
 
 **Arguments**:
 
-- `rules` (`Sequence[PushdownRule]`): Rules to apply, in priority order.  Defaults to :func:`default_rules`.
+- `rules` (`Sequence[PushdownRule]`): Rules to apply, in priority order.  Defaults to `default_rules`.
 
 #### optimize
 

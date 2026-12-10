@@ -1,7 +1,8 @@
 name: docs
 
 # Installs and builds the docs site in docs/impulse/. The build job runs only on PRs that change
-# the docs, so it is no check on framework PRs (see app.yml).
+# the docs, so it is no check on framework PRs (see app.yml). The api-docs job also runs on PRs
+# that change src/: it regenerates the API reference from the docstrings and fails on a diff.
 on:
   pull_request:
     types: [ opened, synchronize, ready_for_review ]
@@ -37,16 +38,20 @@ jobs:
       labels: linux-ubuntu-latest
     outputs:
       docs: ${{ steps.diff.outputs.docs }}
+      api: ${{ steps.diff.outputs.api }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 2
 
-      - name: Does the PR change the docs?
+      - name: Does the PR change the docs or the Python sources?
         id: diff
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- docs/impulse .github/workflows/docs.yml; then
             echo "docs=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- src docs/impulse Makefile pyproject.toml uv.lock .github/workflows/docs.yml; then
+            echo "api=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -82,3 +87,39 @@ jobs:
       # Fails on broken links and anchors (see docusaurus.config.ts).
       - name: Build the docs
         run: npm run build
+
+  api-docs:
+    name: API reference is up to date
+    needs: [ not-a-fork, changes ]
+    if: ${{ !cancelled() && needs.not-a-fork.result != 'skipped' && needs.changes.outputs.api != 'false' }}
+    runs-on:
+      group: databrickslabs-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install UV
+        uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7.3.1
+        with:
+          version: "0.11.2"
+          checksum: "7ac2ca0449c8d68dae9b99e635cd3bc9b22a4cb1de64b7c43716398447d42981"
+
+      - name: Setup for JFrog
+        uses: ./.github/actions/jfrog-auth
+
+      - name: Install dependencies
+        run: make dev
+
+      - name: Regenerate the API reference
+        run: make update-api-docs
+
+      - name: Fail if the committed pages differ
+        run: |
+          if [ -n "$(git status --porcelain -- docs/impulse/docs/references/api)" ]; then
+            git status --short -- docs/impulse/docs/references/api
+            git diff -- docs/impulse/docs/references/api
+            echo "::error::The API reference is out of date. Run 'make update-api-docs' and commit the result."
+            exit 1
+          fi

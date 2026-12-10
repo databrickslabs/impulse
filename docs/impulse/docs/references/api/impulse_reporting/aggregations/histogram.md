@@ -11,7 +11,6 @@ class HistogramDuration(Histogram)
 
 Class representing a histogram duration aggregation in a report.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -47,7 +46,6 @@ class HistogramCustomWeights(Histogram)
 ```
 
 Class representing a histogram with a custom weight in a report.
-
 
 #### \_\_init\_\_
 
@@ -89,8 +87,8 @@ Initialize a HistogramCustomWeights object.
 - `weights_interp_kind` (`str`): Interpolation method for the weights (default is 'previous').
 - `math_fct_for_weights` (`callable`): Optional function to apply to the weights before aggregation.
 - `math_fct_kwargs` (`dict`): Additional keyword arguments to pass to the math function for weights (default is {}).
-- `weight_type` (`str`): If the custom weighted signal is required to be weighted with time, it must be provided as 'time'.
-By default it is set to None, this option is provided to prevent errors from RLE compression method of the channels.
+- `weight_type: str, optional`: If the custom weighted signal is required to be weighted with time, it must be provided as 'time'.
+  By default it is set to None, this option is provided to prevent errors from RLE compression method of the channels.
 
 #### as\_dict
 
@@ -114,7 +112,6 @@ Class representing a histogram weighted by distance in a report.
 
 The weights are the differences of consecutive ``weights_expr`` values (the ``diff``
 math function), typically representing distance.
-
 
 #### \_\_init\_\_
 

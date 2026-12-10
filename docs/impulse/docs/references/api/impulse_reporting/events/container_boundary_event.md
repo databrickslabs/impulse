@@ -5,7 +5,6 @@ title: impulse_reporting.events.container_boundary_event
 
 ContainerBoundaryEvent — base for events derived from container boundaries.
 
-
 ## ContainerBoundaryEvent
 
 ```python
@@ -20,10 +19,9 @@ filtered container yields instances regardless of its channel data.  The report
 therefore excludes these event types from the solvable expressions and dispatches
 them with ``query`` / ``solver`` rather than ``solved_df``.
 
-Subclasses set ``description`` and ``attributes`` (via :meth:`_normalize_attributes`),
-and ``required_channels`` when they have any; :meth:`as_dict` writes them to
+Subclasses set ``description`` and ``attributes`` (via `_normalize_attributes`),
+and ``required_channels`` when they have any; `as_dict` writes them to
 ``event_dimension``.
-
 
 #### as\_dict
 
@@ -55,11 +53,11 @@ Return a unique identifier derived from the event name.
 def as_spark_row() -> Row
 ```
 
-Return a Spark ``Row`` representation of :meth:`as_dict`.
+Return a Spark ``Row`` representation of `as_dict`.
 
 **Returns**:
 
-`Row`: 
+`Row`
 
 #### determine\_metadata\_df
 
