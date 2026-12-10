@@ -14,6 +14,15 @@ resources:
           notebook_task:
             notebook_path: ../notebooks/ingest/a_setup.py
             source: WORKSPACE
+        # Dataset-level, so it also runs when no trip is left to ingest.
+        - task_key: channel_mapping
+          environment_key: ingest_env
+          max_retries: 0
+          depends_on:
+            - task_key: setup
+          notebook_task:
+            notebook_path: ../notebooks/ingest/d_channel_mapping.py
+            source: WORKSPACE
         - task_key: detect_new_containers
           environment_key: ingest_env
           max_retries: 0

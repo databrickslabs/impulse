@@ -8,10 +8,10 @@
 # MAGIC - `run_wide`: `wide_report`, the wide report.
 # MAGIC - `run_udfs`: `python_udfs`, the report of Python extensions.
 # MAGIC - `run_pushdown`: `full_pushdown`, the `full` report with Spark pushdown.
-# MAGIC - `run_limits`: `limits`, `limits_debounced` and `limits_resampled`, limit detection without
-# MAGIC   pushdown.
-# MAGIC - `run_limits_pushdown`: `limits_pushdown`, `limits_debounced_pushdown` and
-# MAGIC   `limits_resampled_pushdown`, with pushdown.
+# MAGIC - `run_limits`: `limits`, `limits_debounced`, `limits_resampled` and `limits_aliased`, limit
+# MAGIC   detection without pushdown.
+# MAGIC - `run_limits_pushdown`: `limits_pushdown`, `limits_debounced_pushdown`,
+# MAGIC   `limits_resampled_pushdown` and `limits_aliased_pushdown`, with pushdown.
 # MAGIC
 # MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
 # MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.
@@ -44,13 +44,14 @@ from benchmark_report import (
     PLAN_SCENARIOS,
     PUSHDOWN_PAIRS,
     broken_invariants,
-    SCENARIO_CONFIG,
     SCENARIO_FILTERS,
     TASKS,
     build_limits_report,
     build_report,
     build_udf_report,
     build_wide_report,
+    scenario_config as scenario_settings,
+    signal_aliases,
     wide_signal_stats,
 )
 from databricks.sdk import WorkspaceClient
@@ -68,7 +69,6 @@ scenarios = p.selected(scenarios)
 p.schema += suffix
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {p.catalog}.{p.schema}")
 scenario_filters = SCENARIO_FILTERS[compute_kind()]
-scenario_configs = SCENARIO_CONFIG[compute_kind()]
 
 # `incremental_delta` re-ingests trips in a copy of container_metrics, read by the task's scenarios.
 silver_copy = None
@@ -79,7 +79,10 @@ if "incremental_delta" in scenarios:
 
 def scenario_config(scenario):
     return report_config(
-        p, silver_copy, scenario_filters.get(scenario), scenario_configs.get(scenario)
+        p,
+        silver_copy,
+        scenario_filters.get(scenario),
+        scenario_settings(compute_kind(), scenario, p.source),
     )
 
 
@@ -87,6 +90,12 @@ def scenario_config(scenario):
 def signal_stats():
     """`wide_signal_stats` of the source, which no scenario changes: one query per task."""
     return wide_signal_stats(spark, p.source)
+
+
+@functools.cache
+def aliases():
+    """`signal_aliases` of the source: one query per task."""
+    return signal_aliases(spark, p.source)
 
 
 def builder(scenario, cfg):
@@ -97,7 +106,10 @@ def builder(scenario, cfg):
     if scenario == "python_udfs":
         return build_udf_report
     if scenario in LIMITS_SCENARIOS:
-        signals, options = signal_stats(), LIMITS_SCENARIOS[scenario]
+        options = dict(LIMITS_SCENARIOS[scenario])
+        if options.pop("aliased", False):
+            options["aliases"] = aliases()
+        signals = signal_stats()
         return lambda report: build_limits_report(report, signals, **options)
     return build_report
 

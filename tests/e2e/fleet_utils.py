@@ -36,6 +36,11 @@ EXPECTED_CONTAINERS = 100
 EXPECTED_SAMPLES = 5_076_151_061
 # SHA-256 of the sorted lines "<container_id>,<channels>,<samples>", joined by newlines.
 EXPECTED_CHECKSUM = "d4e2d13aa60176a4fb6f27b7d3784c27556fff1c90adca9b2c8079448cbe160d"
+# The channel mapping and unit table: one alias per signal of the dataset, 450 of them converted.
+EXPECTED_ALIASES = 681
+EXPECTED_UNITS = 28
+# SHA-256 of the sorted lines "<alias>,<source_channel>,<source_unit>,<target_unit>".
+EXPECTED_ALIAS_CHECKSUM = "e5299877c8eadf0493e99f868d2d5c8edfcc6bc3965b57330fc0df14bdb1078d"
 
 
 def check_fleet_source(spark, source):
@@ -68,6 +73,26 @@ def check_fleet_source(spark, source):
             f"{EXPECTED_CHECKSUM}. The actual rows are printed above."
         )
     print(f"source data OK: {len(containers)} containers, {samples} samples")
+
+
+def check_alias_source(spark, source):
+    """Fail unless `<source>channel_mapping` and `<source>unit_conversion` are the benchmark's."""
+    rows = spark.read.table(f"{source}channel_mapping").collect()
+    fields = ["channel_alias", "source_channel", "source_unit", "target_unit"]
+    lines = sorted(",".join(r[f] or "" for f in fields) for r in rows)
+    checksum = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    units = spark.read.table(f"{source}unit_conversion").count()
+    if (len(rows), checksum, units) != (
+        EXPECTED_ALIASES,
+        EXPECTED_ALIAS_CHECKSUM,
+        EXPECTED_UNITS,
+    ):
+        raise AssertionError(
+            f"alias tables aren't the benchmark's: {len(rows)} aliases, checksum {checksum}, "
+            f"{units} units; expected {EXPECTED_ALIASES}, {EXPECTED_ALIAS_CHECKSUM}, "
+            f"{EXPECTED_UNITS}. Run the ingest job (its channel_mapping task)."
+        )
+    print(f"alias tables OK: {len(rows)} aliases, {units} units")
 
 
 def fleet_report(p, prefix, containers=FLEET_CONTAINERS, pushdown=False):

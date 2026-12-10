@@ -22,7 +22,7 @@ import os
 import shutil
 
 from bench_utils import RESULTS_SCHEMA, params, spark
-from fleet_utils import check_fleet_source
+from fleet_utils import check_alias_source, check_fleet_source
 
 p = params()
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {p.catalog}.{p.results_schema}")
@@ -64,5 +64,6 @@ for row in stale.collect():
 
 # COMMAND ----------
 
-# The full dataset (counts and a checksum).
+# The full dataset (counts and a checksum), and the alias tables of the aliased scenarios.
 check_fleet_source(spark, p.source)
+check_alias_source(spark, p.source)

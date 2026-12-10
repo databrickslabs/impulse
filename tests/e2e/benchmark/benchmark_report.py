@@ -5,12 +5,13 @@
 - `build_wide_report` (`wide_report`): 100 channels, many events and histograms, a chain of
   calculated channels.
 - `build_udf_report` (`python_udfs`): Python extensions (`benchmark_udfs.py`).
-- `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled` and their `_pushdown`
-  runs): limit detection, events of 60 signals above their p90 and below their p10. `limits`
-  compares the raw signals, which pushdown solves without the pandas UDF; `limits_debounced`
-  debounces and merges the limits, so with pushdown the comparisons run in Spark and the rest in
-  the UDF; `limits_resampled` compares the signals resampled to 1 s, which pushdown solves
-  without the UDF too.
+- `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled`, `limits_aliased`
+  and their `_pushdown` runs): limit detection, events of 60 signals above their p90 and below
+  their p10. `limits` compares the raw signals, which pushdown solves without the pandas UDF;
+  `limits_debounced` debounces and merges the limits, so with pushdown the comparisons run in
+  Spark and the rest in the UDF; `limits_resampled` compares the signals resampled to 1 s, which
+  pushdown solves without the UDF too; `limits_aliased` selects the signals by their aliases in
+  `channel_mapping`, in their target units (`unit_conversion`).
 
 Bump `BENCHMARK_VERSION` when a change alters what an existing scenario measures (its report, its
 config or its compute); new scenarios start their own baselines without a bump.
@@ -50,10 +51,18 @@ TASKS = {
     "run_wide": ("_wide", ["wide_report"]),
     "run_udfs": ("_udfs", ["python_udfs"]),
     "run_pushdown": ("_pushdown", ["full_pushdown"]),
-    "run_limits": ("_limits", ["limits", "limits_debounced", "limits_resampled"]),
+    "run_limits": (
+        "_limits",
+        ["limits", "limits_debounced", "limits_resampled", "limits_aliased"],
+    ),
     "run_limits_pushdown": (
         "_limitspushdown",
-        ["limits_pushdown", "limits_debounced_pushdown", "limits_resampled_pushdown"],
+        [
+            "limits_pushdown",
+            "limits_debounced_pushdown",
+            "limits_resampled_pushdown",
+            "limits_aliased_pushdown",
+        ],
     ),
 }
 SCENARIOS = [scenario for _, scenarios in TASKS.values() for scenario in scenarios]
@@ -66,7 +75,11 @@ LIMITS_SCENARIOS = {
     "limits_debounced_pushdown": {"debounced": True},
     "limits_resampled": {"resampled": True},
     "limits_resampled_pushdown": {"resampled": True},
+    "limits_aliased": {"aliased": True},
+    "limits_aliased_pushdown": {"aliased": True},
 }
+# The limit scenarios that select their signals by alias, with unit conversion.
+ALIASED_SCENARIOS = {s for s, options in LIMITS_SCENARIOS.items() if options.get("aliased")}
 
 # Scenarios that run another report than the task's previous scenario: their gold tables are
 # dropped first, as the report config is incremental.
@@ -75,6 +88,8 @@ FRESH_GOLD_SCENARIOS = {
     "limits_debounced_pushdown",
     "limits_resampled",
     "limits_resampled_pushdown",
+    "limits_aliased",
+    "limits_aliased_pushdown",
 }
 
 # Scenarios run with Spark pushdown, by the scenario they must equal bit for bit.
@@ -83,6 +98,7 @@ PUSHDOWN_PAIRS = {
     "limits_pushdown": "limits",
     "limits_debounced_pushdown": "limits_debounced",
     "limits_resampled_pushdown": "limits_resampled",
+    "limits_aliased_pushdown": "limits_aliased",
 }
 
 # Scenarios whose gated metrics `compare` checks against the baseline: the longer scenarios.
@@ -123,6 +139,12 @@ _PLAN_INVARIANTS = {
         # Every solve holds comparisons of resampled signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
+    "limits_aliased_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        # Every solve holds comparisons of converted signals only: no pandas UDF.
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
+    ],
 }
 # By compute; both computes' plans show the same facts for these scenarios.
 PLAN_INVARIANTS = {"cluster": _PLAN_INVARIANTS, "serverless": _PLAN_INVARIANTS}
@@ -152,6 +174,37 @@ SCENARIO_CONFIG = {
         s: {"query_engine": {**_PUSHDOWN, "max_channels_per_batch": None}} for s in PUSHDOWN_PAIRS
     },
 }
+
+
+def alias_config(source):
+    """The report config of an aliased scenario: the `channel_mapping` and `unit_conversion`
+    tables of `source`, joined to `channel_metrics` by channel name only (it has no `data_key`)."""
+    return {
+        "source": {
+            "channel_mapping_table": f"{source}channel_mapping",
+            "unit_conversion_table": f"{source}unit_conversion",
+        },
+        "query_engine": {
+            "solver_config": {
+                "channel_mapping": {
+                    "join_keys": [{"mapping_col": "source_channel", "metrics_col": "channel_name"}]
+                }
+            }
+        },
+    }
+
+
+def scenario_config(compute, scenario, source):
+    """The `SCENARIO_CONFIG` of `scenario` on `compute`, with `alias_config(source)` for the
+    aliased scenarios, merged per section."""
+    config = {
+        key: dict(value) for key, value in SCENARIO_CONFIG[compute].get(scenario, {}).items()
+    }
+    if scenario in ALIASED_SCENARIOS:
+        for key, value in alias_config(source).items():
+            config[key] = {**config.get(key, {}), **value}
+    return config
+
 
 # Scenarios per compute. Serverless skips `wide_report`: its workers run out of memory.
 COMPUTE_SCENARIOS = {
@@ -611,23 +664,46 @@ def build_wide_report(report, signals, max_channels=None):
     return report
 
 
-def build_limits_report(report, signals, debounced=False, resampled=False):
+def signal_aliases(spark, source):
+    """Each signal's alias and conversion factor (`None` without one) in `channel_mapping` and
+    `unit_conversion` of `source`, computed as the solver computes it."""
+    rows = spark.sql(f"""
+        SELECT m.source_channel AS name, m.channel_alias AS alias,
+               src.conversion_factor / tgt.conversion_factor AS factor
+        FROM {source}channel_mapping m
+        LEFT JOIN {source}unit_conversion src ON src.unit = m.source_unit
+        LEFT JOIN {source}unit_conversion tgt
+          ON tgt.unit = m.target_unit AND tgt.group_id = src.group_id
+        """).collect()
+    return {r.name: (r.alias, r.factor) for r in rows}
+
+
+def build_limits_report(report, signals, debounced=False, resampled=False, aliases=None):
     """Adds limit events to `report`: each of the wide report's limit signals above its p90 and
     below its p10; `signals` as returned by `wide_signal_stats`.
 
     Only events, so a solve holds nothing but the limits. Raw comparisons are solved without the
     pandas UDF with pushdown; `debounced` limits drop violations shorter than 0.5 s and merge
     those less than 2 s apart, as limit toolboxes do, which keeps the UDF. `resampled` limits
-    compare the signals resampled to 1 s, also solved without the UDF with pushdown.
+    compare the signals resampled to 1 s, also solved without the UDF with pushdown. With
+    `aliases` (as returned by `signal_aliases`), the signals are selected by alias and compared
+    in their target units.
     """
     query = report.get_db().query
     for i, s in enumerate(limit_signals(signals)):
-        signal = query.channel(channel_name=s["name"])
+        p10, p90 = s["p10"], s["p90"]
+        if aliases:
+            alias, factor = aliases[s["name"]]
+            signal = query.channel_with_alias(channel_alias=alias)
+            if factor is not None:
+                p10, p90 = p10 * factor, p90 * factor
+        else:
+            signal = query.channel(channel_name=s["name"])
         if resampled:
             signal = signal.resample(1 * US)
         for side, expr in [
-            ("high", signal > _round(s["p90"])),
-            ("low", signal < _round(s["p10"])),
+            ("high", signal > _round(p90)),
+            ("low", signal < _round(p10)),
         ]:
             if debounced:
                 expr = expr.debounce(0.5 * US).merge_intervals(2 * US)

@@ -1938,6 +1938,18 @@
                       },
                       {
                         "value": "limits_debounced_pushdown"
+                      },
+                      {
+                        "value": "limits_resampled"
+                      },
+                      {
+                        "value": "limits_resampled_pushdown"
+                      },
+                      {
+                        "value": "limits_aliased"
+                      },
+                      {
+                        "value": "limits_aliased_pushdown"
                       }
                     ]
                   }
@@ -2047,6 +2059,22 @@
                       {
                         "value": "limits_debounced_pushdown",
                         "color": "#E07B39"
+                      },
+                      {
+                        "value": "limits_resampled",
+                        "color": "#3BA5A0"
+                      },
+                      {
+                        "value": "limits_resampled_pushdown",
+                        "color": "#C4486E"
+                      },
+                      {
+                        "value": "limits_aliased",
+                        "color": "#8C6D46"
+                      },
+                      {
+                        "value": "limits_aliased_pushdown",
+                        "color": "#9BB84F"
                       }
                     ]
                   },
@@ -2161,6 +2189,22 @@
                       {
                         "value": "limits_debounced_pushdown",
                         "color": "#E07B39"
+                      },
+                      {
+                        "value": "limits_resampled",
+                        "color": "#3BA5A0"
+                      },
+                      {
+                        "value": "limits_resampled_pushdown",
+                        "color": "#C4486E"
+                      },
+                      {
+                        "value": "limits_aliased",
+                        "color": "#8C6D46"
+                      },
+                      {
+                        "value": "limits_aliased_pushdown",
+                        "color": "#9BB84F"
                       }
                     ]
                   },
@@ -2275,6 +2319,22 @@
                       {
                         "value": "limits_debounced_pushdown",
                         "color": "#E07B39"
+                      },
+                      {
+                        "value": "limits_resampled",
+                        "color": "#3BA5A0"
+                      },
+                      {
+                        "value": "limits_resampled_pushdown",
+                        "color": "#C4486E"
+                      },
+                      {
+                        "value": "limits_aliased",
+                        "color": "#8C6D46"
+                      },
+                      {
+                        "value": "limits_aliased_pushdown",
+                        "color": "#9BB84F"
                       }
                     ]
                   },

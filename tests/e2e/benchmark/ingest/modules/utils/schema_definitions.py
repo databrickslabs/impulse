@@ -135,6 +135,26 @@ CONTAINER_METRICS_SCHEMA = T.StructType(
     ]
 )
 
+# `channel_mapping`: one alias per signal; `priority` must exist, even if null.
+CHANNEL_MAPPING_SCHEMA = T.StructType(
+    [
+        T.StructField("channel_alias", T.StringType(), nullable=False),
+        T.StructField("source_channel", T.StringType(), nullable=False),
+        T.StructField("priority", T.IntegerType()),
+        T.StructField("source_unit", T.StringType()),
+        T.StructField("target_unit", T.StringType()),
+    ]
+)
+
+# `unit_conversion`: each unit's multiplier to the base unit of its family (`group_id`).
+UNIT_CONVERSION_SCHEMA = T.StructType(
+    [
+        T.StructField("group_id", T.StringType(), nullable=False),
+        T.StructField("unit", T.StringType(), nullable=False),
+        T.StructField("conversion_factor", T.DoubleType(), nullable=False),
+    ]
+)
+
 # (table name, empty schema, cluster columns) for every silver table except `channels`,
 # whose schema depends on the configured channels_format.
 SILVER_TABLE_SPECS = [
