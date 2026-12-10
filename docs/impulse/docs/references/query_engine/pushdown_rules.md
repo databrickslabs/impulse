@@ -68,8 +68,9 @@ e.g. the resample alone.
 
 ## Rule contract
 
-For contributors adding a rule. Every pushed-down subtree declares a contract, and the contracts
-alone decide whether rules compose:
+For contributors adding a rule. The built-in rules are in `optimizer/rules/`, one module per rule,
+with their tests in `tests/.../optimizer/rules/`. Every pushed-down subtree declares a contract,
+and the contracts alone decide whether rules compose:
 
 | Declared | Values |
 |----------|--------|
