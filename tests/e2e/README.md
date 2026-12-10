@@ -35,7 +35,7 @@ make test-e2e
 
 This deploys the bundle (`databricks.yml`) and runs the job. It needs the Databricks CLI and workspace authentication.
 
-CI runs it via `.github/workflows/e2e.yml` on every push to a PR into main, nightly and on demand. Each PR deploys its own copy of the bundle and job (bundle variable `suffix`, e.g. `-pr-123`), which is removed when the PR is closed. Fork PRs are skipped; mirror them with `make fork-sync PR=<n>`.
+CI runs it via `.github/workflows/e2e.yml` on every push to a PR into main, nightly and on demand. Each PR deploys its own copy of the bundle and job (bundle variable `suffix`, e.g. `-pr-123`), which is removed when the PR is closed. Fork PRs are skipped; mirror them with `make fork-sync PR=<n>`. Dependabot PRs are skipped too; run the workflow by hand on the PR's branch.
 
 ## Input data
 
@@ -96,7 +96,9 @@ The run tasks run in parallel, each on a job cluster of the same fixed size, so 
 - no autoscaling, no Photon;
 - on-demand nodes only, so no spot instance is lost during a measurement.
 
-The bundle variables `bench_spark_version`, `bench_node_type` and `bench_num_workers` set it. The cluster spec is stored with each run (`compute`), and runs only compare with runs of the same spec, so a new spec starts a new baseline. The cluster starts (~4 min) aren't measured. The `run` task takes ~37 min, `run_udfs` ~13 min, `run_pushdown` ~13 min and `run_wide` ~82 min, so the whole job takes ~1.5 h (timeout 12 h). The job's principal needs the `allow-cluster-create` entitlement.
+Before each scenario's measurement, the run task waits 80 s (`PYTHON_WORKER_IDLE_S`), so that Spark has stopped the idle Python workers of the scenario before it on the cluster. They would otherwise count towards this scenario's Python memory.
+
+The bundle variables `bench_spark_version`, `bench_node_type` and `bench_num_workers` set it. The cluster spec is stored with each run (`compute`), and runs only compare with runs of the same spec, so a new spec starts a new baseline. The cluster starts (~4 min) aren't measured. The `run` task takes ~41 min, `run_udfs` ~14 min, `run_pushdown` ~14 min and `run_wide` ~83 min, so the whole job takes ~1.5 h (timeout 12 h). The job's principal needs the `allow-cluster-create` entitlement.
 
 The notebooks install the wheel the bundle built (task parameter `wheel_dir`) with `%pip`, rather than as a cluster library: in the benchmark workspace, a cluster library keeps the notebooks from starting ("Hive metastore initialization failed").
 
@@ -114,7 +116,7 @@ Per scenario, on the job cluster:
 |---|---|
 | `wall_s` | Wall time of `report.run()` |
 | `num_stages`, `executor_run_time_s`, `executor_cpu_time_s`, `jvm_gc_time_s`, `input_bytes`, `output_bytes`, `shuffle_read_bytes`, `shuffle_write_bytes`, `memory_spilled_bytes`, `disk_spilled_bytes`, `num_tasks`, `failed_tasks` | Spark UI REST API of the driver, summed over the stages the scenario ran. `executor_run_time_s` is the time spent in tasks on all executors, which depends less on the cluster size than `wall_s` |
-| `peak_executor_python_rss_bytes` | Largest memory of the Python processes on one executor, i.e. the pandas UDF workers that run Impulse's expressions (Spark's process-tree metrics, `spark.executor.processTreeMetrics.enabled`) |
+| `peak_executor_python_rss_bytes` | Largest memory of the Python processes on one executor, i.e. the pandas UDF workers that run Impulse's expressions (Spark's process-tree metrics, `spark.executor.processTreeMetrics.enabled`). The previous scenario's workers are gone by then (see [Cluster](#cluster)) |
 | `peak_executor_jvm_rss_bytes`, `peak_executor_jvm_heap_bytes`, `peak_executor_onheap_execution_bytes` | The executors' JVM memory peaks, same source |
 | `peak_driver_jvm_heap_bytes` | The driver's JVM heap peak (over the cluster's lifetime) |
 | `peak_driver_python_rss_bytes` | Peak memory of the notebook's Python process, where Impulse plans and collects (psutil, every second) |
