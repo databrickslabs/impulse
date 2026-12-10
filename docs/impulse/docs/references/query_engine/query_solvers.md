@@ -241,5 +241,5 @@ Auto-generated symbol-level docs:
   [`pipeline`](../api/impulse_query_engine/analyze/query/optimizer/pipeline.md) and
   [`SeriesContext`](../api/impulse_query_engine/analyze/query/optimizer/context.md) — how rules
   run in Spark and what they can use;
-  [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/condition_rule.md)
+  [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/condition.md)
   — comparisons with a number.

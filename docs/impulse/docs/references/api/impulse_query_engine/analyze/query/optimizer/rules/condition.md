@@ -1,6 +1,6 @@
 ---
-sidebar_label: condition_rule
-title: impulse_query_engine.analyze.query.optimizer.condition_rule
+sidebar_label: condition
+title: impulse_query_engine.analyze.query.optimizer.rules.condition
 ---
 
 Pushdown rule computing comparisons of a channel with a scalar natively in Spark.

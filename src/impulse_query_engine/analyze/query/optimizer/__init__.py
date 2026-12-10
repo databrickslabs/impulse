@@ -1,5 +1,4 @@
 from .codecs import ShapeCodec, codec_for
-from .condition_rule import ConditionPushdownRule
 from .context import (
     ELEMENT_TYPE,
     RowsContext,
@@ -33,7 +32,7 @@ from .pushdown import (
     series_input,
 )
 from .query_optimizer import QueryOptimizer, default_rules
-from .resample_rule import ResamplePushdownRule
+from .rules import ConditionPushdownRule, ResamplePushdownRule
 from .traversal import Classifier
 
 __all__ = [

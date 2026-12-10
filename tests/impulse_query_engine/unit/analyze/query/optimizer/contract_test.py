@@ -19,7 +19,7 @@ from impulse_query_engine.analyze.query.optimizer.pipeline import runs
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from impulse_query_engine.model.series.intervals import Intervals
 from impulse_query_engine.model.series.sample_series import SampleSeries
-from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test import _X
+from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.condition_test import _X
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
     DiffRule,
     OffsetRule,

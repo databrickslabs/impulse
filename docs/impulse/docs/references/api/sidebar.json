@@ -40,15 +40,21 @@
                 },
                 {
                   "items": [
+                    {
+                      "items": [
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/condition",
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/resample"
+                      ],
+                      "label": "impulse_query_engine.analyze.query.optimizer.rules",
+                      "type": "category"
+                    },
                     "references/api/impulse_query_engine/analyze/query/optimizer/codecs",
-                    "references/api/impulse_query_engine/analyze/query/optimizer/condition_rule",
                     "references/api/impulse_query_engine/analyze/query/optimizer/context",
                     "references/api/impulse_query_engine/analyze/query/optimizer/contract",
                     "references/api/impulse_query_engine/analyze/query/optimizer/pipeline",
                     "references/api/impulse_query_engine/analyze/query/optimizer/plan",
                     "references/api/impulse_query_engine/analyze/query/optimizer/pushdown",
-                    "references/api/impulse_query_engine/analyze/query/optimizer/query_optimizer",
-                    "references/api/impulse_query_engine/analyze/query/optimizer/resample_rule"
+                    "references/api/impulse_query_engine/analyze/query/optimizer/query_optimizer"
                   ],
                   "label": "impulse_query_engine.analyze.query.optimizer",
                   "type": "category"

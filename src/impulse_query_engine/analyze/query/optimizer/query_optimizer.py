@@ -10,11 +10,10 @@ from typing import Any
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesExpression
 
 from .codecs import codec_for
-from .condition_rule import ConditionPushdownRule
 from .pipeline import computes
 from .plan import PushdownPlan
 from .pushdown import Pushdown, PushdownContext, PushdownRule, check_name
-from .resample_rule import ResamplePushdownRule
+from .rules import ConditionPushdownRule, ResamplePushdownRule
 from .traversal import Classifier, discover
 
 

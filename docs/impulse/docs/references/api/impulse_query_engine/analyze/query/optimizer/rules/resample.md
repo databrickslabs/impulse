@@ -1,6 +1,6 @@
 ---
-sidebar_label: resample_rule
-title: impulse_query_engine.analyze.query.optimizer.resample_rule
+sidebar_label: resample
+title: impulse_query_engine.analyze.query.optimizer.rules.resample
 ---
 
 Pushdown rule computing ``SampleSeries.resample`` natively in Spark.

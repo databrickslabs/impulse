@@ -28,7 +28,7 @@ from impulse_query_engine.analyze.query.optimizer import (
 from impulse_query_engine.analyze.query.optimizer.pipeline import _partition
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from tests.conftest import spark
-from tests.impulse_query_engine.unit.analyze.query.optimizer.condition_rule_test import (
+from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.condition_test import (
     _X,
     _assert_parity,
     _evaluate,
