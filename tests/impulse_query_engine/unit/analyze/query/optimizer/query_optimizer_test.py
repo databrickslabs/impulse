@@ -22,14 +22,16 @@ from impulse_query_engine.analyze.query.events.sequence_of_events_expression imp
     SequenceOfEventsExpression,
 )
 from impulse_query_engine.analyze.query.optimizer import (
+    LinkContract,
+    Phase,
     Pushdown,
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
     ResamplePushdownRule,
+    Shape,
 )
 from impulse_query_engine.analyze.query.optimizer.traversal import Classifier, discover
-from impulse_query_engine.model.series.intervals import Intervals
 
 _LONG = PushdownContext(T.LongType(), T.LongType())
 _DOUBLE = PushdownContext(T.DoubleType(), T.DoubleType())
@@ -93,7 +95,7 @@ class TestPolicy:
         assert plan.pushed_selector_ids == {rpm.selector_id}
         # Recorded once for the UDF, however often the node object occurs.
         (entry,) = plan.pushed_nodes
-        assert entry.node is resampled and (entry.variant, entry.rule) == (1, "resample")
+        assert entry.node is resampled and (entry.variant, entry.shape) == (1, Shape.SAMPLES)
         # The selector the rule computes from, as the very object in the tree.
         assert len(entry.selectors) == 1 and entry.selectors[0] is rpm
         assert plan.variant_of(resampled)[1] == 1
@@ -231,7 +233,7 @@ class TestBottomUpClassification:
         assert pushed.describe() == _RESAMPLE
         assert evaluated_in_pandas is None
 
-    def test_chained_pushdown_without_a_step_is_not_planned_but_its_operand_is(self, rpm):
+    def test_channel_phase_on_a_pushed_operand_is_not_planned_but_its_operand_is(self, rpm):
         expr = rpm.resample(1e6).cumtrapz()
         plan = _plan(expr, rules=[_OnPushedOperand(chained=True), ResamplePushdownRule()])
         assert _described(plan) == [_RESAMPLE]
@@ -320,19 +322,6 @@ class TestRuleNames:
         with pytest.raises(ValueError, match="unique"):
             QueryOptimizer([ResamplePushdownRule(), ResamplePushdownRule()])
 
-    @pytest.mark.parametrize("flag", ["may_emit_nothing", "finishes"])
-    def test_per_sample_rules_can_neither_emit_nothing_nor_finish(self, flag):
-        # Presence rows and the finishing pass only exist in the ordered pass.
-        rule = type("_PerSample", (ResamplePushdownRule,), {"ordered": False, flag: True})()
-        with pytest.raises(ValueError, match="need an ordered rule"):
-            QueryOptimizer([rule])
-
-    def test_chunk_local_rules_must_finish(self):
-        # Rows merged chunk by chunk must be completed by the finishing pass.
-        rule = type("_ChunkLocal", (ResamplePushdownRule,), {"chunk_local": True})()
-        with pytest.raises(ValueError, match="chunk_local needs finishes"):
-            QueryOptimizer([rule])
-
     def test_plan_rejects_two_rules_sharing_a_name(self, rpm, spd):
         first, second = ResamplePushdownRule(), ResamplePushdownRule()
         rpm_1s, spd_2s = rpm.resample(1e6), spd.resample(2e6)
@@ -411,11 +400,45 @@ class TestResampleRule:
         assert _plan(rpm.resample(1e6), context=PushdownContext(time_type, time_type)).is_empty
 
 
+class TestContract:
+    @pytest.mark.parametrize(
+        "contract",
+        [
+            LinkContract((Phase.ROW, Phase.CONTAINER)),
+            LinkContract((Phase.ROW,), may_emit_nothing=True),
+        ],
+    )
+    def test_per_sample_producers_can_neither_emit_nothing_nor_finish(self, rpm, contract):
+        # Presence rows and the finishing pass only exist in the ordered pass.
+        class _PerSample(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return contract
+
+        with pytest.raises(ValueError, match="need an ordered producer"):
+            _plan(rpm.resample(1e6), rules=[_PerSample()])
+
+    @pytest.mark.parametrize("shape", [Shape.POINTS, Shape.SCALAR])
+    def test_shape_without_a_codec_is_dropped(self, rpm, shape):
+        class _Emits(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL,), emits=shape)
+
+        assert _plan(rpm.resample(1e6), rules=[_Emits()]).is_empty
+
+    def test_phase_no_pass_runs_is_dropped(self, rpm):
+        class _Aggregates(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL, Phase.AGGREGATE))
+
+        assert _plan(rpm.resample(1e6), rules=[_Aggregates()]).is_empty
+
+
 class TestResultTypeCheck:
-    def test_misdeclared_result_type_is_dropped(self, rpm):
+    def test_misdeclared_shape_is_dropped(self, rpm):
+        # The node evaluates to a SampleSeries, not to what intervals decode into.
         class _IntervalsResample(ResamplePushdownRule):
-            def result_type(self, pushdown):
-                return Intervals
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL,), emits=Shape.INTERVALS)
 
         assert _plan(rpm.resample(1e6), rules=[_IntervalsResample()]).is_empty
 

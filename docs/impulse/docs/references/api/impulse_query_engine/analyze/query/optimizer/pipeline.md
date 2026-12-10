@@ -35,7 +35,7 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
 7. Rules ``emit`` the derived rows; the row-local steps of chained variants
    (`chain`) filter and map them, row by row.  Each
    variant of the producer gets its rows, tagged with its variant id.
-8. A chain's last link that is `chunk_local` runs its
+8. A chain's last link with a ``CHUNK`` phase (`Phase`) runs its
    hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 
 Windows never span more than a chunk of samples (or the chunk summaries of a
@@ -90,11 +90,40 @@ The rows a solve ships: raw rows (when *include_raw*) and all derived rows.
 
 **Returns**:
 
-`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus `VARIANT_COL`.  When a
-rule may emit nothing (`may_emit_nothing`),
-every channel shipping one of its variants also ships one row of
-`PRESENCE_VARIANT`.  Rules that finish
-(`finishes`) still need `finish_rows`.
+`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus `VARIANT_COL`.  Every
+channel shipping a variant that may emit nothing
+(`may_emit_nothing`) also ships one row of
+`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
+`finish_rows`.
+
+**Raises**:
+
+- `ValueError`: If the pipeline cannot compute a variant's chain (`computes`).
+
+#### runs
+
+```python
+def runs(links: Sequence[LinkContract]) -> bool
+```
+
+Whether the pipeline runs the phases of a chain's *links*, producer first, in this order.
+
+**Raises**:
+
+- `ValueError`: If a per-sample producer finishes or may emit nothing: presence rows and the
+  finishing pass need an ordered producer.
+
+#### computes
+
+```python
+def computes(chain: Sequence[Pushdown]) -> bool
+```
+
+Whether the pipeline computes *chain*, producer first, by its links' contracts.
+
+Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
+keep the series order, and the pipeline runs the links' phases in this order
+(`runs`, which raises for a per-sample producer that finishes or may emit nothing).
 
 ## SeriesPipeline
 
@@ -140,7 +169,7 @@ def finishing_rules(
         plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pushdown]]]
 ```
 
-The plan's rules with a finishing pass, with their variants.
+The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants.
 
 #### series\_order
 

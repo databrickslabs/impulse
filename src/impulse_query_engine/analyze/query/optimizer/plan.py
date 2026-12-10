@@ -14,6 +14,8 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesSelector,
 )
 
+from .codecs import codec_for
+from .contract import Shape
 from .pushdown import RAW_VARIANT, Pushdown, PushdownRule
 
 
@@ -23,12 +25,13 @@ class PushedNode:
 
     Pickled with the selections, so :attr:`node` and :attr:`selectors` (the selectors
     the rule computes from) are the objects inside them; the UDF finds the node by
-    identity.  :attr:`rule` names a built-in rule (:func:`~.query_optimizer.builtin_rules`).
+    identity.  :attr:`shape` is what the variant's rows are; its codec decodes them
+    (:func:`~.codecs.codec_for`).
     """
 
     node: TimeSeriesExpression
     variant: int
-    rule: str
+    shape: Shape
     selectors: tuple[TimeSeriesSelector, ...]
 
 
@@ -151,7 +154,7 @@ class PushdownPlan:
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
                 pushed_nodes.append(
-                    PushedNode(node, variant, pushdown.rule.name, (pushdown.selector,))
+                    PushedNode(node, variant, pushdown.contract.emits, (pushdown.selector,))
                 )
         return PushdownPlan(
             variant_ids=variant_ids,
@@ -221,7 +224,9 @@ class PushdownPlan:
             calculated channels (by output ``channel_id``) whose rows are the
             given variant's rows of the channel resolved for ``selector_id``.
             ``None`` unless every selection is a ``CalculatedChannel`` whose
-            whole expression is a pushdown emitting its result rows.
+            whole expression is a pushdown whose rows are the channel's rows
+            (:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
+            (:attr:`Pushdown.finishes`).
         """
         from impulse_query_engine.analyze.query.channels.calculated_channel import (
             CalculatedChannel,
@@ -235,7 +240,7 @@ class PushdownPlan:
             if not isinstance(selection, CalculatedChannel):
                 return None
             hit = self.variant_of(selection.expr)
-            if hit is None or not hit[0].rule.emits_result_rows(hit[0]):
+            if hit is None or not _has_channel_rows(hit[0]):
                 return None
             pushdown, variant = hit
             by_selector = targets.setdefault(variant, {})
@@ -256,12 +261,12 @@ class PushdownPlan:
         -------
         list or None
             ``(pushdown, variant)`` per selection, in order: each selection is a
-            pushed-down node as a whole whose rule builds its result in Spark
-            (:meth:`PushdownRule.has_native_value`).  ``None`` unless every selection
+            pushed-down node as a whole whose shape has a native value
+            (:attr:`~.codecs.ShapeCodec.native_value`).  ``None`` unless every selection
             is such a node.
         """
         hits = [self.variant_of(selection) for selection in selections]
-        if not hits or any(h is None or not h[0].rule.has_native_value(h[0]) for h in hits):
+        if not hits or any(h is None or not _has_native_value(h[0]) for h in hits):
             return None
         return hits
 
@@ -320,6 +325,19 @@ class PushdownPlan:
             f"variants [{variants}]; pushed selectors {sorted(self.pushed_selector_ids)}; "
             f"raw selectors {sorted(self.raw_selector_ids)}"
         )
+
+
+def _has_channel_rows(pushdown: Pushdown) -> bool:
+    """Whether *pushdown*'s rows are a calculated channel's rows as the pass ships them."""
+    codec = codec_for(pushdown.contract.emits)
+    # The native calculated-channel rows skip the finishing pass.
+    return codec is not None and codec.channel_rows and not pushdown.finishes
+
+
+def _has_native_value(pushdown: Pushdown) -> bool:
+    """Whether Spark builds the ``solve()`` value of *pushdown*'s shape."""
+    codec = codec_for(pushdown.contract.emits)
+    return codec is not None and codec.native_value is not None
 
 
 def _grouped(

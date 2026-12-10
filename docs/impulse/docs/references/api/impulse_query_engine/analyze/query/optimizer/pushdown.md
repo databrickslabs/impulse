@@ -19,8 +19,8 @@ Variant id of the unmodified (raw) channel data.
 
 #### PRESENCE\_VARIANT
 
-Variant id of the presence rows: one row per channel shipping a variant of a rule
-that may emit nothing (`PushdownRule.may_emit_nothing`), so that its container
+Variant id of the presence rows: one row per channel shipping a variant that may emit
+nothing (`may_emit_nothing`), so that its container
 still reaches the UDF.  No node reads these rows.
 
 #### FACTOR\_COL
@@ -102,8 +102,8 @@ Expression nodes overload ``==``, so pushdowns compare by identity; use
 A pushdown reads the samples of its channel, possibly absorbing pushed
 operands into that pass, or computes on the results of other pushdowns, its
 sources (`sources`).  The pipeline computes chains (`chain`): a
-producer reading the samples, and above it links with a row-local step
-(`PushdownRule.step_keep`, `PushdownRule.step_row`).
+producer reading the samples, and above it links computing on its rows.  Each link
+declares its phases and shapes (`contract`).
 
 **Arguments**:
 
@@ -113,6 +113,22 @@ producer reading the samples, and above it links with a row-local step
 - `consumed` (`tuple of TimeSeriesSelector`): Every selector occurrence inside the subtree (its ``get_selectors()``).
 - `sources` (`tuple of Pushdown`): The pushdowns whose results this one computes on; empty when it reads the
   channel's samples.  *selector* is the channel whose rows ship the result.
+
+#### contract
+
+```python
+def contract() -> LinkContract
+```
+
+What the pushdown declares as a link (`PushdownRule.contract`).
+
+#### finishes
+
+```python
+def finishes() -> bool
+```
+
+Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase).
 
 #### variant\_key
 
@@ -171,9 +187,9 @@ def series_input(
 
 The series an operand classified as *classified* gives a rule, or ``None``.
 
-A channel is read as its samples; a pushdown whose derived rows are its result's
-samples (`PushdownRule.emits_result_rows`) is read as the source of a chain.
-Other operands are not series a rule can compute on in Spark.
+A channel is read as its samples; a pushdown emitting samples
+(`emits`) is read as the source of a chain.  Other
+operands are not series a rule can compute on in Spark.
 
 ## PushdownRule
 
@@ -183,35 +199,34 @@ class PushdownRule(abc.ABC)
 
 Recognizes a subtree and computes it in Spark ahead of the pandas UDF.
 
-Planning and decoding run in Python: `match` recognizes a node on the
-driver from its operands' classification; `decode` builds, in the UDF,
-the object the subtree evaluates to from its variant's derived rows.  The
-result must equal evaluating the subtree in pandas on the same channel data.
-Only built-in rules can be decoded in the UDF (`builtin_rules`).
+`match` recognizes a node on the driver from its operands' classification.
+The result must equal evaluating the subtree in pandas on the same channel data.
 
-The Spark side is a set of hooks returning columns, evaluated by the shared
-pushdown pipeline (`.pipeline`) for the samples of the rule's variants,
-one series (channel and variant) at a time, with a `SeriesContext`:
+Each pushdown declares its contract (`contract`): the phases it runs in, the
+shapes of the rows it reads and emits, and whether it keeps their order.  The
+shared pushdown pipeline (`.pipeline`) runs one hook family of the rule per
+phase (`Phase`); every hook returns columns:
 
-1. `row_columns` per sample;
-2. `keep` selects the samples that go on;
-3. `kept_columns` per kept sample;
-4. `emit` the derived rows of a kept sample.
+* ``CHANNEL``, and ``ROW`` of a chain's first link: the sample hooks, for the
+  samples of one series (channel and producer) at a time, with a
+  `SeriesContext`: `row_columns` per sample, `keep` selects the
+  samples that go on, `kept_columns` per kept sample, `emit` the derived
+  rows of a kept sample.  ``CHANNEL`` sees the series in order, ``ROW`` one sample.
+* ``ROW`` on a source: the step, `step_keep` and `step_row`, each seeing
+  one derived row of the source, in the source's pass (e.g. a comparison of a
+  resampled channel).
+* ``CHUNK``: the sample hooks once more, on the stepped rows of each chunk in series
+  order; they may only see the sample's chunk (the in-chunk window,
+  `first_in_chunk`, the neighbours inside the
+  chunk), and the result must not depend on where chunk edges fall.  The rows they
+  leave must be rows the ``CONTAINER`` phase completes to the same result.
+* ``CONTAINER``: the finishing hooks, over all derived rows of a series in order,
+  once they are grouped by container (`finish_rows`, with a
+  `RowsContext`): `finish_columns` per derived row, `finish_keep`
+  selects the rows that are shipped, `finish_row` the shipped row.
 
-A rule that sets `finishes` also gets a second pass over its derived
-rows, all of a series in order, once they are grouped by container
-(`finish_rows`, with a `RowsContext`):
-
-5. `finish_columns` per derived row;
-6. `finish_keep` selects the rows that are shipped;
-7. `finish_row` the shipped row.
-
-A rule with a row-local step (`has_step`: `step_keep` and
-`step_row`, each seeing one row) can also compute on the derived rows of
-another pushdown (its source), in the source's pass: e.g. a comparison of a
-resampled channel.  A finishing rule whose ordered hooks only see the chunk
-(`chunk_local`) then also runs them on the stepped rows, chunk by chunk,
-so that fewer rows reach its finishing pass.
+How the result leaves Spark depends only on the shape the pushdown emits
+(`.codecs`), so any rule's result can be decoded in the UDF.
 
 Rules never handle DataFrames, so every rule shares the pipeline's reads and
 shuffles.  Derived rows have the channel-data shape
@@ -221,36 +236,6 @@ shuffles.  Derived rows have the channel-data shape
 
 Unique rule name, part of every `Pushdown.variant_key`; lowercase
 letters, digits and single underscores (see `check_name`).
-
-#### ordered
-
-Whether the rule needs its series in order (neighbours, runs, series
-facts).  Per-sample rules set ``False`` and skip the series scan.
-
-#### may\_emit\_nothing
-
-Whether a series may emit no derived rows although it has samples (e.g. a
-comparison that never holds).  The pipeline then ships a presence row per
-channel (`PRESENCE_VARIANT`), so the container still reaches the UDF.
-Only ordered rules may set it (checked by `QueryOptimizer`).
-
-#### finishes
-
-Whether the rule has the finishing pass (`finish_columns`,
-`finish_keep`, `finish_row`).  Only ordered rules can finish (checked
-by `QueryOptimizer`).
-
-#### chunk\_local
-
-Whether the rule's ordered hooks only see the sample's chunk: the in-chunk
-window, `first_in_chunk`, and the neighbours of
-samples inside their chunk.  As the last link of a chain, the rule then also
-runs them chunk by chunk on the rows its step leaves, which must be
-rows its finishing pass completes to the same result: they ship fewer rows.
-The result must not depend on where chunk edges fall, and the source must
-emit its rows in series order (resample does): each chunk then holds
-consecutive rows.  Only finishing rules can set it (checked by
-the `QueryOptimizer`).
 
 #### match
 
@@ -265,12 +250,20 @@ any operand of *node*.  A pushdown reading the channel's samples sets no
 ``sources``; when it absorbs a pushed operand into that pass, its
 ``consumed`` includes the operand's and `supports` covers both.  A
 pushdown computing on a pushed operand's result lists it in ``sources``;
-the pipeline computes it when the rule has a step (`has_step`; a
-chain, see the pushdown's `Pushdown.chain`).  Every link's `supports`
+the pipeline computes it when it runs the phases of the chain's links
+(`Pushdown.chain`, `contract`).  Every link's `supports`
 must hold.
 
 Purely syntactic and driver-only: checks of the channel data belong in
 `supports`.
+
+#### contract
+
+```python
+def contract(pushdown: Pushdown) -> LinkContract
+```
+
+The phases *pushdown* runs in, the shapes it reads and emits, and its row order.
 
 #### supports
 
@@ -279,14 +272,6 @@ def supports(pushdown: Pushdown, context: PushdownContext) -> bool
 ```
 
 Whether *pushdown* can run on channel data described by *context*.
-
-#### result\_type
-
-```python
-def result_type(pushdown: Pushdown) -> type
-```
-
-Core-model class `decode` returns for *pushdown*.
 
 #### needs\_factor
 
@@ -298,7 +283,7 @@ Whether *pushdown* computes on unit-converted values in Spark.
 
 The pipeline then provides the channel's conversion factor, and
 `SeriesContext.converted_value` applies it like the UDF's cache does.
-Rules returning ``False`` see raw values; their `decode` converts.
+Rules returning ``False`` see raw values; the UDF's cache converts.
 
 #### runs
 
@@ -366,34 +351,6 @@ The shipped row: one `ELEMENT_TYPE` struct.
 Times left out keep the row's own ``tstart`` / ``tend``; the value is the
 element's.
 
-#### has\_step
-
-```python
-def has_step(pushdown: Pushdown) -> bool
-```
-
-Whether *pushdown* can run as a row-local step on its source's rows.
-
-The step is `step_keep`, then `step_row` on the rows it keeps.
-It is unary and row-local: it sees one derived row of one series at a time,
-never other rows or channels.  The pipeline applies the steps of a chain
-(`Pushdown.chain`) to the rows its producer emits, in the same pass; a
-finishing link (the outermost only) then finishes the stepped rows.
-
-#### emits\_in\_order
-
-```python
-def emits_in_order(pushdown: Pushdown) -> bool
-```
-
-Whether *pushdown*'s rows keep the series order, chunk by chunk.
-
-As a producer: the rows its samples emit follow each other in series order,
-and the rows of a chunk precede those of the next.  As a step: it keeps the
-order of the rows it is given.  A chunk-local last link
-(`chunk_local`) needs every link below it to keep the order, as it
-joins the rows of each chunk.  Default ``False``.
-
 #### step\_keep
 
 ```python
@@ -404,7 +361,7 @@ Whether the step of *pushdown* keeps a derived *row* of its source.
 
 **Arguments**:
 
-- `pushdown` (`Pushdown`): A pushdown for which `has_step` holds.
+- `pushdown` (`Pushdown`): A pushdown with a ``ROW`` phase on a source.
 - `row` (`Sample`): The row's times and value as double.  The value is as the producer emits
   it, before the alias conversion, which `StepContext.converted`
   applies.
@@ -439,58 +396,4 @@ The derived rows of a kept sample.
 `Column`: An array of `ELEMENT_TYPE` structs built with
 `SeriesContext.element`; empty or null emits nothing.  Times
 left out keep the sample's own ``tstart`` / ``tend``.
-
-#### decode
-
-```python
-def decode(pushed: PushedNode, cache: TimeSeriesCache) -> Any
-```
-
-Build a pushed-down node's result in the UDF from its variant's derived rows.
-
-``selector.build(cache, variant=pushed.variant)`` loads them like raw rows.  Only
-called when each selector's channel has derived rows in the container; otherwise
-the node is evaluated normally.
-
-#### emits\_result\_rows
-
-```python
-def emits_result_rows(pushdown: Pushdown) -> bool
-```
-
-Whether *pushdown*'s derived rows are its result's samples as they are.
-
-``True`` only if `decode` returns them unchanged as a `SampleSeries`
-(apart from the alias conversion factor).  Calculated channels that are such a
-pushdown as a whole are then emitted from Spark, without `decode`.
-
-#### has\_native\_value
-
-```python
-def has_native_value(pushdown: Pushdown) -> bool
-```
-
-Whether `native_value` can produce *pushdown*'s ``solve()`` result in Spark.
-
-A solve whose every selection is such a pushdown as a whole runs without
-the pandas UDF.
-
-#### native\_value
-
-```python
-def native_value(pushdown: Pushdown, rows: Column) -> Column
-```
-
-*pushdown*'s ``solve()`` result for one container, built in Spark.
-
-**Arguments**:
-
-- `pushdown` (`Pushdown`): A pushdown for which `has_native_value` holds.
-- `rows` (`Column`): The series' shipped rows: an array of `ELEMENT_TYPE`
-  structs in series order; empty when the container has none.
-
-**Returns**:
-
-`Column`: The value the UDF would emit for the selection, NaN encoded as the UDF's
-Arrow output encodes it.
 

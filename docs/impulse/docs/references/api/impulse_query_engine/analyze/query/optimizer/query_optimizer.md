@@ -13,14 +13,6 @@ def default_rules() -> tuple[PushdownRule, ...]
 
 All built-in pushdown rules.
 
-#### builtin\_rules
-
-```python
-def builtin_rules() -> Mapping[str, PushdownRule]
-```
-
-The built-in rules by name; the UDF resolves `PushedNode.rule` here.
-
 ## QueryOptimizer
 
 ```python
@@ -61,4 +53,8 @@ Build the pushdown plan for the *selections* of one solve call.
 **Returns**:
 
 `PushdownPlan`: The plan; empty when nothing can be pushed down.
+
+**Raises**:
+
+- `ValueError`: If a per-sample producer finishes or may emit nothing (`runs`).
 

@@ -5,9 +5,7 @@ from __future__ import annotations
 import math
 import operator
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 
-import numpy as np
 import pyspark.sql.functions as F
 from pyspark.sql import Column, Window
 
@@ -16,9 +14,9 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
     TimeSeriesOp,
 )
-from impulse_query_engine.model.series.intervals import Intervals
 
-from .context import RowsContext, Sample, SeriesContext, StepContext, nan_to_null
+from .context import RowsContext, Sample, SeriesContext, StepContext
+from .contract import LinkContract, Phase, Shape
 from .pushdown import (
     VALUE_TYPES,
     Operand,
@@ -28,11 +26,6 @@ from .pushdown import (
     real_scalar,
     series_input,
 )
-
-if TYPE_CHECKING:
-    from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
-
-    from .plan import PushedNode
 
 _OP, _THRESHOLD, _ALIAS = "op", "threshold", "alias"
 #: The comparisons by parameter name; ``ne`` treats NaN differently (see ``_holds``).
@@ -47,6 +40,17 @@ _OPS = {
 _OP_NAMES = {fn: name for name, fn in _OPS.items()}
 #: ``scalar op x`` as the same comparison with the series first.
 _FLIPPED = {"gt": "lt", "ge": "le", "lt": "gt", "le": "ge", "eq": "eq", "ne": "ne"}
+
+
+def _contract(*phases: Phase) -> LinkContract:
+    # Pieces end at their last sample and the step only drops rows: the order is kept.
+    return LinkContract(phases, emits=Shape.INTERVALS, keeps_order=True, may_emit_nothing=True)
+
+
+#: On a channel: the pieces in the chunk pass, then the merge.
+_ON_CHANNEL = _contract(Phase.CHANNEL, Phase.CONTAINER)
+#: On a source's rows: the selection, the pieces chunk by chunk, then the merge.
+_ON_SOURCE = _contract(Phase.ROW, Phase.CHUNK, Phase.CONTAINER)
 
 
 class ConditionPushdownRule(PushdownRule):
@@ -75,8 +79,10 @@ class ConditionPushdownRule(PushdownRule):
 
     On a pushdown, the comparison runs on the rows its source emits, in the
     source's pass: a row-local step (:meth:`step_keep`) keeps the rows where it holds, and the
-    pieces are then built from those rows chunk by chunk (:attr:`chunk_local`), as
-    from samples.  The source's limits apply as well.
+    pieces are then built from those rows chunk by chunk, as from samples (the pieces
+    only join samples within their chunk).  The source's limits apply as well.
+
+    The derived rows are the merged intervals.
 
     Exact unless two selected samples share a ``tstart``: Spark orders them by
     ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'
@@ -84,10 +90,6 @@ class ConditionPushdownRule(PushdownRule):
     """
 
     name = "condition"
-    may_emit_nothing = True
-    finishes = True
-    # The pieces only join samples within their chunk.
-    chunk_local = True
 
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
         comparison = _comparison(node)
@@ -111,11 +113,11 @@ class ConditionPushdownRule(PushdownRule):
             sources=source.sources,
         )
 
+    def contract(self, pushdown: Pushdown) -> LinkContract:
+        return _ON_SOURCE if pushdown.sources else _ON_CHANNEL
+
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
         return context.numeric_times and isinstance(context.value_type, VALUE_TYPES)
-
-    def result_type(self, pushdown: Pushdown) -> type:
-        return Intervals
 
     def needs_factor(self, pushdown: Pushdown) -> bool:
         return dict(pushdown.params)[_ALIAS]
@@ -157,9 +159,6 @@ class ConditionPushdownRule(PushdownRule):
 
     # --- on a source's rows -----------------------------------------------------------
 
-    def has_step(self, pushdown: Pushdown) -> bool:
-        return True
-
     def step_keep(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
         # The rows where the comparison holds; the pieces pass joins them chunk by chunk.
         return _holds(pushdown, ctx.converted(row.value))
@@ -191,32 +190,6 @@ class ConditionPushdownRule(PushdownRule):
 
     def finish_row(self, ctx: RowsContext) -> Column:
         return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
-
-    # --- results ---------------------------------------------------------------------
-
-    def decode(self, pushed: PushedNode, cache: TimeSeriesCache) -> Intervals:
-        # The derived rows are the merged intervals.
-        (selector,) = pushed.selectors
-        rows = selector.build(cache, variant=pushed.variant)
-        order = np.lexsort((rows.tends, rows.tstarts))
-        return Intervals(rows.tstarts[order], rows.tends[order])
-
-    def emits_result_rows(self, pushdown: Pushdown) -> bool:
-        # Intervals, not samples.
-        return False
-
-    def emits_in_order(self, pushdown: Pushdown) -> bool:
-        # Pieces end at their last sample; the step only drops rows.
-        return True
-
-    def has_native_value(self, pushdown: Pushdown) -> bool:
-        return True
-
-    def native_value(self, pushdown: Pushdown, rows: Column) -> Column:
-        # Intervals.get_data(), with NaN as the UDF's Arrow output encodes it: null.
-        return F.transform(
-            rows, lambda r: F.array(nan_to_null(r["tstart"]), nan_to_null(r["tend"]))
-        )
 
 
 def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, float] | None:

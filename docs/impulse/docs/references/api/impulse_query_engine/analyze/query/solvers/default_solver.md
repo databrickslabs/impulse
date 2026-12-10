@@ -312,8 +312,8 @@ the source to the target unit on the fly.
 
 **Notes**:
 
-When every selection is a pushdown as a whole whose rule builds its result in
-Spark (see `PushdownPlan.native_selections`), e.g. ``(rpm > 5000)``, the
+When every selection is a pushdown as a whole whose shape has a native value
+(see `PushdownPlan.native_selections`), e.g. ``(rpm > 5000)``, the
 result is computed in Spark from the derived rows and no pandas UDF runs.
 
 #### attach\_container\_metadata

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pyspark.sql.functions as F
 import pyspark.sql.types as T
@@ -17,18 +17,15 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesSelector,
 )
 
-from impulse_query_engine.model.series.sample_series import SampleSeries
-
 from .context import SeriesContext
+from .contract import LinkContract, Phase
 from .pushdown import Operand, Pushdown, PushdownContext, PushdownRule, real_scalar
-
-if TYPE_CHECKING:
-    from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
-
-    from .plan import PushedNode
 
 _RATE = "sample_rate"
 _DEFAULT_RATE = 1.0
+#: A kept sample emits its bucket's grid points, which follow the previous bucket's;
+#: unless intervals overlap, where the resample is not exact anyway.
+_CONTRACT = LinkContract((Phase.CHANNEL,), keeps_order=True)
 
 
 class ResamplePushdownRule(PushdownRule):
@@ -51,9 +48,10 @@ class ResamplePushdownRule(PushdownRule):
     fractional grids (e.g. seconds-as-double with a rate of ``0.1``); integral
     grids are exact.
 
-    A bare resample selection has no native ``solve()`` value: ``solve()`` returns a
-    series as a serialized ``SampleSeries``, which only the UDF produces.  Calculated
-    channels that are a resample are emitted from Spark (:meth:`emits_result_rows`).
+    The derived rows are the resampled samples.  A bare resample selection has no
+    native ``solve()`` value: ``solve()`` returns a series as a serialized
+    ``SampleSeries``, which only the UDF produces.  Calculated channels that are a
+    resample are emitted from Spark.
     """
 
     name = "resample"
@@ -78,6 +76,9 @@ class ResamplePushdownRule(PushdownRule):
         return Pushdown(
             rule=self, selector=selector, params=((_RATE, rate),), consumed=(selector,)
         )
+
+    def contract(self, pushdown: Pushdown) -> LinkContract:
+        return _CONTRACT
 
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
         if not context.numeric_times:
@@ -135,21 +136,6 @@ class ResamplePushdownRule(PushdownRule):
         return F.when(~ctx.col("resampled"), F.array(ctx.element(value=ctx.value))).when(
             c_stop > c, points
         )
-
-    def decode(self, pushed: PushedNode, cache: TimeSeriesCache) -> SampleSeries:
-        # One channel: the selector the rule matched. Its derived rows are the resampled
-        # samples.
-        (selector,) = pushed.selectors
-        return selector.build(cache, variant=pushed.variant)
-
-    def emits_result_rows(self, pushdown: Pushdown) -> bool:
-        # The derived rows are the resampled samples, as decode loads them.
-        return True
-
-    def emits_in_order(self, pushdown: Pushdown) -> bool:
-        # A kept sample emits its bucket's grid points, which follow the previous
-        # bucket's; unless intervals overlap, where the resample is not exact anyway.
-        return True
 
 
 def _next_in_block(ctx: SeriesContext) -> Column:

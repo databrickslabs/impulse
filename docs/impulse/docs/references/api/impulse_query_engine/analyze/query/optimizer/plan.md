@@ -15,7 +15,8 @@ A pushed-down node as the UDF receives it.
 
 Pickled with the selections, so `node` and `selectors` (the selectors
 the rule computes from) are the objects inside them; the UDF finds the node by
-identity.  `rule` names a built-in rule (`builtin_rules`).
+identity.  `shape` is what the variant's rows are; its codec decodes them
+(`codec_for`).
 
 ## ProducerGroup
 
@@ -171,7 +172,9 @@ Sources of calculated channels that are pushed down as a whole.
 calculated channels (by output ``channel_id``) whose rows are the
 given variant's rows of the channel resolved for ``selector_id``.
 ``None`` unless every selection is a ``CalculatedChannel`` whose
-whole expression is a pushdown emitting its result rows.
+whole expression is a pushdown whose rows are the channel's rows
+(`channel_rows`) without the finishing pass
+(`Pushdown.finishes`).
 
 #### native\_selections
 
@@ -189,8 +192,8 @@ The pushdowns computing the selections of a ``solve`` call, if Spark can produce
 **Returns**:
 
 `list or None`: ``(pushdown, variant)`` per selection, in order: each selection is a
-pushed-down node as a whole whose rule builds its result in Spark
-(`PushdownRule.has_native_value`).  ``None`` unless every selection
+pushed-down node as a whole whose shape has a native value
+(`native_value`).  ``None`` unless every selection
 is such a node.
 
 #### channel\_variants
