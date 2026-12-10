@@ -104,3 +104,45 @@ Get a dictionary representation of the histogram aggregation.
 
 `dict`: Dictionary containing histogram aggregation metadata.
 
+## HistogramDistance
+
+```python
+class HistogramDistance(HistogramCustomWeights)
+```
+
+Class representing a histogram weighted by distance in a report.
+
+The weights are the differences of consecutive ``weights_expr`` values (the ``diff``
+math function), typically representing distance.
+
+
+#### \_\_init\_\_
+
+```python
+def __init__(name,
+             base_expr,
+             weights_expr,
+             bins,
+             event=None,
+             desc=None,
+             channel_name=None,
+             weights_channel_name=None,
+             values_unit=None,
+             bins_unit=None)
+```
+
+Initialize a HistogramDistance object.
+
+**Arguments**:
+
+- `name` (`str`): Name of the distance histogram aggregation.
+- `base_expr` (`TimeSeriesExpression`): Base time series expression to compute the histogram from.
+- `weights_expr` (`TimeSeriesExpression`): Time series expression whose consecutive differences are the weights.
+- `bins` (`list of float`): List of bin edges for the histogram.
+- `event` (`Event`): Optional event to filter the base expression.
+- `desc` (`str`): Description of the histogram.
+- `channel_name` (`str`): Name of the signal associated with the histogram.
+- `weights_channel_name` (`str`): Name of the weights signal associated with the histogram.
+- `values_unit` (`str`): Unit of the histogram values.
+- `bins_unit` (`str`): Unit of the histogram bins.
+

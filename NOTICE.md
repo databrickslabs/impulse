@@ -136,21 +136,21 @@ Full license text: [https://opensource.org/licenses/MIT](https://opensource.org/
 | urllib3 | 2.8.0 | Python | runtime | Andrey Petrov <andrey.petrov@shazow.net> | [https://github.com/urllib3/urllib3/blob/main/CHANGES.rst](https://github.com/urllib3/urllib3/blob/main/CHANGES.rst) |
 | virtualenv | 21.15.13 | Python | dev | _see upstream_ | [https://github.com/pypa/virtualenv](https://github.com/pypa/virtualenv) |
 | zipp | 3.23.1 | Python | runtime | "Jason R. Coombs" <jaraco@jaraco.com> | [https://github.com/jaraco/zipp](https://github.com/jaraco/zipp) |
-| @docusaurus/core | 3.9.2 | npm | runtime | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
-| @docusaurus/module-type-aliases | 3.9.2 | npm | dev | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
-| @docusaurus/preset-classic | 3.9.2 | npm | runtime | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
-| @docusaurus/theme-mermaid | 3.9.2 | npm | runtime | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
-| @docusaurus/tsconfig | 3.9.2 | npm | dev | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
-| @docusaurus/types | 3.9.2 | npm | dev | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
+| @docusaurus/core | 3.10.2 | npm | runtime | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
+| @docusaurus/module-type-aliases | 3.10.2 | npm | dev | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
+| @docusaurus/preset-classic | 3.10.2 | npm | runtime | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
+| @docusaurus/theme-mermaid | 3.10.2 | npm | runtime | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
+| @docusaurus/tsconfig | 3.10.2 | npm | dev | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
+| @docusaurus/types | 3.10.2 | npm | dev | _see upstream_ | [https://github.com/facebook/docusaurus](https://github.com/facebook/docusaurus) |
 | @mdx-js/react | 3.1.1 | npm | runtime | John Otander | [https://github.com/mdx-js/mdx](https://github.com/mdx-js/mdx) |
-| @tailwindcss/typography | 0.5.19 | npm | dev | _see upstream_ | [https://github.com/tailwindlabs/tailwindcss-typography](https://github.com/tailwindlabs/tailwindcss-typography) |
+| @tailwindcss/typography | 0.5.20 | npm | dev | _see upstream_ | [https://github.com/tailwindlabs/tailwindcss-typography](https://github.com/tailwindlabs/tailwindcss-typography) |
 | autoprefixer | 10.4.24 | npm | dev | Andrey Sitnik | [https://github.com/postcss/autoprefixer](https://github.com/postcss/autoprefixer) |
 | clsx | 2.1.1 | npm | runtime | Luke Edwards | [https://github.com/lukeed/clsx](https://github.com/lukeed/clsx) |
 | docusaurus-lunr-search | 3.6.1 | npm | runtime | Praveen N | [https://github.com/lelouch77/docusaurus-lunr-search](https://github.com/lelouch77/docusaurus-lunr-search) |
-| postcss | 8.5.6 | npm | dev | Andrey Sitnik | [https://github.com/postcss/postcss](https://github.com/postcss/postcss) |
+| postcss | 8.5.33 | npm | dev | Andrey Sitnik | [https://github.com/postcss/postcss](https://github.com/postcss/postcss) |
 | prism-react-renderer | 2.4.1 | npm | runtime | _see upstream_ | [https://github.com/FormidableLabs/prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer) |
-| react | 19.2.4 | npm | runtime | _see upstream_ | [https://github.com/facebook/react](https://github.com/facebook/react) |
-| react-dom | 19.2.4 | npm | runtime | _see upstream_ | [https://github.com/facebook/react](https://github.com/facebook/react) |
+| react | 19.2.6 | npm | runtime | _see upstream_ | [https://github.com/facebook/react](https://github.com/facebook/react) |
+| react-dom | 19.2.6 | npm | runtime | _see upstream_ | [https://github.com/facebook/react](https://github.com/facebook/react) |
 | tailwindcss | 3.4.19 | npm | dev | _see upstream_ | [https://github.com/tailwindlabs/tailwindcss.git#v3](https://github.com/tailwindlabs/tailwindcss.git#v3) |
 
 ---

@@ -32,6 +32,14 @@
                 },
                 {
                   "items": [
+                    "references/api/impulse_query_engine/analyze/query/events/sequence_of_events_expression",
+                    "references/api/impulse_query_engine/analyze/query/events/time_window_expression"
+                  ],
+                  "label": "impulse_query_engine.analyze.query.events",
+                  "type": "category"
+                },
+                {
+                  "items": [
                     "references/api/impulse_query_engine/analyze/query/optimizer/codecs",
                     "references/api/impulse_query_engine/analyze/query/optimizer/condition_rule",
                     "references/api/impulse_query_engine/analyze/query/optimizer/context",
@@ -89,6 +97,7 @@
           "items": [
             "references/api/impulse_reporting/aggregations/histogram",
             "references/api/impulse_reporting/aggregations/histogram2d",
+            "references/api/impulse_reporting/aggregations/point_value_aggregator",
             "references/api/impulse_reporting/aggregations/stats_aggregator"
           ],
           "label": "impulse_reporting.aggregations",
@@ -120,7 +129,9 @@
         {
           "items": [
             "references/api/impulse_reporting/events/basic_event",
+            "references/api/impulse_reporting/events/container_boundary_event",
             "references/api/impulse_reporting/events/container_event",
+            "references/api/impulse_reporting/events/points_in_time_event",
             "references/api/impulse_reporting/events/sequence_of_events",
             "references/api/impulse_reporting/events/time_window_event"
           ],
