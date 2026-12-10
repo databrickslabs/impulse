@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">impulse_reporting.events.points_in_time_event | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/events/points_in_time_event"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="impulse_reporting.events.points_in_time_event | Impulse"><meta data-rh="true" name="description" content="PointsInTimeEvent"><meta data-rh="true" property="og:description" content="PointsInTimeEvent"><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/events/points_in_time_event"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/events/points_in_time_event" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/events/points_in_time_event" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Api","item":"https://databrickslabs.github.io/impulse/docs/references/api"},{"@type":"ListItem","position":3,"name":"points_in_time_event","item":"https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/events/points_in_time_event"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.70667466.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.c4b9212d.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.024ea288.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.99805160.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -25,9 +25,9 @@ expects an <code>Intervals</code> expression); a typical expression is <code>cha
 <li class=""><code>name</code> (<code>str</code>): Name of the event.</li>
 <li class=""><code>expr</code> (<code>TimeSeriesExpression</code>): Time series expression for the event. Must evaluate to a <code>PointsInTime</code>
 (e.g. <code>channel.rising_edges()</code>).</li>
-<li class=""><code>desc</code> (<code>str</code>): Description of the event.</li>
-<li class=""><code>required_channels</code> (<code>list of str</code>): List of required channels for the event.</li>
-<li class=""><code>attributes</code> (<code>Mapping[str, str]</code>): Key-value metadata for the event (e.g. limit_type, limit_direction).</li>
+<li class=""><code>desc</code> (<code>str, optional</code>): Description of the event.</li>
+<li class=""><code>required_channels</code> (<code>list of str, optional</code>): List of required channels for the event.</li>
+<li class=""><code>attributes</code> (<code>Mapping[str, str], optional</code>): Key-value metadata for the event (e.g. limit_type, limit_direction).</li>
 </ul>
 <p><strong>Raises</strong>:</p>
 <ul>
@@ -77,10 +77,10 @@ deliberately omitted (it would drop every point).</p>
 <ul>
 <li class=""><code>spark</code> (<code>SparkSession</code>): Spark session for data processing.</li>
 <li class=""><code>events</code> (<code>list of PointsInTimeEvent</code>): List of PointsInTimeEvent objects to process.</li>
-<li class=""><code>solved_df</code> (<code>DataFrame</code>): Pre-solved wide DataFrame from centralized batch solve. Required.</li>
-<li class=""><code>query</code> (<code>QueryBuilder</code>): Query builder (unused, kept for interface compatibility).</li>
-<li class=""><code>solver</code> (<code>QuerySolver</code>): Query solver (unused, kept for interface compatibility).</li>
-<li class=""><code>pre_filtered_containers_df</code> (<code>DataFrame</code>): Pre-filtered containers for incremental processing.</li>
+<li class=""><code>solved_df</code> (<code>DataFrame, optional</code>): Pre-solved wide DataFrame from centralized batch solve. Required.</li>
+<li class=""><code>query</code> (<code>QueryBuilder, optional</code>): Query builder (unused, kept for interface compatibility).</li>
+<li class=""><code>solver</code> (<code>QuerySolver, optional</code>): Query solver (unused, kept for interface compatibility).</li>
+<li class=""><code>pre_filtered_containers_df</code> (<code>DataFrame, optional</code>): Pre-filtered containers for incremental processing.</li>
 </ul>
 <p><strong>Returns</strong>:</p>
 <p><code>DataFrame</code>: Spark DataFrame containing event instance facts.</p>

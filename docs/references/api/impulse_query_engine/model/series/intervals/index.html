@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">impulse_query_engine.model.series.intervals | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/api/impulse_query_engine/model/series/intervals"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="impulse_query_engine.model.series.intervals | Impulse"><meta data-rh="true" name="description" content="Intervals class implementation"><meta data-rh="true" property="og:description" content="Intervals class implementation"><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_query_engine/model/series/intervals"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_query_engine/model/series/intervals" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_query_engine/model/series/intervals" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Api","item":"https://databrickslabs.github.io/impulse/docs/references/api"},{"@type":"ListItem","position":3,"name":"intervals","item":"https://databrickslabs.github.io/impulse/docs/references/api/impulse_query_engine/model/series/intervals"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.70667466.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.c4b9212d.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.024ea288.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.99805160.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -21,8 +21,8 @@
 <ul>
 <li class=""><code>tstarts</code> (<code>numpy.ndarray or array-like</code>): Array of interval start times.</li>
 <li class=""><code>tends</code> (<code>numpy.ndarray or array-like</code>): Array of interval end times.</li>
-<li class=""><code>merge_overlaps</code> (<code>bool</code>): If True, merge overlapping and consecutive intervals (default is False).</li>
-<li class=""><code>del_last_empty</code> (<code>bool</code>): If True, remove empty intervals at the end (default is False).</li>
+<li class=""><code>merge_overlaps</code> (<code>bool, optional</code>): If True, merge overlapping and consecutive intervals (default is False).</li>
+<li class=""><code>del_last_empty</code> (<code>bool, optional</code>): If True, remove empty intervals at the end (default is False).</li>
 </ul>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="dtype">dtype<a href="#dtype" class="hash-link" aria-label="Direct link to dtype" title="Direct link to dtype" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">dtype</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
@@ -39,7 +39,7 @@
 <p>Merge overlapping and consecutive intervals together.</p>
 <p><strong>Arguments</strong>:</p>
 <ul>
-<li class=""><code>inplace</code> (<code>bool</code>): If True, modifies the current object in place (default is False).</li>
+<li class=""><code>inplace</code> (<code>bool, optional</code>): If True, modifies the current object in place (default is False).</li>
 </ul>
 <p><strong>Returns</strong>:</p>
 <p><code>Intervals</code>: Intervals object with merged intervals.</p>
@@ -50,35 +50,35 @@
 <ul>
 <li class=""><code>d</code> (<code>float</code>): Maximum gap (in time units) between consecutive intervals to merge.</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>Intervals</code>: New Intervals object with close intervals merged.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If d is negative.</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>Intervals</code>: New Intervals object with close intervals merged.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="debounce">debounce<a href="#debounce" class="hash-link" aria-label="Direct link to debounce" title="Direct link to debounce" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">debounce</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">d</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">float</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> Intervals</span><br></span></code></pre></div></div>
-<p>Keep intervals only after the signal state has sustained for at least d</p>
-<p>time units (debounce / sustaining semantics).</p>
+<p>Keep intervals only after the signal state has sustained for at least d
+time units (debounce / sustaining semantics).</p>
 <p>Short intervals (duration &lt; d) that follow a confirmed event within
 debounce tolerance are absorbed into that event.  Short intervals that
 are isolated (no confirmed event yet, or gap from the last confirmed end
 is &gt;= d) are discarded.  Long intervals (duration &gt;= d) always start or
 extend a confirmed event.</p>
 <p>The difference from <code>merge_intervals</code> and <code>filter</code> is best shown
-with an example.  Consider <code>d = 3</code> (signal must sustain 3 units)::</p>
+with an example.  Consider <code>d = 3</code> (signal must sustain 3 units):</p>
 <div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">original signal:    ________--__--__---------------____-____----__----__--__---</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">merge_intervals(3): ________-----------------------____-____------------------- (3 events)</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">filter(3):          ________________---------------_________----__----______--- (4 events)</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">debounce(3):        ________________---------------_________------------------- (2 events)</span><br></span></code></pre></div></div>
 <p><strong>Arguments</strong>:</p>
 <ul>
 <li class=""><code>d</code> (<code>float</code>): Debounce threshold in time units.  The signal must sustain for at
 least this long to be recognised as a valid event.</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>Intervals</code>: New Intervals object with debounced intervals.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If d is negative.</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>Intervals</code>: New Intervals object with debounced intervals.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="filter">filter<a href="#filter" class="hash-link" aria-label="Direct link to filter" title="Direct link to filter" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">filter</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">d</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">float</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> Intervals</span><br></span></code></pre></div></div>
 <p>Remove intervals whose duration is strictly less than d time units.</p>
@@ -86,12 +86,12 @@ least this long to be recognised as a valid event.</li>
 <ul>
 <li class=""><code>d</code> (<code>float</code>): Minimum duration (in time units) for an interval to be kept.</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>Intervals</code>: New Intervals object with short intervals removed.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If d is negative.</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>Intervals</code>: New Intervals object with short intervals removed.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="starts">starts<a href="#starts" class="hash-link" aria-label="Direct link to starts" title="Direct link to starts" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">starts</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> np</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">.</span><span class="token plain">ndarray</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">[</span><span class="token plain">np</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">.</span><span class="token plain">float64</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">]</span><br></span></code></pre></div></div>
 <p>Returns an array of all start times.</p>
@@ -217,12 +217,12 @@ least this long to be recognised as a valid event.</li>
 <li class=""><code>obj1</code> (<code>Intervals or PointsInTime</code>): First object to check for intersection.</li>
 <li class=""><code>obj2</code> (<code>Intervals or PointsInTime</code>): Second object to check for intersection.</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>list of tuple</code>: List of index pairs indicating intersections.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>NotImplementedError</code>: If argument types are not Intervals or PointsInTime.</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>list of tuple</code>: List of index pairs indicating intersections.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="empty">empty<a href="#empty" class="hash-link" aria-label="Direct link to empty" title="Direct link to empty" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">empty</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
 <p>Returns an Intervals object with no intervals.</p>

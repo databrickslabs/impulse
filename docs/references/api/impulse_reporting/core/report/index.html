@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">impulse_reporting.core.report | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="impulse_reporting.core.report | Impulse"><meta data-rh="true" name="description" content="Report"><meta data-rh="true" property="og:description" content="Report"><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Api","item":"https://databrickslabs.github.io/impulse/docs/references/api"},{"@type":"ListItem","position":3,"name":"report","item":"https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.70667466.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.c4b9212d.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.024ea288.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.99805160.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -22,8 +22,8 @@
 <li class=""><code>name</code> (<code>str</code>): Name of the report.</li>
 <li class=""><code>spark</code> (<code>SparkSession</code>): Spark session to be used for data processing.</li>
 <li class=""><code>workspace_client</code> (<code>WorkspaceClient</code>): Authenticated Databricks workspace client used for telemetry attribution.</li>
-<li class=""><code>config</code> (<code>Optional[dict[str, Any]]</code>): Dictionary containing configuration parameters.</li>
-<li class=""><code>config_path</code> (<code>Optional[str]</code>): Path to the JSON configuration file.</li>
+<li class=""><code>config</code> (<code>Optional[dict[str, Any]], optional</code>): Dictionary containing configuration parameters.</li>
+<li class=""><code>config_path</code> (<code>Optional[str], optional</code>): Path to the JSON configuration file.</li>
 </ul>
 <p><strong>Raises</strong>:</p>
 <ul>
@@ -90,13 +90,13 @@ supports tag and metric filters, but tag filters require the narrow
 <li class=""><code>db</code> (<code>AbstractMeasurementDB</code>): The measurement database instance.</li>
 <li class=""><code>config</code> (<code>ImpulseConfig</code>): The Impulse configuration.</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>QueryBuilder</code>: The query builder instance with applied filters.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If tag filters are configured but <code>source.container_tags_table</code>
 is not set.</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>QueryBuilder</code>: The query builder instance with applied filters.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="create_sink">create_sink<a href="#create_sink" class="hash-link" aria-label="Direct link to create_sink" title="Direct link to create_sink" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">create_sink</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">config</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> ImpulseConfig</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> Sink</span><br></span></code></pre></div></div>
 <p>Create a sink based on the provided configuration.</p>
@@ -114,21 +114,21 @@ is not set.</li>
 <li class=""><code>spark</code> (<code>SparkSession</code>): The Spark session to use for the solver.</li>
 <li class=""><code>config</code> (<code>ImpulseConfig</code>): The configuration</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>QuerySolver</code>: An instance of the appropriate query solver based on the configuration.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If the solver type is unknown.</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>QuerySolver</code>: An instance of the appropriate query solver based on the configuration.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="get_sink_config">get_sink_config<a href="#get_sink_config" class="hash-link" aria-label="Direct link to get_sink_config" title="Direct link to get_sink_config" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">get_sink_config</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> SinkConfig</span><br></span></code></pre></div></div>
 <p>Get the current sink configuration.</p>
+<p><strong>Returns</strong>:</p>
+<p><code>SinkConfig</code>: The sink configuration associated with this report.</p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If no sink is configured (sinkless mode).</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>SinkConfig</code>: The sink configuration associated with this report.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="add_page">add_page<a href="#add_page" class="hash-link" aria-label="Direct link to add_page" title="Direct link to add_page" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">add_page</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">page</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> Page</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
 <p>Add a page to the report.</p>
@@ -137,7 +137,7 @@ is not set.</li>
 <li class=""><code>page</code> (<code>Page</code>): The page to add.</li>
 </ul>
 <p><strong>Returns</strong>:</p>
-<p><code>None</code>:</p>
+<p><code>None</code></p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="add_event">add_event<a href="#add_event" class="hash-link" aria-label="Direct link to add_event" title="Direct link to add_event" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">add_event</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">event</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> Event</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
 <p>Add an event to the report.</p>
@@ -145,6 +145,8 @@ is not set.</li>
 <ul>
 <li class=""><code>event</code> (<code>Event</code>): The event to add.</li>
 </ul>
+<p><strong>Returns</strong>:</p>
+<p><code>None</code></p>
 <p><strong>Raises</strong>:</p>
 <ul>
 <li class=""><code>ValueError</code>: If the event is a ContainerEvent and a ContainerEvent already exists in the report,
@@ -152,8 +154,6 @@ or if an event with the same name, ignoring case, has already been added (event
 names identify events in the fact and dimension tables and name the event&#x27;s
 column in the solved data, which Spark resolves case-insensitively).</li>
 </ul>
-<p><strong>Returns</strong>:</p>
-<p><code>None</code>:</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="get_events">get_events<a href="#get_events" class="hash-link" aria-label="Direct link to get_events" title="Direct link to get_events" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">get_events</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">list</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">[</span><span class="token plain">Event</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">]</span><br></span></code></pre></div></div>
 <p>Get the list of events associated with the report.</p>
@@ -172,7 +172,7 @@ column in the solved data, which Spark resolves case-insensitively).</li>
 <li class=""><code>channel</code> (<code>CalculatedChannel</code>): The calculated channel to add.</li>
 </ul>
 <p><strong>Returns</strong>:</p>
-<p><code>None</code>:</p>
+<p><code>None</code></p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="get_calculated_channels">get_calculated_channels<a href="#get_calculated_channels" class="hash-link" aria-label="Direct link to get_calculated_channels" title="Direct link to get_calculated_channels" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">get_calculated_channels</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">list</span><br></span></code></pre></div></div>
 <p>Get the list of calculated channels associated with the report.</p>
@@ -180,12 +180,12 @@ column in the solved data, which Spark resolves case-insensitively).</li>
 <p><code>list of CalculatedChannel</code>: List of calculated channels.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="persist_results">persist_results<a href="#persist_results" class="hash-link" aria-label="Direct link to persist_results" title="Direct link to persist_results" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">persist_results</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">cleanup_temp_tables</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">bool</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">|</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">None</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">=</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">None</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
-<p>Deprecated: use :meth:<code>run</code>, which determines and persists in one call.</p>
-<p>Persists the results of a prior :meth:<code>determine_report</code> call. Unlike :meth:<code>run</code>,
+<p>Deprecated: use <code>run</code>, which determines and persists in one call.</p>
+<p>Persists the results of a prior <code>determine_report</code> call. Unlike <code>run</code>,
 it does not drain capped incremental batches.</p>
 <p><strong>Arguments</strong>:</p>
 <ul>
-<li class=""><code>cleanup_temp_tables</code> (<code>bool | None</code>): Same as the :meth:<code>run</code> argument.</li>
+<li class=""><code>cleanup_temp_tables</code> (<code>bool | None, optional</code>): Same as the <code>run</code> argument.</li>
 </ul>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="run">run<a href="#run" class="hash-link" aria-label="Direct link to run" title="Direct link to run" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">run</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">is_incremental</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">bool</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">=</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">None</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">,</span><span class="token plain"></span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">        persist_results</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">bool</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">=</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">True</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">,</span><span class="token plain"></span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">        cleanup_temp_tables</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">bool</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">|</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">None</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">=</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">None</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
@@ -212,28 +212,40 @@ recompute only unchanged entities over the next batch of new containers. Without
 cap (or in full mode) it is a single determine+persist pass.</p>
 <p><strong>Arguments</strong>:</p>
 <ul>
-<li class=""><code>is_incremental</code> (<code>bool</code>): Hint for processing mode. Overwritten by config when incremental
-config is provided.</li>
+<li class=""><code>is_incremental</code> (<code>bool, optional</code>): Hint for processing mode. Overwritten by config when incremental
+config is provided.
+<ul>
 <li class="">True: Request incremental processing (if gold layer exists)</li>
 <li class="">False: Force full processing</li>
 <li class="">None: Use config value (default: full processing)</li>
-<li class=""><code>persist_results</code> (<code>bool</code>): When True (default), persist after determining and drain the batches. When
+</ul>
+</li>
+<li class=""><code>persist_results</code> (<code>bool, optional</code>): When True (default), persist after determining and drain the batches. When
 False, determine once without persisting (no iteration — nothing commits, so
 the batch cannot advance).</li>
-<li class=""><code>cleanup_temp_tables</code> (<code>bool | None</code>): Whether to drop the batch-solving <code>__impulse_temp_*</code> tables from the
-sink schema after persistence completes successfully.</li>
+<li class=""><code>cleanup_temp_tables</code> (<code>bool | None, optional</code>): Whether to drop the batch-solving <code>__impulse_temp_*</code> tables from the
+sink schema after persistence completes successfully.
+<ul>
 <li class="">True/False: use this value, overriding the config flag.</li>
 <li class="">None (default): fall back to <code>config.unity_sink.cleanup_temp_tables</code>
 (which itself defaults to False).</li>
 </ul>
+</li>
+</ul>
+<p><strong>Notes</strong>:</p>
+<p>If a batch is detected again unchanged after being persisted (no forward
+progress, e.g. a misconfigured <code>gold_last_modified_column</code> or containers
+excluded by <code>container_filters</code> that never yield a gold row), the loop would
+otherwise spin forever. <code>run()</code> detects the repeated batch, logs a warning
+naming the stuck containers, and stops (partial completion) rather than hanging.</p>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="determine_report">determine_report<a href="#determine_report" class="hash-link" aria-label="Direct link to determine_report" title="Direct link to determine_report" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">determine_report</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">is_incremental</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">:</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">bool</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">=</span><span class="token plain"> </span><span class="token boolean" style="color:hsl(29, 54%, 61%)">None</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
-<p>Deprecated: use :meth:<code>run</code>, or <code>run(persist_results=False)</code> to compute only.</p>
+<p>Deprecated: use <code>run</code>, or <code>run(persist_results=False)</code> to compute only.</p>
 <p>Computes the report without persisting; results are accessible in the report&#x27;s
 attributes.</p>
 <p><strong>Arguments</strong>:</p>
 <ul>
-<li class=""><code>is_incremental</code> (<code>bool</code>): Same as the :meth:<code>run</code> argument.</li>
+<li class=""><code>is_incremental</code> (<code>bool, optional</code>): Same as the <code>run</code> argument.</li>
 </ul></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/databrickslabs/impulse/tree/main/docs/impulse/docs/references/api/impulse_reporting/core/report.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/impulse/docs/references/api/impulse_reporting/core/page"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">page</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/impulse/docs/references/api/impulse_reporting/events/basic_event"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">basic_event</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#report" class="table-of-contents__link toc-highlight">Report</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer"><div class="container container-fluid"><div class="footer__bottom text--center"><div class="footer__copyright">Copyright © 2026 Impulse. Docs built with Docusaurus.</div></div></div></footer></div>
 </body>
 </html>

@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">impulse_reporting.aggregations.stats_aggregator | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/stats_aggregator"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="impulse_reporting.aggregations.stats_aggregator | Impulse"><meta data-rh="true" name="description" content="StatsAggregator reporting class for computing statistics within event intervals."><meta data-rh="true" property="og:description" content="StatsAggregator reporting class for computing statistics within event intervals."><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/stats_aggregator"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/stats_aggregator" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/stats_aggregator" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Api","item":"https://databrickslabs.github.io/impulse/docs/references/api"},{"@type":"ListItem","position":3,"name":"stats_aggregator","item":"https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/stats_aggregator"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.70667466.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.c4b9212d.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.024ea288.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.99805160.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -26,18 +26,18 @@ on time series data within defined event intervals.</p>
 <li class=""><code>input_expressions</code> (<code>list of TimeSeriesExpression</code>): List of time series expressions to compute statistics on.</li>
 <li class=""><code>channel_names</code> (<code>list of str</code>): Names of the signals associated with input expressions. Must be the same length as input_expressions.</li>
 <li class=""><code>statistics</code> (<code>list of str</code>): List of statistic types to compute (e.g., [&#x27;min&#x27;, &#x27;max&#x27;, &#x27;mean&#x27;, &#x27;median&#x27;]).</li>
-<li class=""><code>event</code> (<code>Event</code>): Event defining intervals for statistics computation. If None, statistics
+<li class=""><code>event</code> (<code>Event, optional</code>): Event defining intervals for statistics computation. If None, statistics
 are computed over the entire time series.</li>
-<li class=""><code>desc</code> (<code>str</code>): Description of the aggregation.</li>
-<li class=""><code>agg_type</code> (<code>str</code>): Type of aggregation, defaults to &quot;stats_aggregator&quot;.</li>
-<li class=""><code>values_unit</code> (<code>str</code>): Unit of the statistic values.</li>
-<li class=""><code>cross_channel_custom_statistics</code> (<code>list of CrossChannelStatistic</code>): Custom statistics computed once per event interval across each
+<li class=""><code>desc</code> (<code>str, optional</code>): Description of the aggregation.</li>
+<li class=""><code>agg_type</code> (<code>str, optional</code>): Type of aggregation, defaults to &quot;stats_aggregator&quot;.</li>
+<li class=""><code>values_unit</code> (<code>str, optional</code>): Unit of the statistic values.</li>
+<li class=""><code>cross_channel_custom_statistics</code> (<code>list of CrossChannelStatistic, optional</code>): Custom statistics computed once per event interval across each
 descriptor&#x27;s declared input channels (referencing <code>channel_names</code>;
 all channels when none are declared). Fact rows carry the
 descriptor&#x27;s <code>channel_name</code> (applied to all its output labels),
 defaulting to each output&#x27;s <code>aggregation_label</code>. See
 <code>impulse_query_engine</code> <code>StatsAggregator</code> for the callable contract.</li>
-<li class=""><code>per_channel_custom_statistics</code> (<code>list of PerChannelStatistic</code>): Custom statistics computed once per input channel and event interval,
+<li class=""><code>per_channel_custom_statistics</code> (<code>list of PerChannelStatistic, optional</code>): Custom statistics computed once per input channel and event interval,
 exactly like a built-in statistic. Fact rows carry the real channel
 names. Descriptor <code>params</code> are passed to the callable as keyword
 arguments.</li>
@@ -79,10 +79,10 @@ arguments.</li>
 <ul>
 <li class=""><code>spark</code> (<code>pyspark.sql.SparkSession</code>): Spark session to use for computation.</li>
 <li class=""><code>aggregations</code> (<code>list of StatsAggregator</code>): List of StatsAggregator visual aggregations.</li>
-<li class=""><code>solved_df</code> (<code>DataFrame</code>): Pre-solved wide DataFrame from centralized batch solve. Required.</li>
-<li class=""><code>query</code> (<code>QueryBuilder</code>): Query builder (unused, kept for interface compatibility).</li>
-<li class=""><code>solver</code> (<code>QuerySolver</code>): Solver (unused, kept for interface compatibility).</li>
-<li class=""><code>pre_filtered_containers_df</code> (<code>DataFrame</code>): Pre-filtered containers (unused, kept for interface compatibility).</li>
+<li class=""><code>solved_df</code> (<code>DataFrame, optional</code>): Pre-solved wide DataFrame from centralized batch solve. Required.</li>
+<li class=""><code>query</code> (<code>QueryBuilder, optional</code>): Query builder (unused, kept for interface compatibility).</li>
+<li class=""><code>solver</code> (<code>QuerySolver, optional</code>): Solver (unused, kept for interface compatibility).</li>
+<li class=""><code>pre_filtered_containers_df</code> (<code>DataFrame, optional</code>): Pre-filtered containers (unused, kept for interface compatibility).</li>
 </ul>
 <p><strong>Returns</strong>:</p>
 <p><code>pyspark.sql.DataFrame</code>: DataFrame containing the processed stats aggregations.</p>

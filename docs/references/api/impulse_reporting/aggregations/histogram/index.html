@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">impulse_reporting.aggregations.histogram | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/histogram"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="impulse_reporting.aggregations.histogram | Impulse"><meta data-rh="true" name="description" content="HistogramDuration"><meta data-rh="true" property="og:description" content="HistogramDuration"><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/histogram"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/histogram" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/histogram" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Api","item":"https://databrickslabs.github.io/impulse/docs/references/api"},{"@type":"ListItem","position":3,"name":"histogram","item":"https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/aggregations/histogram"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.70667466.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.c4b9212d.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.024ea288.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.99805160.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -22,12 +22,12 @@
 <li class=""><code>name</code> (<code>str</code>): Name of the histogram duration aggregation.</li>
 <li class=""><code>base_expr</code> (<code>TimeSeriesExpression</code>): Base time series expression to compute the histogram duration from.</li>
 <li class=""><code>bins</code> (<code>list of float</code>): List of bin edges for the histogram duration.</li>
-<li class=""><code>event</code> (<code>Event</code>): Optional event to filter the base expression.</li>
-<li class=""><code>desc</code> (<code>str</code>): Description of the histogram duration.</li>
-<li class=""><code>agg_type</code> (<code>str</code>): Type of aggregation, defaults to &quot;histogram_duration&quot;.</li>
-<li class=""><code>channel_name</code> (<code>str</code>): Name of the signal associated with the histogram duration.</li>
-<li class=""><code>values_unit</code> (<code>str</code>): Unit of the histogram duration values.</li>
-<li class=""><code>bins_unit</code> (<code>str</code>): Unit of the histogram duration bins.</li>
+<li class=""><code>event</code> (<code>Event, optional</code>): Optional event to filter the base expression.</li>
+<li class=""><code>desc</code> (<code>str, optional</code>): Description of the histogram duration.</li>
+<li class=""><code>agg_type</code> (<code>str, optional</code>): Type of aggregation, defaults to &quot;histogram_duration&quot;.</li>
+<li class=""><code>channel_name</code> (<code>str, optional</code>): Name of the signal associated with the histogram duration.</li>
+<li class=""><code>values_unit</code> (<code>str, optional</code>): Unit of the histogram duration values.</li>
+<li class=""><code>bins_unit</code> (<code>str, optional</code>): Unit of the histogram duration bins.</li>
 </ul>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="histogramcustomweights">HistogramCustomWeights<a href="#histogramcustomweights" class="hash-link" aria-label="Direct link to HistogramCustomWeights" title="Direct link to HistogramCustomWeights" translate="no">​</a></h2>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">class</span><span class="token plain"> </span><span class="token class-name" style="color:hsl(29, 54%, 61%)">HistogramCustomWeights</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">Histogram</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
@@ -41,18 +41,18 @@
 <li class=""><code>base_expr</code> (<code>TimeSeriesExpression</code>): Base time series expression to compute the histogram from.</li>
 <li class=""><code>weights_expr</code> (<code>TimeSeriesExpression</code>): Time series expression to use as custom weights for the histogram.</li>
 <li class=""><code>bins</code> (<code>list of float</code>): List of bin edges for the histogram.</li>
-<li class=""><code>event</code> (<code>Event</code>): Optional event to filter the base expression.</li>
-<li class=""><code>desc</code> (<code>str</code>): Description of the histogram.</li>
-<li class=""><code>agg_type</code> (<code>str</code>): Type of aggregation, defaults to &quot;histogram_custom_weights&quot;.</li>
-<li class=""><code>channel_name</code> (<code>str</code>): Name of the signal associated with the histogram.</li>
-<li class=""><code>weights_channel_name</code> (<code>str</code>): Name of the weights signal associated with the histogram.</li>
-<li class=""><code>values_unit</code> (<code>str</code>): Unit of the histogram values.</li>
-<li class=""><code>bins_unit</code> (<code>str</code>): Unit of the histogram bins.</li>
-<li class=""><code>channel_interp_kind</code> (<code>str</code>): Interpolation method for the channel values (default is &#x27;previous&#x27;).</li>
-<li class=""><code>weights_interp_kind</code> (<code>str</code>): Interpolation method for the weights (default is &#x27;previous&#x27;).</li>
-<li class=""><code>math_fct_for_weights</code> (<code>callable</code>): Optional function to apply to the weights before aggregation.</li>
-<li class=""><code>math_fct_kwargs</code> (<code>dict</code>): Additional keyword arguments to pass to the math function for weights (default is {}).</li>
-<li class=""><code>weight_type</code> (<code>str</code>): If the custom weighted signal is required to be weighted with time, it must be provided as &#x27;time&#x27;.
+<li class=""><code>event</code> (<code>Event, optional</code>): Optional event to filter the base expression.</li>
+<li class=""><code>desc</code> (<code>str, optional</code>): Description of the histogram.</li>
+<li class=""><code>agg_type</code> (<code>str, optional</code>): Type of aggregation, defaults to &quot;histogram_custom_weights&quot;.</li>
+<li class=""><code>channel_name</code> (<code>str, optional</code>): Name of the signal associated with the histogram.</li>
+<li class=""><code>weights_channel_name</code> (<code>str, optional</code>): Name of the weights signal associated with the histogram.</li>
+<li class=""><code>values_unit</code> (<code>str, optional</code>): Unit of the histogram values.</li>
+<li class=""><code>bins_unit</code> (<code>str, optional</code>): Unit of the histogram bins.</li>
+<li class=""><code>channel_interp_kind</code> (<code>str, optional</code>): Interpolation method for the channel values (default is &#x27;previous&#x27;).</li>
+<li class=""><code>weights_interp_kind</code> (<code>str, optional</code>): Interpolation method for the weights (default is &#x27;previous&#x27;).</li>
+<li class=""><code>math_fct_for_weights</code> (<code>callable, optional</code>): Optional function to apply to the weights before aggregation.</li>
+<li class=""><code>math_fct_kwargs</code> (<code>dict, optional</code>): Additional keyword arguments to pass to the math function for weights (default is {}).</li>
+<li class=""><code>weight_type: str, optional</code>: If the custom weighted signal is required to be weighted with time, it must be provided as &#x27;time&#x27;.
 By default it is set to None, this option is provided to prevent errors from RLE compression method of the channels.</li>
 </ul>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="as_dict">as_dict<a href="#as_dict" class="hash-link" aria-label="Direct link to as_dict" title="Direct link to as_dict" translate="no">​</a></h4>
@@ -74,12 +74,12 @@ math function), typically representing distance.</p>
 <li class=""><code>base_expr</code> (<code>TimeSeriesExpression</code>): Base time series expression to compute the histogram from.</li>
 <li class=""><code>weights_expr</code> (<code>TimeSeriesExpression</code>): Time series expression whose consecutive differences are the weights.</li>
 <li class=""><code>bins</code> (<code>list of float</code>): List of bin edges for the histogram.</li>
-<li class=""><code>event</code> (<code>Event</code>): Optional event to filter the base expression.</li>
-<li class=""><code>desc</code> (<code>str</code>): Description of the histogram.</li>
-<li class=""><code>channel_name</code> (<code>str</code>): Name of the signal associated with the histogram.</li>
-<li class=""><code>weights_channel_name</code> (<code>str</code>): Name of the weights signal associated with the histogram.</li>
-<li class=""><code>values_unit</code> (<code>str</code>): Unit of the histogram values.</li>
-<li class=""><code>bins_unit</code> (<code>str</code>): Unit of the histogram bins.</li>
+<li class=""><code>event</code> (<code>Event, optional</code>): Optional event to filter the base expression.</li>
+<li class=""><code>desc</code> (<code>str, optional</code>): Description of the histogram.</li>
+<li class=""><code>channel_name</code> (<code>str, optional</code>): Name of the signal associated with the histogram.</li>
+<li class=""><code>weights_channel_name</code> (<code>str, optional</code>): Name of the weights signal associated with the histogram.</li>
+<li class=""><code>values_unit</code> (<code>str, optional</code>): Unit of the histogram values.</li>
+<li class=""><code>bins_unit</code> (<code>str, optional</code>): Unit of the histogram bins.</li>
 </ul></div><footer class="theme-doc-footer docusaurus-mt-lg"><div class="row margin-top--sm theme-doc-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/databrickslabs/impulse/tree/main/docs/impulse/docs/references/api/impulse_reporting/aggregations/histogram.md" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>Edit this page</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><nav class="docusaurus-mt-lg pagination-nav" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/impulse/docs/references/api/impulse_query_engine/model/series/sample_series"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">sample_series</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/impulse/docs/references/api/impulse_reporting/aggregations/histogram2d"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">histogram2d</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#histogramduration" class="table-of-contents__link toc-highlight">HistogramDuration</a></li><li><a href="#histogramcustomweights" class="table-of-contents__link toc-highlight">HistogramCustomWeights</a></li><li><a href="#histogramdistance" class="table-of-contents__link toc-highlight">HistogramDistance</a></li></ul></div></div></div></div></main></div></div></div><footer class="theme-layout-footer footer"><div class="container container-fluid"><div class="footer__bottom text--center"><div class="footer__copyright">Copyright © 2026 Impulse. Docs built with Docusaurus.</div></div></div></footer></div>
 </body>
 </html>
