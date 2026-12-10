@@ -20,7 +20,7 @@ Initialize a TagSelector.
 **Arguments**:
 
 - `key` (`str`): The name of the tag to select.
-- `cast_type` (`str or None`): Spark type to cast the column to before comparison
+- `cast_type` (`str or None, optional`): Spark type to cast the column to before comparison
   (e.g. ``"int"``, ``"double"``, ``"string"``, ``"timestamp"``).
   When *None* (default) no casting is applied.
 

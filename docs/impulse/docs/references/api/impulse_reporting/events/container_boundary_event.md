@@ -94,7 +94,7 @@ Resolve the filtered containers' metrics via the solver filter pipeline.
 - `spark` (`SparkSession`): Active Spark session.
 - `query` (`QueryBuilder`): Query builder with filters applied.
 - `solver` (`QuerySolver`): Solver whose filter pipeline is used for container resolution.
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers for incremental processing.
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers for incremental processing.
 
 **Returns**:
 

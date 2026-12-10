@@ -29,7 +29,7 @@ consecutive timestamps.
 
 - `tstarts` (`Sized`): Array-like of time points.
 - `values` (`Sized`): Array-like of values, one per time point.
-- `value_type` (`SeriesValueType`): The value data type (default ``DOUBLE``). Validated against *values* for a
+- `value_type` (`SeriesValueType, optional`): The value data type (default ``DOUBLE``). Validated against *values* for a
   non-empty series; carried explicitly so an **empty** series stays typed
   correctly (there are no values to infer from). ``STRING`` series support
   only sampling and equality — see the ``@_numeric_only`` methods.
@@ -433,7 +433,7 @@ Returns an empty PointsInTimeSeries of the given value type.
 
 **Arguments**:
 
-- `value_type` (`SeriesValueType`): The value data type of the empty series (default ``DOUBLE``).
+- `value_type` (`SeriesValueType, optional`): The value data type of the empty series (default ``DOUBLE``).
 
 **Returns**:
 

@@ -43,12 +43,12 @@ Initialize a TimeWindowEvent object.
 - `name` (`str`): Name of the event.
 - `window_length` (`float`): Fixed window length, in the same time unit as the underlying timestamps
   (e.g. milliseconds-since-epoch). Must be strictly positive and finite.
-- `desc` (`str`): Description of the event.
-- `required_channels` (`list of str`): List of required channels for the event. Informational; stored in the event
+- `desc` (`str, optional`): Description of the event.
+- `required_channels` (`list of str, optional`): List of required channels for the event. Informational; stored in the event
   dimension table.
-- `attributes` (`Mapping[str, str]`): Key-value metadata for the event. ``window_length`` is surfaced here
+- `attributes` (`Mapping[str, str], optional`): Key-value metadata for the event. ``window_length`` is surfaced here
   automatically (without overriding a user-supplied key).
-- `max_windows_per_container` (`int`): Maximum number of windows per container (default 1,000,000). A container
+- `max_windows_per_container` (`int, optional`): Maximum number of windows per container (default 1,000,000). A container
   exceeding it fails the report with an error naming the limit, which usually
   means ``window_length`` is in the wrong unit for the boundaries. Not part of
   the definition hash.
@@ -75,8 +75,8 @@ aggregations scoped to it.
 **Arguments**:
 
 - `unit` (`str or None`): The report's ``solver_config.channel_time_unit``.
-- `origin` (`str`): The report's ``solver_config.channel_time_origin`` (default ``"epoch"``).
-- `container_unit` (`str or None`): The report's ``solver_config.container_time_unit``.
+- `origin` (`str, optional`): The report's ``solver_config.channel_time_origin`` (default ``"epoch"``).
+- `container_unit` (`str or None, optional`): The report's ``solver_config.container_time_unit``.
 
 #### get\_expression
 
@@ -152,10 +152,10 @@ for scoped aggregations (see `tile_windows`), so the ids match.
 
 - `spark` (`SparkSession`): Spark session for data processing.
 - `events` (`list of TimeWindowEvent`): List of TimeWindowEvent objects to process.
-- `solved_df` (`DataFrame`): Not used by TimeWindowEvent (kept for interface compatibility).
-- `query` (`QueryBuilder`): Query builder with filters applied.
-- `solver` (`QuerySolver`): Solver whose filter pipeline is used for container resolution.
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers for incremental processing.
+- `solved_df` (`DataFrame, optional`): Not used by TimeWindowEvent (kept for interface compatibility).
+- `query` (`QueryBuilder, optional`): Query builder with filters applied.
+- `solver` (`QuerySolver, optional`): Solver whose filter pipeline is used for container resolution.
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers for incremental processing.
 
 **Returns**:
 

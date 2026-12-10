@@ -573,9 +573,9 @@ Compute a histogram of the sample values using the specified bins.
 
 **Arguments**:
 
-- `bins` (`array_like`): Bin edges for the histogram. If None, uses [-np.inf, np.inf].
-- `weights` (`SampleSeries`): Custom weights series. If None, uses sample durations as weights.
-- `weight_type` (`str`): Type of weighting to use. Options:
+- `bins` (`array_like, optional`): Bin edges for the histogram. If None, uses [-np.inf, np.inf].
+- `weights` (`SampleSeries, optional`): Custom weights series. If None, uses sample durations as weights.
+- `weight_type` (`str, optional`): Type of weighting to use. Options:
   - None (default): Use weights values directly (or durations if weights is None)
   - 'time': Multiply weights values by their durations
 
@@ -612,8 +612,8 @@ Compute a bi-dimensional histogram of the sample values using the specified x an
 - `y_series` (`SampleSeries`): The second sample series for the y-axis.
 - `x_bins` (`array_like`): Bin edges for the x-axis.
 - `y_bins` (`array_like`): Bin edges for the y-axis.
-- `weights` (`SampleSeries`): Custom weights series. If None, uses sample durations as weights.
-- `weight_type` (`str`): Type of weighting to use. Options:
+- `weights` (`SampleSeries, optional`): Custom weights series. If None, uses sample durations as weights.
+- `weight_type` (`str, optional`): Type of weighting to use. Options:
   - None (default): Use weights values directly (or durations if weights is None)
   - 'time': Multiply weights values by their durations
 
@@ -699,7 +699,7 @@ Resample the series at a given sample rate.
 
 **Arguments**:
 
-- `sample_rate` (`float`): Desired sample rate (default 1.0).
+- `sample_rate` (`float, optional`): Desired sample rate (default 1.0).
 
 **Returns**:
 
@@ -715,8 +715,8 @@ Compute rolling average over a window.
 
 **Arguments**:
 
-- `window_size` (`float`): Size of the rolling window (default 1.0).
-- `evenly_spaced` (`bool`): If True, use evenly spaced weights (default False).
+- `window_size` (`float, optional`): Size of the rolling window (default 1.0).
+- `evenly_spaced` (`bool, optional`): If True, use evenly spaced weights (default False).
 
 **Returns**:
 
@@ -735,8 +735,8 @@ Compute rolling min, max, and average over a window.
 
 **Arguments**:
 
-- `window_size` (`float`): Size of the rolling window (default 1.0).
-- `evenly_spaced` (`bool`): If True, use evenly spaced weights (default False).
+- `window_size` (`float, optional`): Size of the rolling window (default 1.0).
+- `evenly_spaced` (`bool, optional`): If True, use evenly spaced weights (default False).
 
 **Returns**:
 

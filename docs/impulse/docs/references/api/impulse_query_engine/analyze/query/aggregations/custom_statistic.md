@@ -28,7 +28,7 @@ Descriptor for a single per-channel custom statistic.
   are mapped positionally to these labels, which become the keys of the
   statistic's result maps. Labels must be non-empty, unique strings;
   changing them changes the aggregation's definition hash.
-- `params` (`dict`): Keyword arguments passed to ``func`` on every invocation
+- `params` (`dict, optional`): Keyword arguments passed to ``func`` on every invocation
   (``func(series, t_start, t_end, **params)``). Keys must be valid Python
   identifiers matching parameter names of ``func``. Changing params
   changes the aggregation's definition hash.
@@ -56,14 +56,14 @@ Descriptor for a single cross-channel custom statistic.
   are mapped positionally to these labels, which become the keys of the
   statistic's result maps. Labels must be non-empty, unique strings;
   changing them changes the aggregation's definition hash.
-- `inputs` (`list of str`): Names of the input channels the function requires, resolved against the
+- `inputs` (`list of str, optional`): Names of the input channels the function requires, resolved against the
   aggregator's ``input_names``. ``None`` (default) passes all input
   channels in input order.
-- `channel_name` (`str`): A channel name applied to all of the statistic's output rows. Consumed by
+- `channel_name` (`str, optional`): A channel name applied to all of the statistic's output rows. Consumed by
   downstream consumers (e.g. the reporting layer) only; ignored by the
   query engine. ``None`` (default) leaves it to the consumer, which
   typically falls back to each output's ``aggregation_label``.
-- `params` (`dict`): Keyword arguments passed to ``func`` on every invocation
+- `params` (`dict, optional`): Keyword arguments passed to ``func`` on every invocation
   (``func(series, t_start, t_end, **params)``). Keys must be valid Python
   identifiers matching parameter names of ``func``. Changing params
   changes the aggregation's definition hash.

@@ -40,9 +40,9 @@ Initialize a SequenceOfEvents object.
 
 - `name` (`str`): Name of the event.
 - `expressions` (`list of TimeSeriesExpression`): Ordered list of expressions. Each expression must yield Intervals.
-- `desc` (`str`): Description of the event.
-- `required_channels` (`list of str`): List of required channels for the event.
-- `max_overlap` (`float`): Maximum allowed overlap time between consecutive events.
+- `desc` (`str, optional`): Description of the event.
+- `required_channels` (`list of str, optional`): List of required channels for the event.
+- `max_overlap` (`float, optional`): Maximum allowed overlap time between consecutive events.
   If not None, intervals whose overlap exceeds this value are skipped.
   Expressed in the same time units as the underlying data
   (e.g. milliseconds-since-epoch timestamps), not seconds or
@@ -144,10 +144,10 @@ Extract event fact table for the given list of SequenceOfEvents objects.
 
 - `spark` (`SparkSession`): Spark session for data processing.
 - `events` (`list of SequenceOfEvents`): List of SequenceOfEvents objects to process.
-- `solved_df` (`DataFrame`): Pre-solved wide DataFrame from centralized batch solve. Required.
-- `query` (`QueryBuilder`): Query builder (unused, kept for interface compatibility).
-- `solver` (`QuerySolver`): Query solver (unused, kept for interface compatibility).
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers for incremental processing.
+- `solved_df` (`DataFrame, optional`): Pre-solved wide DataFrame from centralized batch solve. Required.
+- `query` (`QueryBuilder, optional`): Query builder (unused, kept for interface compatibility).
+- `solver` (`QuerySolver, optional`): Query solver (unused, kept for interface compatibility).
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers for incremental processing.
 
 **Returns**:
 

@@ -36,7 +36,7 @@ Initialize a SequenceOfEventsExpression.
 **Arguments**:
 
 - `expressions` (`list of TimeSeriesExpression`): Ordered list of expressions. Each must return Intervals from build().
-- `max_overlap` (`float`): Maximum allowed overlap time between consecutive events.
+- `max_overlap` (`float, optional`): Maximum allowed overlap time between consecutive events.
   If not None, intervals whose overlap exceeds this value are skipped.
   Expressed in the same time units as the underlying data
   (e.g. milliseconds-since-epoch timestamps), not seconds or

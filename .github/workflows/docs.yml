@@ -1,8 +1,9 @@
 name: docs
 
-# Installs and builds the docs site in docs/impulse/. The build job runs only on PRs that change
-# the docs, so it is no check on framework PRs (see app.yml). The api-docs job also runs on PRs
-# that change src/: it regenerates the API reference from the docstrings and fails on a diff.
+# Installs and builds the docs site in docs/impulse/. The build job runs only when the docs
+# change, so it is no check on framework PRs (see app.yml). The api-docs job also runs when src/
+# changes, on PRs and on main: it regenerates the API reference from the docstrings and fails on a
+# diff, or when a docstring loses content in rendering.
 on:
   pull_request:
     types: [ opened, synchronize, ready_for_review ]
@@ -11,6 +12,10 @@ on:
       - main
     paths:
       - 'docs/impulse/**'
+      - 'src/**'
+      - 'Makefile'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -44,13 +49,17 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: Does the PR change the docs or the Python sources?
+      # A manual run checks everything; PRs and pushes only what their change touches.
+      - name: Does the change touch the docs or the Python sources?
         id: diff
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- docs/impulse .github/workflows/docs.yml; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            exit 0
+          fi
+          if git diff --quiet HEAD^ HEAD -- docs/impulse .github/workflows/docs.yml; then
             echo "docs=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- src docs/impulse Makefile pyproject.toml uv.lock .github/workflows/docs.yml; then
+          if git diff --quiet HEAD^ HEAD -- src docs/impulse Makefile pyproject.toml uv.lock .github/workflows/docs.yml; then
             echo "api=false" >> "$GITHUB_OUTPUT"
           fi
 

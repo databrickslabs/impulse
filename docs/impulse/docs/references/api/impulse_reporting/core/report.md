@@ -28,8 +28,8 @@ Initialize the Report object.
 - `name` (`str`): Name of the report.
 - `spark` (`SparkSession`): Spark session to be used for data processing.
 - `workspace_client` (`WorkspaceClient`): Authenticated Databricks workspace client used for telemetry attribution.
-- `config` (`Optional[dict[str, Any]]`): Dictionary containing configuration parameters.
-- `config_path` (`Optional[str]`): Path to the JSON configuration file.
+- `config` (`Optional[dict[str, Any]], optional`): Dictionary containing configuration parameters.
+- `config_path` (`Optional[str], optional`): Path to the JSON configuration file.
 
 **Raises**:
 
@@ -313,7 +313,7 @@ it does not drain capped incremental batches.
 
 **Arguments**:
 
-- `cleanup_temp_tables` (`bool | None`): Same as the `run` argument.
+- `cleanup_temp_tables` (`bool | None, optional`): Same as the `run` argument.
 
 #### run
 
@@ -349,15 +349,15 @@ cap (or in full mode) it is a single determine+persist pass.
 
 **Arguments**:
 
-- `is_incremental` (`bool`): Hint for processing mode. Overwritten by config when incremental
+- `is_incremental` (`bool, optional`): Hint for processing mode. Overwritten by config when incremental
   config is provided.
   - True: Request incremental processing (if gold layer exists)
   - False: Force full processing
   - None: Use config value (default: full processing)
-- `persist_results` (`bool`): When True (default), persist after determining and drain the batches. When
+- `persist_results` (`bool, optional`): When True (default), persist after determining and drain the batches. When
   False, determine once without persisting (no iteration — nothing commits, so
   the batch cannot advance).
-- `cleanup_temp_tables` (`bool | None`): Whether to drop the batch-solving ``__impulse_temp_*`` tables from the
+- `cleanup_temp_tables` (`bool | None, optional`): Whether to drop the batch-solving ``__impulse_temp_*`` tables from the
   sink schema after persistence completes successfully.
   - True/False: use this value, overriding the config flag.
   - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
@@ -384,5 +384,5 @@ attributes.
 
 **Arguments**:
 
-- `is_incremental` (`bool`): Same as the `run` argument.
+- `is_incremental` (`bool, optional`): Same as the `run` argument.
 

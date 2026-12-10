@@ -35,7 +35,7 @@ are dropped.
 
 - `start, stop` (`float, int, None`): Container bounds in the channel time frame.
 - `window_length` (`float`): Fixed window length, in the same unit as the bounds. Strictly positive.
-- `max_windows` (`int`): Maximum number of windows (default `MAX_WINDOWS_PER_CONTAINER`).
+- `max_windows` (`int, optional`): Maximum number of windows (default `MAX_WINDOWS_PER_CONTAINER`).
 
 **Returns**:
 
@@ -95,7 +95,7 @@ Initialize a TimeWindowExpression.
 
 - `window_length` (`float`): Fixed window length, in the same time unit as the underlying timestamps
   (e.g. milliseconds-since-epoch). Must be strictly positive and finite.
-- `max_windows` (`int`): Maximum number of windows per container (default
+- `max_windows` (`int, optional`): Maximum number of windows per container (default
   `MAX_WINDOWS_PER_CONTAINER`); `build` raises beyond it. Not part
   of the string form, since it only decides between an error and a result.
 

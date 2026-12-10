@@ -28,8 +28,8 @@ Initialise a ContainerEvent.
 **Arguments**:
 
 - `name` (`str`): Name of the event.
-- `desc` (`str`): Human-readable description.
-- `attributes` (`dict`): Key-value metadata for the event.
+- `desc` (`str, optional`): Human-readable description.
+- `attributes` (`dict, optional`): Key-value metadata for the event.
 
 #### get\_expression
 
@@ -95,10 +95,10 @@ produces one event instance per container.
 
 - `spark` (`SparkSession`): Active Spark session.
 - `events` (`list of ContainerEvent`): List of ContainerEvent objects (only the first is used for naming).
-- `solved_df` (`DataFrame`): Not used by ContainerEvent (kept for interface compatibility).
-- `query` (`QueryBuilder`): Query builder with filters applied.
-- `solver` (`QuerySolver`): Solver whose filter pipeline is used for container resolution.
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers for incremental processing.
+- `solved_df` (`DataFrame, optional`): Not used by ContainerEvent (kept for interface compatibility).
+- `query` (`QueryBuilder, optional`): Query builder with filters applied.
+- `solver` (`QuerySolver, optional`): Solver whose filter pipeline is used for container resolution.
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers for incremental processing.
 
 **Returns**:
 

@@ -41,4 +41,5 @@ The site will automatically reload when you make changes to the source files.
 The pages under `docs/references/api/` are generated from the NumPy-style docstrings in `src/`
 (modules listed in `pydoc-markdown.yml`, rendered by `numpy_docstrings.py`). Do not edit them by
 hand; after changing a docstring, run `make update-api-docs` from the repository root and commit
-the result. CI fails when the committed pages differ from the generated ones.
+the result. Generation fails when a docstring loses content in rendering, and CI fails when the
+committed pages differ from the generated ones.

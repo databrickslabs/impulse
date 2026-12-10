@@ -41,7 +41,7 @@ callers add those on top when needed.
 
 - `spark` (`pyspark.sql.SparkSession`): Active Spark session used to read the table.
 - `query` (`QueryBuilder`): Query object (database + config).
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Incremental subset to read instead of the full table.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Incremental subset to read instead of the full table.
 
 **Returns**:
 
@@ -84,7 +84,7 @@ Abstract method to filter containers by metrics.
 - `spark` (`SparkSession`): Spark session used for query execution.
 - `query` (`QueryBuilder`): Query object containing filters and db info.
 - `container_df` (`pyspark.sql.DataFrame`): DataFrame from filter_container_tags stage.
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Pre-filtered containers for incremental processing.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Pre-filtered containers for incremental processing.
   When provided, restricts processing to only these containers.
 
 **Returns**:
@@ -211,7 +211,7 @@ those containers.
 
 - `query` (`QueryBuilder`): Query object (selections + db info).
 - `channels_df` (`pyspark.sql.DataFrame`): Channel-match frame from the filter pipeline.
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Incremental container subset to scope the metadata read to.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Incremental container subset to scope the metadata read to.
 
 **Returns**:
 

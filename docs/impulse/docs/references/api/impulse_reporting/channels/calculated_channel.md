@@ -37,9 +37,9 @@ df, mirroring ``determine_aggregations`` / ``determine_events``.
   ``channel_id`` and is stored once on ``calculated_channel_dimension`` as a
   ``MapType(string, string)`` column (joined to the fact via ``channel_id``,
   not repeated on fact rows).
-- `desc` (`str`): Human-readable description (stored on the dimension row, excluded from the
+- `desc` (`str, optional`): Human-readable description (stored on the dimension row, excluded from the
   definition hash).
-- `attributes` (`Mapping[str, str]`): Key-value metadata stored on the dimension row.
+- `attributes` (`Mapping[str, str], optional`): Key-value metadata stored on the dimension row.
 
 #### canonical\_identity
 
@@ -154,7 +154,7 @@ so the filter needs no join.
 
 - `spark` (`SparkSession`): Active Spark session (unused; kept for dispatcher symmetry).
 - `channels` (`list of CalculatedChannel`): The channels whose rows to select from ``solved_df``.
-- `solved_df` (`DataFrame`): Narrow batched solve output (``container_id, channel_id, tstart, tend,
+- `solved_df` (`DataFrame, optional`): Narrow batched solve output (``container_id, channel_id, tstart, tend,
   value, identity``). ``None`` (no channels solved) returns ``None``.
 
 **Returns**:
@@ -211,9 +211,9 @@ and the attribute is skipped.
   attributes.
 - `fact_df` (`DataFrame or None`): Narrow fact DataFrame (output of `determine_calculated_channels`).
   ``None`` returns ``None``.
-- `attribute_columns` (`list of str`): Attribute keys to surface as columns.  Default/empty → no attribute
+- `attribute_columns` (`list of str, optional`): Attribute keys to surface as columns.  Default/empty → no attribute
   columns.  A key no channel defines yields an all-null column.
-- `kpis` (`list of str`): KPI names to compute (see ``calculated_channel_kpis.KPI_BUILDERS``); the
+- `kpis` (`list of str, optional`): KPI names to compute (see ``calculated_channel_kpis.KPI_BUILDERS``); the
   output carries one column per name, in order.  ``None`` → the default
   KPIs (``duration, min, max, mean``).
 

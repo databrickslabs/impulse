@@ -70,7 +70,7 @@ Plan-time facts about the channel data a pushdown would run on.
 **Arguments**:
 
 - `tstart_type, tend_type` (`pyspark.sql.types.DataType`): Spark types of the channel-data ``tstart`` / ``tend`` columns.
-- `value_type` (`pyspark.sql.types.DataType`): Spark type of the channel-data value column; defaults to double.
+- `value_type` (`pyspark.sql.types.DataType, optional`): Spark type of the channel-data value column; defaults to double.
 
 #### from\_schema
 

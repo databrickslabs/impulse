@@ -26,8 +26,8 @@ Initialize the Intervals object.
 
 - `tstarts` (`numpy.ndarray or array-like`): Array of interval start times.
 - `tends` (`numpy.ndarray or array-like`): Array of interval end times.
-- `merge_overlaps` (`bool`): If True, merge overlapping and consecutive intervals (default is False).
-- `del_last_empty` (`bool`): If True, remove empty intervals at the end (default is False).
+- `merge_overlaps` (`bool, optional`): If True, merge overlapping and consecutive intervals (default is False).
+- `del_last_empty` (`bool, optional`): If True, remove empty intervals at the end (default is False).
 
 #### dtype
 
@@ -63,7 +63,7 @@ Merge overlapping and consecutive intervals together.
 
 **Arguments**:
 
-- `inplace` (`bool`): If True, modifies the current object in place (default is False).
+- `inplace` (`bool, optional`): If True, modifies the current object in place (default is False).
 
 **Returns**:
 

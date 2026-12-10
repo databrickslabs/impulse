@@ -80,7 +80,7 @@ Create a tag selector for the given key.
 **Arguments**:
 
 - `key` (`str`): Name of the tag (element_id in the EAV table).
-- `cast_type` (`str or None`): Spark type to cast the tag value to before comparison
+- `cast_type` (`str or None, optional`): Spark type to cast the tag value to before comparison
   (e.g. ``"int"``, ``"double"``, ``"string"``).
 
 **Returns**:
@@ -142,7 +142,7 @@ the built object and its result dtype differ.
 
 **Arguments**:
 
-- `dtype` (`SeriesValueType or str`): The POI channel's value data type: ``DOUBLE`` (default, numeric) or
+- `dtype` (`SeriesValueType or str, optional`): The POI channel's value data type: ``DOUBLE`` (default, numeric) or
   ``STRING`` (e.g. DTC codes — only sampling and equality apply). Accepts
   either the enum or its string value (``"double"`` / ``"string"``). This
   declared type drives plan-time result typing and string-op gating.
@@ -181,8 +181,8 @@ Execute the query using the specified solver and return a Spark DataFrame.
 **Arguments**:
 
 - `spark` (`SparkSession`): Spark session used for query execution.
-- `solver` (`QuerySolver`): Query solver to use (default is BlobSolver).
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered container metrics DataFrame for incremental processing.
+- `solver` (`QuerySolver, optional`): Query solver to use (default is BlobSolver).
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered container metrics DataFrame for incremental processing.
   When provided, only these containers will be processed.
   When None, all containers matching query filters are processed (full mode).
 
@@ -212,9 +212,9 @@ identity dict.
 **Arguments**:
 
 - `spark` (`SparkSession`): Spark session used for query execution.
-- `solver` (`QuerySolver`): Query solver to use.  Must implement ``solve_calculated_channels``
+- `solver` (`QuerySolver, optional`): Query solver to use.  Must implement ``solve_calculated_channels``
   (``DefaultSolver`` does); the default ``BlobSolver`` does not.
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered container metrics for incremental processing.  When
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered container metrics for incremental processing.  When
   provided, only these containers are processed; when None, all
   containers matching the query filters are processed.
 
@@ -239,7 +239,7 @@ Execute the query and collect results into a Pandas DataFrame.
 **Arguments**:
 
 - `spark` (`SparkSession`): Spark session used for query execution.
-- `solver` (`QuerySolver`): Query solver to use (default is BlobSolver).
+- `solver` (`QuerySolver, optional`): Query solver to use (default is BlobSolver).
 
 **Returns**:
 

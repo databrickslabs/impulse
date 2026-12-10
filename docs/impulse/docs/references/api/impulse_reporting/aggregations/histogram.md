@@ -32,12 +32,12 @@ Initialize a HistogramDuration object.
 - `name` (`str`): Name of the histogram duration aggregation.
 - `base_expr` (`TimeSeriesExpression`): Base time series expression to compute the histogram duration from.
 - `bins` (`list of float`): List of bin edges for the histogram duration.
-- `event` (`Event`): Optional event to filter the base expression.
-- `desc` (`str`): Description of the histogram duration.
-- `agg_type` (`str`): Type of aggregation, defaults to "histogram_duration".
-- `channel_name` (`str`): Name of the signal associated with the histogram duration.
-- `values_unit` (`str`): Unit of the histogram duration values.
-- `bins_unit` (`str`): Unit of the histogram duration bins.
+- `event` (`Event, optional`): Optional event to filter the base expression.
+- `desc` (`str, optional`): Description of the histogram duration.
+- `agg_type` (`str, optional`): Type of aggregation, defaults to "histogram_duration".
+- `channel_name` (`str, optional`): Name of the signal associated with the histogram duration.
+- `values_unit` (`str, optional`): Unit of the histogram duration values.
+- `bins_unit` (`str, optional`): Unit of the histogram duration bins.
 
 ## HistogramCustomWeights
 
@@ -76,17 +76,17 @@ Initialize a HistogramCustomWeights object.
 - `base_expr` (`TimeSeriesExpression`): Base time series expression to compute the histogram from.
 - `weights_expr` (`TimeSeriesExpression`): Time series expression to use as custom weights for the histogram.
 - `bins` (`list of float`): List of bin edges for the histogram.
-- `event` (`Event`): Optional event to filter the base expression.
-- `desc` (`str`): Description of the histogram.
-- `agg_type` (`str`): Type of aggregation, defaults to "histogram_custom_weights".
-- `channel_name` (`str`): Name of the signal associated with the histogram.
-- `weights_channel_name` (`str`): Name of the weights signal associated with the histogram.
-- `values_unit` (`str`): Unit of the histogram values.
-- `bins_unit` (`str`): Unit of the histogram bins.
-- `channel_interp_kind` (`str`): Interpolation method for the channel values (default is 'previous').
-- `weights_interp_kind` (`str`): Interpolation method for the weights (default is 'previous').
-- `math_fct_for_weights` (`callable`): Optional function to apply to the weights before aggregation.
-- `math_fct_kwargs` (`dict`): Additional keyword arguments to pass to the math function for weights (default is {}).
+- `event` (`Event, optional`): Optional event to filter the base expression.
+- `desc` (`str, optional`): Description of the histogram.
+- `agg_type` (`str, optional`): Type of aggregation, defaults to "histogram_custom_weights".
+- `channel_name` (`str, optional`): Name of the signal associated with the histogram.
+- `weights_channel_name` (`str, optional`): Name of the weights signal associated with the histogram.
+- `values_unit` (`str, optional`): Unit of the histogram values.
+- `bins_unit` (`str, optional`): Unit of the histogram bins.
+- `channel_interp_kind` (`str, optional`): Interpolation method for the channel values (default is 'previous').
+- `weights_interp_kind` (`str, optional`): Interpolation method for the weights (default is 'previous').
+- `math_fct_for_weights` (`callable, optional`): Optional function to apply to the weights before aggregation.
+- `math_fct_kwargs` (`dict, optional`): Additional keyword arguments to pass to the math function for weights (default is {}).
 - `weight_type: str, optional`: If the custom weighted signal is required to be weighted with time, it must be provided as 'time'.
   By default it is set to None, this option is provided to prevent errors from RLE compression method of the channels.
 
@@ -136,10 +136,10 @@ Initialize a HistogramDistance object.
 - `base_expr` (`TimeSeriesExpression`): Base time series expression to compute the histogram from.
 - `weights_expr` (`TimeSeriesExpression`): Time series expression whose consecutive differences are the weights.
 - `bins` (`list of float`): List of bin edges for the histogram.
-- `event` (`Event`): Optional event to filter the base expression.
-- `desc` (`str`): Description of the histogram.
-- `channel_name` (`str`): Name of the signal associated with the histogram.
-- `weights_channel_name` (`str`): Name of the weights signal associated with the histogram.
-- `values_unit` (`str`): Unit of the histogram values.
-- `bins_unit` (`str`): Unit of the histogram bins.
+- `event` (`Event, optional`): Optional event to filter the base expression.
+- `desc` (`str, optional`): Description of the histogram.
+- `channel_name` (`str, optional`): Name of the signal associated with the histogram.
+- `weights_channel_name` (`str, optional`): Name of the weights signal associated with the histogram.
+- `values_unit` (`str, optional`): Unit of the histogram values.
+- `bins_unit` (`str, optional`): Unit of the histogram bins.
 

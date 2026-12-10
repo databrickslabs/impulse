@@ -83,7 +83,7 @@ Configuration for data source tables in Unity Catalog.
 
 **Attributes**:
 
-- `container_tags_table` (`str`): Full Unity Catalog path to the container tags table (narrow/EAV format).
+- `container_tags_table` (`str, optional`): Full Unity Catalog path to the container tags table (narrow/EAV format).
   Required when filtering by container tags. Omit for wide-only data
   models that carry container attributes as columns on
   ``container_metrics``. ``project_id`` scoping is independent of this
@@ -93,12 +93,12 @@ Configuration for data source tables in Unity Catalog.
 - `container_metrics_table` (`str`): Full Unity Catalog path to the container metrics table.
 - `channel_metrics_table` (`str`): Full Unity Catalog path to the channel metrics table.
 - `channels_uri` (`str`): Full Unity Catalog path to the channels data table.
-- `poi_channels_uri` (`str`): Full Unity Catalog path to the Points-in-Time (POI) channel data table.
+- `poi_channels_uri` (`str, optional`): Full Unity Catalog path to the Points-in-Time (POI) channel data table.
   Required only when the report selects POI channels via ``poi_channel()``;
   omit it for sample-only data models.
-- `channel_mapping_table` (`str`): Full Unity Catalog path to the channel mapping table. Required when using
+- `channel_mapping_table` (`str, optional`): Full Unity Catalog path to the channel mapping table. Required when using
   ``channel_with_alias()`` for logical alias resolution.
-- `unit_conversion_table` (`str`): Full Unity Catalog path to the unit conversion table. When set together
+- `unit_conversion_table` (`str, optional`): Full Unity Catalog path to the unit conversion table. When set together
   with a ``channel_mapping_table`` whose rows carry ``source_unit`` and
   ``target_unit`` columns, the query engine converts time-series values
   from the source to the target unit during ``solve()``.
@@ -176,7 +176,7 @@ A single metric-based filter applied on the container_metrics_table.
 - `column_name` (`str`): The metric column to filter on.
 - `comparator` (`Comparator`): The comparison operator.
 - `value` (`str | int | float | datetime`): The expected value. When value_type is provided, must match accordingly.
-- `value_type` (`CastType`): When provided, validates and/or converts the value to the expected type.
+- `value_type` (`CastType, optional`): When provided, validates and/or converts the value to the expected type.
 
 ## ContainerFilters
 
@@ -211,7 +211,7 @@ Configuration for the query engine solver.
   when ``data_type=RAW``; ignored for RLE input.  When omitted and
   ``data_type=RAW``, it is resolved to ``RLE`` at validation time;
   for RLE input the field stays ``None`` and is never consulted.
-- `solver_config` (`SolverConfig`): Per-table column name mappings and filter configuration for
+- `solver_config` (`SolverConfig, optional`): Per-table column name mappings and filter configuration for
   the solver.  Use this when your silver-layer tables use
   non-default column names or when you need project/toolbox
   scoping.  Key sub-fields:
@@ -227,7 +227,7 @@ Configuration for the query engine solver.
   When omitted, all default column names are used and no
   project/toolbox filtering is applied.
 - `measurement_db` (`str, default="MeasurementDB"`): Registered name of the MeasurementDB implementation to use.
-- `measurement_db_config` (`dict`): Keyword arguments for that implementation's config class,
+- `measurement_db_config` (`dict, optional`): Keyword arguments for that implementation's config class,
   merged with the ``source`` tables.
 - `enable_pushdown` (`bool, default=False`): Compute supported expression subtrees (currently
   ``channel.resample(rate)`` on a physical channel) natively in Spark
@@ -398,15 +398,15 @@ Main configuration model.
 
 - `source` (`Source`): Configuration for input data sources.
 - `unity_sink` (`UnitySink`): Configuration for output data location.
-- `container_filters` (`ContainerFilters`): Optional container-level filters (tag-based and/or metric-based).
-- `query_engine` (`QueryEngine`): Optional query engine configuration. Defaults to Solvers.DEFAULT_SOLVER.
-- `incremental` (`IncrementalConfig`): Optional incremental processing configuration. Defaults to IncrementalConfig().
-- `calculated_channels` (`CalculatedChannels`): Optional calculated-channel output configuration (e.g. opting in to the
+- `container_filters` (`ContainerFilters, optional`): Optional container-level filters (tag-based and/or metric-based).
+- `query_engine` (`QueryEngine, optional`): Optional query engine configuration. Defaults to Solvers.DEFAULT_SOLVER.
+- `incremental` (`IncrementalConfig, optional`): Optional incremental processing configuration. Defaults to IncrementalConfig().
+- `calculated_channels` (`CalculatedChannels, optional`): Optional calculated-channel output configuration (e.g. opting in to the
   ``calculated_channel_metrics`` table). Defaults to CalculatedChannels().
-- `full_recalculation` (`FullRecalculation`): Optional scoped full-recalculation request naming aggregations / events /
+- `full_recalculation` (`FullRecalculation, optional`): Optional scoped full-recalculation request naming aggregations / events /
   calculated channels to fully recompute on the next incremental run
   regardless of definition-hash changes. Defaults to None (no override).
-- `measurement_dimensions` (`list of str`): Column names to surface from ``container_metrics`` into the
+- `measurement_dimensions` (`list of str, optional`): Column names to surface from ``container_metrics`` into the
   gold-layer ``measurement_dimension`` table. Names are matched
   **after** ``query_engine.solver_config.container_metrics.column_name_mapping``
   has been applied — i.e. these are the internal (post-mapping)

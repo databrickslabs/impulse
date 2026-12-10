@@ -39,13 +39,13 @@ Initialize a TimeSeriesSelector.
 **Arguments**:
 
 - `expr` (`TagExpression`): Tag expression to select.
-- `uses_alias` (`bool`): Whether the channel resolves via the channel-alias table.
-- `series_type` (`SeriesType`): Which object this selector builds. The default (``CONTINUOUS``)
+- `uses_alias` (`bool, optional`): Whether the channel resolves via the channel-alias table.
+- `series_type` (`SeriesType, optional`): Which object this selector builds. The default (``CONTINUOUS``)
   builds a `SampleSeries`; ``POINTS_IN_TIME`` builds a
   `PointsInTimeSeries`. Matching is identical; only the built
   object and its result dtype differ. This is the plan-time source of
   truth for the series type.
-- `value_type` (`SeriesValueType`): For ``POINTS_IN_TIME``, the declared value data type
+- `value_type` (`SeriesValueType, optional`): For ``POINTS_IN_TIME``, the declared value data type
   (``DOUBLE`` / ``STRING``); ignored otherwise. Drives plan-time typing
   and string-op gating; validated against the silver
   ``poi_channels.dtype`` at solve time.
@@ -108,7 +108,7 @@ string-only op is rejected before Spark runs.
 **Arguments**:
 
 - `cache` (`SeriesCache`): Cache containing time series data.
-- `variant` (`int`): Pushdown variant to load instead of the raw rows (``None``); only
+- `variant` (`int, optional`): Pushdown variant to load instead of the raw rows (``None``); only
   caches serving pushdowns accept it.
 
 **Returns**:
@@ -441,10 +441,10 @@ Initialize a TimeSeriesUDF.
 
 - `func` (`callable`): The user-defined function to apply.
 - `*args`: Arguments for the UDF.
-- `container_tags` (`list of str`): Container-tag keys to inject into *func* as a ``container_tags``
+- `container_tags` (`list of str, optional`): Container-tag keys to inject into *func* as a ``container_tags``
   keyword argument at build time (keyword-only; not treated as an
   operand).
-- `container_metrics` (`list of str`): Container-metric columns to inject into *func* as a
+- `container_metrics` (`list of str, optional`): Container-metric columns to inject into *func* as a
   ``container_metrics`` keyword argument at build time
   (keyword-only; not treated as an operand).
 - `**kwargs`: Keyword arguments for the UDF.
@@ -499,9 +499,9 @@ Initialize a CallableTimeSeriesExpression.
 **Arguments**:
 
 - `func` (`callable`): Function to wrap.
-- `container_tags` (`list of str`): Container-tag keys forwarded to each `TimeSeriesUDF` this
+- `container_tags` (`list of str, optional`): Container-tag keys forwarded to each `TimeSeriesUDF` this
   wrapper builds.
-- `container_metrics` (`list of str`): Container-metric columns forwarded to each `TimeSeriesUDF`
+- `container_metrics` (`list of str, optional`): Container-metric columns forwarded to each `TimeSeriesUDF`
   this wrapper builds.
 
 #### \_\_call\_\_

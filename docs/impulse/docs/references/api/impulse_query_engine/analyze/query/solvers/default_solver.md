@@ -39,21 +39,21 @@ column names exposed by `SolverConfig`.
 - `spark` (`SparkSession`): Spark session used for query execution.
 - `config` (`SolverConfig or None`): Optional configuration.  When *None* (default) no filtering by
   project or toolbox is applied.
-- `is_raw_data` (`bool`): Whether the input data is raw point data (timestamp column)
+- `is_raw_data` (`bool, optional`): Whether the input data is raw point data (timestamp column)
   rather than RLE format (tstart/tend columns).
-- `drop_implausible_data` (`bool`): Whether to drop data points marked as implausible before
+- `drop_implausible_data` (`bool, optional`): Whether to drop data points marked as implausible before
   processing.  Requires an ``is_plausible`` column in the
   silver layer.
-- `raw_encoder` (`RawEncoder`): Which encoder converts RAW point data into intervals for solving.
+- `raw_encoder` (`RawEncoder, optional`): Which encoder converts RAW point data into intervals for solving.
   ``RawEncoder.RLE`` (default) run-length encodes equal-valued runs;
   ``RawEncoder.INTERVAL`` only derives ``tend`` and drops exact
   duplicates.  Only consulted when ``is_raw_data`` is ``True``.
-- `enable_pushdown` (`bool`): Whether to compute supported expression subtrees (e.g.
+- `enable_pushdown` (`bool, optional`): Whether to compute supported expression subtrees (e.g.
   ``channel.resample(rate)``) natively in Spark before the pandas UDF, so
   fewer rows are shipped to it (see `QueryOptimizer`).  A channel
   is only pushed down when every use of it in the solve is.  Default
   ``False``.
-- `pushdown_chunk_rows` (`int`): Average number of rows per chunk of a pushed-down channel (a sample
+- `pushdown_chunk_rows` (`int, optional`): Average number of rows per chunk of a pushed-down channel (a sample
   counts once per pushed-down expression reading it).  A chunk is processed
   as one group: larger chunks need more memory per group.  Must be
   ``>= 1``; only used with ``enable_pushdown``.  Default ``500000``.
@@ -116,7 +116,7 @@ container IDs because no narrow tag table exists.
 - `query` (`QueryBuilder`): Query object containing filters and db info.
 - `container_df` (`pyspark.sql.DataFrame`): DataFrame containing tag-filtered container IDs (output of
   `filter_container_tags`).
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Pre-filtered container_metrics DataFrame.  When provided, it
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Pre-filtered container_metrics DataFrame.  When provided, it
   replaces the read from ``query.db.container_metrics``.
 
 **Returns**:
@@ -335,7 +335,7 @@ those containers.
 
 - `query` (`QueryBuilder`): Query object (selections + db info).
 - `channels_df` (`pyspark.sql.DataFrame`): Channel-match frame from the filter pipeline.
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Incremental container subset to scope the metadata read to.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Incremental container subset to scope the metadata read to.
 
 **Returns**:
 

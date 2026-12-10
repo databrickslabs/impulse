@@ -41,9 +41,9 @@ Initialize a PointValueAggregator object.
 - `channel_names` (`list of str`): Display names for the signals. Must be the same length as input_expressions.
 - `event` (`Event`): Event whose instants define where the channels are sampled. Required; its
   expression must evaluate to ``PointsInTime`` (e.g. a ``PointsInTimeEvent``).
-- `desc` (`str`): Description of the aggregation.
-- `agg_type` (`str`): Type of aggregation, defaults to "point_value_aggregator".
-- `values_unit` (`str`): Unit of the sampled values.
+- `desc` (`str, optional`): Description of the aggregation.
+- `agg_type` (`str, optional`): Type of aggregation, defaults to "point_value_aggregator".
+- `values_unit` (`str, optional`): Unit of the sampled values.
 
 #### get\_id
 
@@ -138,10 +138,10 @@ Determine and process aggregations for a list of PointValueAggregator visuals.
 
 - `spark` (`pyspark.sql.SparkSession`): Spark session to use for computation.
 - `aggregations` (`list of PointValueAggregator`): List of PointValueAggregator visual aggregations.
-- `solved_df` (`DataFrame`): Pre-solved wide DataFrame from centralized batch solve. Required.
-- `query` (`QueryBuilder`): Query builder (unused, kept for interface compatibility).
-- `solver` (`QuerySolver`): Solver (unused, kept for interface compatibility).
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers (unused, kept for interface compatibility).
+- `solved_df` (`DataFrame, optional`): Pre-solved wide DataFrame from centralized batch solve. Required.
+- `query` (`QueryBuilder, optional`): Query builder (unused, kept for interface compatibility).
+- `solver` (`QuerySolver, optional`): Solver (unused, kept for interface compatibility).
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers (unused, kept for interface compatibility).
 
 **Returns**:
 

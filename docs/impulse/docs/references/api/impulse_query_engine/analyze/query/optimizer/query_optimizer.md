@@ -42,7 +42,7 @@ subtrees are evaluated in pandas as before.
 
 **Arguments**:
 
-- `rules` (`Sequence[PushdownRule]`): Rules to apply, in priority order.  Defaults to `default_rules`.
+- `rules` (`Sequence[PushdownRule], optional`): Rules to apply, in priority order.  Defaults to `default_rules`.
 
 #### optimize
 
