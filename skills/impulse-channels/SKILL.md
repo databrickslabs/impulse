@@ -66,7 +66,11 @@ report.add_calculated_channel(speed_kmh)
 
 Multi-channel expressions (e.g. `eng_rpm * torque`) are time-base synchronized automatically; emitted
 intervals are the intersection. The `channel_id` is a deterministic hash of the sorted `identity` — the
-same value in both the fact and dimension tables, so they join on it.
+same value in both the fact and dimension tables, so they join on it. Its type follows the silver
+`channel_id`: an integer for integer or long ids, and the same number as a string (e.g. `"374975778"`)
+for string ids; other `channel_id` types are not implemented yet. The calculated-channel tables of one
+`table_prefix` hold one `channel_id` type: a report with string ids can't write to tables with integer
+ids (or the reverse) and fails with a `ValueError`. Use a new `table_prefix`, or drop those tables first.
 
 ## Ad-hoc: solve_calculated_channels
 

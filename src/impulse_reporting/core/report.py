@@ -6,7 +6,7 @@ from typing import Any
 from databricks.sdk import WorkspaceClient
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import StructType
+from pyspark.sql.types import DataType, StringType, StructType
 
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
@@ -135,6 +135,8 @@ class Report:
         self.channel_mapping_resolution_dimension_df = None
         self._is_incremental = None
         self._changed_channel_ids = {}
+        # Silver channel_id type, read once when the first calculated channel is added.
+        self._silver_channel_id_type: DataType | None = None
 
         if config:
             self.config = Report.load_config_from_dict(config)
@@ -493,6 +495,10 @@ class Report:
         """
         Add a calculated channel to the report.
 
+        The channel's ``channel_id`` is written in the type of the silver
+        ``channel_id`` column (a string for string silver ids), so the silver
+        ``channels`` schema is read once, when the first calculated channel is added.
+
         Parameters
         ----------
         channel : CalculatedChannel
@@ -501,9 +507,22 @@ class Report:
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If the silver ``channel_id`` column is not an integer, long or string column.
         """
-        self.calculated_channels.append(channel)
+        # Ids follow the silver channel_id type, so set it before anything reads get_id().
+        channel.set_channel_id_type(self._resolve_silver_channel_id_type())
         channel.set_report_id(self.report_id)
+        self.calculated_channels.append(channel)
+
+    def _resolve_silver_channel_id_type(self) -> DataType:
+        """Return the silver ``channel_id`` type, reading the channels schema once."""
+        if self._silver_channel_id_type is None:
+            self._silver_channel_id_type = self.solver.channel_id_type(self.spark, self.query)
+        return self._silver_channel_id_type
 
     def get_calculated_channels(self) -> list:
         """
@@ -515,6 +534,44 @@ class Report:
             List of calculated channels.
         """
         return self.calculated_channels
+
+    def _validate_calculated_channel_id_type(self) -> None:
+        """Raise if an existing calculated-channel table holds another ``channel_id`` type.
+
+        Integer and long silver ids are stored as ``long``, string ids as ``string``. A table
+        of the other kind can't take this report's ids: an incremental MERGE would cast them
+        into it, no stored id would match ``get_id()`` again, and every channel would be
+        recomputed on every run. The check reads table schemas only and runs before anything
+        is computed.
+
+        Raises
+        ------
+        ValueError
+            If the fact, dimension or metrics table of this ``table_prefix`` stores
+            ``channel_id`` as a string and the silver ids aren't strings, or the other way
+            round.
+        """
+        if self.sink is None or not self.calculated_channels:
+            return
+        channel_id_col = self.solver.config.channel_id_col
+        silver_type = self._resolve_silver_channel_id_type()
+        for channel_type in ChannelType:
+            for uri in (
+                self.sink.config.get_output_uri_fact_table(channel_type),
+                self.sink.config.get_output_uri_dimension_table(channel_type),
+                self.sink.config.get_output_uri_channel_metrics_table(channel_type),
+            ):
+                if not self.spark.catalog.tableExists(uri):
+                    continue
+                stored = self.spark.read.table(uri).schema[channel_id_col].dataType
+                if isinstance(stored, StringType) != isinstance(silver_type, StringType):
+                    raise ValueError(
+                        f"{uri} stores channel_id as {stored.simpleString()}, but the silver "
+                        f"channel_id of this report is {silver_type.simpleString()}. The "
+                        "calculated-channel tables of a table_prefix hold one channel_id type: "
+                        "write this report to another table_prefix, or drop its "
+                        "calculated-channel tables."
+                    )
 
     def _validate_unique_calculated_channels(self):
         """
@@ -744,7 +801,7 @@ class Report:
         self,
         changed_aggregation_ids: dict[str, list[int]],
         changed_event_ids: dict[str, list[int]],
-        changed_channel_ids: dict[str, list[int]] = None,
+        changed_channel_ids: dict[str, list[int | str]] = None,
     ):
         """
         Persist results using incremental strategy.
@@ -757,7 +814,7 @@ class Report:
             Mapping of aggregation type to list of visual_ids with changed definitions.
         changed_event_ids : dict[str, list[int]]
             Mapping of event type to list of event_ids with changed definitions.
-        changed_channel_ids : dict[str, list[int]], optional
+        changed_channel_ids : dict[str, list[int | str]], optional
             Mapping of channel type to list of channel_ids with changed definitions.
 
         Returns
@@ -1055,6 +1112,15 @@ class Report:
             - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
               (which itself defaults to False).
 
+        Raises
+        ------
+        ValueError
+            If an existing calculated-channel table of this ``table_prefix`` holds another
+            ``channel_id`` type than the silver ``channel_id`` (string ids into tables with
+            integer ids, or the other way round; integer and long count as the same type).
+            Raised before anything is computed. Use another ``table_prefix``, or drop those
+            tables first.
+
         Notes
         -----
         If a batch is detected again unchanged after being persisted (no forward
@@ -1124,6 +1190,11 @@ class Report:
 
         # Validate that any scoped full-recalculation names match registered entities
         self._validate_full_recalculation_scope()
+
+        # Validate the calculated channels: unique identities, and gold tables that can
+        # take their channel ids
+        self._validate_unique_calculated_channels()
+        self._validate_calculated_channel_id_type()
 
         # Pin one consistent Delta snapshot of every configured silver input for
         # the whole run so mid-run table changes cannot leak across lazy stages
@@ -1299,7 +1370,6 @@ class Report:
         # channel type then shapes. Changed definitions recompute over the changed
         # scope (all containers, or gold+capped under a cap); unchanged ones over the
         # incrementally-detected subset.
-        self._validate_unique_calculated_channels()
         channels_by_type = group_selectables_by_type(self.calculated_channels, ChannelType)
         changed_channels_by_type, unchanged_channels_by_type, self._changed_channel_ids = (
             split_by_hash_change(
@@ -1331,12 +1401,14 @@ class Report:
             changed_channels_by_type,
             ChannelType,
             changed_channel_solved_df,
+            solver_config=self.solver.config,
         )
         unchanged_channel_dfs = dispatch_calculated_channels(
             self.spark,
             unchanged_channels_by_type,
             ChannelType,
             unchanged_channel_solved_df,
+            solver_config=self.solver.config,
         )
         self.calculated_channel_dfs = merge_changed_unchanged(
             changed_channel_dfs, unchanged_channel_dfs
@@ -1361,6 +1433,7 @@ class Report:
                 channels_by_type,
                 changed_channel_dfs,
                 ChannelType,
+                solver_config=self.solver.config,
                 attribute_columns=cc.attribute_columns,
                 kpis=cc.kpis,
             )
@@ -1369,6 +1442,7 @@ class Report:
                 channels_by_type,
                 unchanged_channel_dfs,
                 ChannelType,
+                solver_config=self.solver.config,
                 attribute_columns=cc.attribute_columns,
                 kpis=cc.kpis,
             )

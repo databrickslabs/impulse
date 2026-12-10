@@ -73,7 +73,7 @@ speed_kmh = CalculatedChannel(
 1. The `expr` is evaluated per measurement container by the solver, yielding a `SampleSeries` for each container.
 2. The channels' narrow solve is **batched from the `Report`** (the same pattern events and aggregations use): the channels are packed into batches of at most `query_engine.max_channels_per_batch` distinct input channels (a calculated channel whose own inputs exceed the cap gets a batch of its own), each batch is solved via `QueryBuilder.solve_calculated_channels` and persisted as a temporary table (`__impulse_temp_{run_id}_{batch_idx}`), and the batches are unioned into the final `calculated_channel_fact`. Multi-channel expressions (e.g. `rpm + speed`) are time-base synchronized automatically; emitted intervals are the intersection.
 3. Each series is exploded into one row per sample interval: `container_id, channel_id, tstart, tend, value`. The `identity` is **not** on the fact — it lives on the dimension, joined via `channel_id`.
-4. The `channel_id` is a deterministic hash of the sorted `identity` — the same value appears in both the fact and dimension tables, so they join directly.
+4. The `channel_id` is a deterministic hash of the sorted `identity` — the same value appears in both the fact and dimension tables, so they join directly. Its type follows the silver `channel_id` column: an integer for integer or long silver ids, and the same number as a string for string silver ids (other types are not implemented yet).
 5. The sample rows are written to the `calculated_channel_fact` table; the channel definition (name, description, expression, identity) is written to the `calculated_channel_dimension` table.
 
 :::note Requires a DefaultSolver
@@ -116,7 +116,7 @@ Stores channel definitions (one row per calculated channel per report).
 
 | Column                | Type              | Description                                                                                  |
 |-----------------------|-------------------|----------------------------------------------------------------------------------------------|
-| `channel_id`          | `long`            | Unique channel identifier (deterministic hash of the sorted `identity`).                     |
+| `channel_id`          | `long`            | Unique channel identifier (deterministic hash of the sorted `identity`). `string` for string silver ids. |
 | `report_id`           | `int`             | Report identifier.                                                                           |
 | `channel_type`        | `str`             | `"CALCULATED_CHANNEL"`.                                                                       |
 | `channel_name`        | `str`             | Channel name (from `identity["channel_name"]`).                                              |
@@ -134,7 +134,7 @@ run-length-encoded shape as the silver `channels` table.
 | Column         | Type     | Description                                                     |
 |----------------|----------|-----------------------------------------------------------------|
 | `container_id` | `int`    | Container identifier. Type is inherited from the silver source. |
-| `channel_id`   | `long`   | Foreign key to `calculated_channel_dimension`.                  |
+| `channel_id`   | `long`   | Foreign key to `calculated_channel_dimension`. Type follows the silver `channel_id` (`string` for string silver ids). |
 | `tstart`       | `long`   | Sample interval start timestamp.                                |
 | `tend`         | `long`   | Sample interval end timestamp.                                  |
 | `value`        | `double` | Computed value over the interval.                               |
@@ -144,6 +144,12 @@ run-length-encoded shape as the silver `channels` table.
 Both tables carry the configurable `table_prefix` (e.g. `{prefix}_calculated_channel_fact`). See the
 [gold layer schema](../../data_model/gold_layer_event_normalized.md) for how they fit the star schema, and
 [incremental processing](./index.md#incremental-processing) for how definition changes are reprocessed.
+
+The calculated-channel tables of one `table_prefix` hold one `channel_id` type. A report whose silver
+`channel_id` type differs from the tables it would write to (string ids into tables with integer ids, or
+the other way round) fails with a `ValueError` at the start of the run, before anything is computed;
+integer and long count as the same type. To switch a report from integer to string channel ids, write it to a new `table_prefix`, or
+drop its calculated-channel tables first.
 
 ---
 
@@ -163,7 +169,7 @@ the report's channels), and one per configured attribute key.
 | Column         | Type     | Description                                                                                     |
 |----------------|----------|-------------------------------------------------------------------------------------------------|
 | `container_id` | `int`    | Container identifier. Type is inherited from the silver source.                                 |
-| `channel_id`   | `long`   | Calculated-channel identifier (matches the fact and dimension).                                 |
+| `channel_id`   | `long`   | Calculated-channel identifier (matches the fact and dimension). Type follows the silver `channel_id` (`string` for string silver ids). |
 | *identity cols*| `str`    | One column per identity key (e.g. `channel_name`, `data_key`); `null` where a channel omits it. |
 | *attribute cols*| `str`   | One column per `attribute_columns` entry (e.g. `unit`); `null` where a channel omits it.        |
 | `value_type`   | `str`    | `"double"`.                                                                                      |

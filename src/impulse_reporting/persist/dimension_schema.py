@@ -1,5 +1,6 @@
 from pyspark.sql.types import (
     ArrayType,
+    DataType,
     DoubleType,
     IntegerType,
     LongType,
@@ -81,19 +82,44 @@ STATS_AGGREGATOR_DIMENSION_SCHEMA = StructType(
     ]
 )
 
-# Metadata for calculated channels. ``channel_id`` is the deterministic entity id
-# (identical to the fact's channel_id), ``definition_hash`` drives incremental
-# reprocessing, and ``identity`` is a ``MapType(string, string)`` holding the full
-# identity dict — self-describing, with no fixed per-key columns.
-CALCULATED_CHANNEL_DIMENSION_SCHEMA = StructType(
-    [
-        StructField("channel_id", LongType(), False),
-        StructField("report_id", IntegerType(), False),
-        StructField("channel_type", StringType(), True),
-        StructField("channel_description", StringType(), True),
-        StructField("channel_expression", StringType(), True),
-        StructField("identity", MapType(StringType(), StringType()), True),
-        StructField("definition_hash", LongType(), True),
-        StructField("attributes", MapType(StringType(), StringType()), True),
-    ]
-)
+
+def calculated_channel_dimension_schema(channel_id_type: DataType) -> StructType:
+    """Return the calculated-channel dimension schema for the silver ``channel_id`` type.
+
+    ``channel_id`` is the deterministic entity id (identical to the fact's
+    ``channel_id``). Its type follows the silver ``channel_id`` (see
+    ``CalculatedChannel.set_channel_id_type``): ``long`` for integer and long sources,
+    ``string`` for string sources. ``definition_hash`` drives incremental reprocessing,
+    and ``identity`` is a ``MapType(string, string)`` holding the full identity dict —
+    self-describing, with no fixed per-key columns.
+
+    Parameters
+    ----------
+    channel_id_type : pyspark.sql.types.DataType
+        Type of the silver ``channel_id`` column.
+
+    Returns
+    -------
+    StructType
+        The dimension schema with ``channel_id`` typed accordingly.
+    """
+    if isinstance(channel_id_type, StringType):
+        dimension_channel_id_type = StringType()
+    else:
+        dimension_channel_id_type = LongType()
+    return StructType(
+        [
+            StructField("channel_id", dimension_channel_id_type, False),
+            StructField("report_id", IntegerType(), False),
+            StructField("channel_type", StringType(), True),
+            StructField("channel_description", StringType(), True),
+            StructField("channel_expression", StringType(), True),
+            StructField("identity", MapType(StringType(), StringType()), True),
+            StructField("definition_hash", LongType(), True),
+            StructField("attributes", MapType(StringType(), StringType()), True),
+        ]
+    )
+
+
+# Metadata for calculated channels with integer or long silver channel ids.
+CALCULATED_CHANNEL_DIMENSION_SCHEMA = calculated_channel_dimension_schema(LongType())

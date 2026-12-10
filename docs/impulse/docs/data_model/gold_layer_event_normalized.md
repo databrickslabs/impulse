@@ -216,6 +216,10 @@ measurement_dimension ||--o{ channel_mapping_resolution_dimension : container_id
 event_instance_fact }o--|| event_dimension: event_id
 ```
 
+In the calculated-channel tables, `channel_id` is a `string` instead of a `long` when the silver
+`channel_id` is a string column. All calculated-channel tables of one `table_prefix` hold the same
+`channel_id` type (see [Channels](../references/report/channel.md)).
+
 The `measurement_dimension` table also contains additional columns
 selected dynamically from
 [`config.measurement_dimensions`](../config/configuration.md#measurement_dimensions-optional)

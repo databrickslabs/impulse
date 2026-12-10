@@ -209,7 +209,7 @@ class PushdownPlan:
 
     def native_targets(
         self, selections: Iterable[Any]
-    ) -> dict[int, dict[int, list[tuple[int, bool]]]] | None:
+    ) -> dict[int, dict[int, list[tuple[int | str, bool]]]] | None:
         """Sources of calculated channels that are pushed down as a whole.
 
         Parameters
@@ -235,7 +235,7 @@ class PushdownPlan:
         selections = list(selections)
         if not selections:
             return None
-        targets: dict[int, dict[int, list[tuple[int, bool]]]] = {}
+        targets: dict[int, dict[int, list[tuple[int | str, bool]]]] = {}
         for selection in selections:
             if not isinstance(selection, CalculatedChannel):
                 return None

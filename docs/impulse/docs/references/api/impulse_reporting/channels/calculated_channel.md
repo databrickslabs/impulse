@@ -71,13 +71,34 @@ def set_report_id(report_id: int)
 Set the owning report id.
 
 
+#### set\_channel\_id\_type
+
+```python
+def set_channel_id_type(dtype: T.DataType) -> None
+```
+
+Write the channel id in the type of the silver ``channel_id`` column.
+
+Called by :meth:`Report.add_calculated_channel`; delegates to the wrapped
+query-engine channel, see ``CalculatedChannel.set_channel_id_type`` there.
+
+**Arguments**:
+
+- `dtype` (`pyspark.sql.types.DataType`): Type of the silver ``channel_id`` column.
+
+**Raises**:
+
+- `ValueError`: If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+
 #### get\_id
 
 ```python
-def get_id() -> int
+def get_id() -> int | str
 ```
 
 Return the deterministic entity id (also the fact/dimension ``channel_id``).
+
+An ``int``, or the same number as a ``str`` for string silver channel ids.
 
 
 #### get\_expression
@@ -145,7 +166,8 @@ def determine_calculated_channels(
         spark: SparkSession,
         channels: list[CalculatedChannel],
         *,
-        solved_df: DataFrame = None) -> DataFrame | None
+        solved_df: DataFrame = None,
+        solver_config: SolverConfig) -> DataFrame | None
 ```
 
 Shape the already-solved narrow rows into this type's fact rows.
@@ -164,6 +186,7 @@ so the filter needs no join.
 - `channels` (`list of CalculatedChannel`): The channels whose rows to select from ``solved_df``.
 - `solved_df` (`DataFrame`): Narrow batched solve output (``container_id, channel_id, tstart, tend,
 value, identity``). ``None`` (no channels solved) returns ``None``.
+- `solver_config` (`SolverConfig`): Solver config providing the internal ``channel_id`` column name.
 
 **Returns**:
 
@@ -192,6 +215,7 @@ def determine_channel_metrics(
         channels: list[CalculatedChannel],
         fact_df: DataFrame | None,
         *,
+        solver_config: SolverConfig,
         attribute_columns: list[str] | None = None,
         kpis: list[str] | None = None) -> DataFrame | None
 ```
@@ -219,6 +243,7 @@ and the attribute is skipped.
 attributes.
 - `fact_df` (`DataFrame or None`): Narrow fact DataFrame (output of :meth:`determine_calculated_channels`).
 ``None`` returns ``None``.
+- `solver_config` (`SolverConfig`): Solver config providing the internal column names of the fact rows.
 - `attribute_columns` (`list of str`): Attribute keys to surface as columns.  Default/empty → no attribute
 columns.  A key no channel defines yields an all-null column.
 - `kpis` (`list of str`): KPI names to compute (see ``calculated_channel_kpis.KPI_BUILDERS``); the

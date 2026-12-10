@@ -48,6 +48,27 @@ callers add those on top when needed.
 
 `pyspark.sql.DataFrame`: The scoped, column-mapped ``container_metrics`` frame.
 
+#### channel\_id\_type
+
+```python
+def channel_id_type(spark, query) -> T.DataType
+```
+
+Return the type of the silver ``channels.channel_id`` column after column mapping.
+
+Calculated channels write their ids in this type (see
+:meth:`CalculatedChannel.set_channel_id_type`). Only the table schema is read,
+so no Spark job runs.
+
+**Arguments**:
+
+- `spark` (`SparkSession`): Spark session used to read the channels table.
+- `query` (`QueryBuilder`): Query whose measurement DB provides the channels table.
+
+**Returns**:
+
+`pyspark.sql.types.DataType`: Type of the column-mapped ``channel_id`` column.
+
 #### filter\_container\_tags
 
 ```python
