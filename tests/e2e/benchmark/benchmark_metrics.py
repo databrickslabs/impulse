@@ -114,13 +114,15 @@ GATED = {
     "cluster": ["wall_s", "executor_run_time_s", "peak_executor_python_rss_bytes"],
     "serverless": ["wall_s", "task_time_s", "peak_driver_python_rss_bytes"],
 }
-# Memory below this isn't gated: there, noise of ~0.1 GiB exceeds the limit.
-MIN_GATED_BYTES = 2**30
+# Gated memory metrics, and the increase over the baseline that's still noise (up to ~0.2 GiB,
+# above the limit in the scenarios of ~0.5 GiB).
+MEMORY_METRICS = {"peak_executor_python_rss_bytes", "peak_driver_python_rss_bytes"}
+MEMORY_NOISE_BYTES = 2**28
 
 
-def is_gated_value(metric, value):
-    """Whether *value* of a gated *metric* is large enough to gate."""
-    return not metric.endswith("_bytes") or value >= MIN_GATED_BYTES
+def within_noise(metric, value, baseline):
+    """Whether *value* of *metric* is at most its noise above *baseline*."""
+    return metric in MEMORY_METRICS and value - baseline <= MEMORY_NOISE_BYTES
 
 
 # Parallel requests for the plans of a scenario's queries, and attempts per request (backoff
