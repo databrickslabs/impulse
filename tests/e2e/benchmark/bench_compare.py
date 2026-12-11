@@ -29,7 +29,7 @@ import statistics
 
 import pyspark.sql.functions as F
 from bench_utils import params, spark
-from benchmark_metrics import GATED, METRICS, compute_kind
+from benchmark_metrics import GATED, METRICS, MIN_GATED_BYTES, compute_kind, is_gated_value
 from benchmark_plans import diff as plan_diff
 from benchmark_report import GATED_SCENARIOS as ALL_GATED_SCENARIOS
 from benchmark_report import (
@@ -144,7 +144,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         significant = median and abs(median) >= 1e-3 * max(abs(value), 1.0)
         delta = (value - median) / median if significant else None
         flag = ""
-        gated = scenario in GATED_SCENARIOS and metric in GATED
+        gated = scenario in GATED_SCENARIOS and metric in GATED and is_gated_value(metric, value)
         if gated and delta is not None and delta > p.max_regression:
             regressions.append(f"{scenario}.{metric} {delta:+.0%}")
             flag = " ❌"
@@ -209,7 +209,7 @@ if regressions:
 else:
     lines.append(
         f"✅ No regression above {limit} in {', '.join(GATED)} of "
-        f"{', '.join(sorted(GATED_SCENARIOS))}."
+        f"{', '.join(sorted(GATED_SCENARIOS))} (memory from {fmt('_bytes', MIN_GATED_BYTES)})."
     )
 markdown = "\n".join(lines)
 print(markdown)
