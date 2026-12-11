@@ -23,8 +23,8 @@
     "docusaurus-lunr-search": "3.6.1",
     "lucide-react": "0.471.2",
     "prism-react-renderer": "2.4.1",
-    "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@docusaurus/module-type-aliases": "3.10.2",
