@@ -27,8 +27,15 @@ env:
 
 jobs:
   # The e2e tests don't read docs/, so PRs that touch only docs/ skip them (see acceptance.yml).
+  # Skipping this job skips e2e too. Fork PRs get no secrets; mirror them with
+  # `make fork-sync PR=<n>` (see acceptance.yml). Runs triggered by Dependabot get none either;
+  # run the workflow by hand on its branch.
   changes:
-    if: github.event.action != 'closed' && !github.event.pull_request.head.repo.fork
+    if: >-
+      github.event.action != 'closed'
+      && !github.event.pull_request.draft
+      && !github.event.pull_request.head.repo.fork
+      && github.actor != 'dependabot[bot]'
     runs-on:
       group: databrickslabs-protected-runner-group
       labels: linux-ubuntu-latest
@@ -50,14 +57,7 @@ jobs:
   e2e:
     name: E2E on Databricks (serverless)
     needs: changes
-    # Fork PRs get no secrets; mirror them with `make fork-sync PR=<n>` (see acceptance.yml).
-    # Runs triggered by Dependabot get none either; run the workflow by hand on its branch.
-    if: >-
-      github.event.action != 'closed'
-      && needs.changes.outputs.code != 'false'
-      && !github.event.pull_request.draft
-      && !github.event.pull_request.head.repo.fork
-      && github.actor != 'dependabot[bot]'
+    if: needs.changes.outputs.code != 'false'
     runs-on:
       group: databrickslabs-protected-runner-group
       labels: linux-ubuntu-latest

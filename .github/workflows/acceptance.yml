@@ -37,25 +37,24 @@ jobs:
       labels: linux-ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+    # The merge queue checks everything; PRs and pushes only what their change touches.
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: github.event_name != 'merge_group'
         with:
           fetch-depth: 2
 
-      # The merge queue checks everything; PRs and pushes only what their change touches.
       - name: Does the change touch anything outside docs/?
         id: diff
+        if: github.event_name != 'merge_group'
         run: |
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            exit 0
-          fi
           if git diff --quiet HEAD^ HEAD -- . ':!docs'; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
   lint:
     name: Lint and format check
-    needs: [ not-a-fork, changes ]
+    needs: changes
     if: needs.changes.outputs.code != 'false'
     runs-on:
       group: databrickslabs-protected-runner-group
