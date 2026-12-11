@@ -26,12 +26,35 @@ env:
   BUNDLE_VAR_suffix: ${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
 
 jobs:
+  # The e2e tests don't read docs/, so PRs that touch only docs/ skip them (see acceptance.yml).
+  changes:
+    if: github.event.action != 'closed' && !github.event.pull_request.head.repo.fork
+    runs-on:
+      group: databrickslabs-protected-runner-group
+      labels: linux-ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 2
+
+      # Nightly and manual runs test everything; PRs only when they touch more than docs/.
+      - name: Does the PR touch anything outside docs/?
+        id: diff
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^ HEAD -- . ':!docs'; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   e2e:
     name: E2E on Databricks (serverless)
+    needs: changes
     # Fork PRs get no secrets; mirror them with `make fork-sync PR=<n>` (see acceptance.yml).
     # Runs triggered by Dependabot get none either; run the workflow by hand on its branch.
     if: >-
       github.event.action != 'closed'
+      && needs.changes.outputs.code != 'false'
       && !github.event.pull_request.draft
       && !github.event.pull_request.head.repo.fork
       && github.actor != 'dependabot[bot]'
