@@ -13,6 +13,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     ConditionPushdownRule,
     LinkContract,
     Phase,
+    Pushdown,
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
@@ -106,12 +107,33 @@ class TestNativeTargets:
     def test_needs_every_selection_to_be_a_whole_pushdown(self, selectors):
         rpm, spd = selectors["pushed"], selectors["pushed_2"]
         native = _cc(rpm.resample(1e6), "rpm_1s")
-        for other in (_cc(spd.resample(1e6) * 2, "spd_x2"), spd.resample(1e6)):
+        # A TSAL UDF stays in pandas.
+        for other in (_cc(spd.resample(1e6).apply(lambda s: s * 2), "spd_x2"), spd.resample(1e6)):
             selections = [native, other]
             plan = QueryOptimizer().optimize(selections, _LONG)
             assert not plan.is_empty
             assert plan.native_targets(selections) is None
         assert QueryOptimizer().optimize([native], _LONG).native_targets([]) is None
+
+    def test_maps_convert_in_spark_once(self, selectors):
+        rpm = selectors["pushed"]
+        aliased = _channel("vehicle_speed", uses_alias=True)
+        channels = [
+            _cc(rpm * 60, "rpm_per_min"),
+            _cc(aliased * 3.6, "vehicle_speed_kmh"),
+            _cc(aliased.resample(1e6) * 3.6, "vehicle_speed_kmh_1s"),
+        ]
+        plan = QueryOptimizer().optimize(
+            channels, _LONG, native=lambda p: p.native_targets(channels) is not None
+        )
+        targets = plan.native_targets(channels)
+        assert targets is not None
+        # The maps of the aliased channel convert in Spark: the rows are not converted again.
+        flags = [
+            flag for by_selector in targets.values() for t in by_selector.values() for _, flag in t
+        ]
+        assert flags == [False, False, False]
+        assert [node.converted for node in plan.pushed_nodes] == [False, True, True]
 
     def test_pushdown_whose_rows_are_not_samples_is_not_native(self, selectors):
         # Intervals are not the rows of a channel.
@@ -136,6 +158,21 @@ class TestNativeTargets:
         plan = QueryOptimizer().optimize(channels, _LONG)
         assert plan.native_targets(channels) is not None
         assert plan.native_targets([_cc(selectors["pushed"].resample(1e6), "rpm_1s")]) is None
+
+
+def test_pushdowns_of_one_variant_must_agree_on_unit_conversion():
+    # A rule computing on converted values must keep the alias flag in its params.
+    class _AliasBlind(ResamplePushdownRule):
+        def contract(self, pushdown):
+            return LinkContract((Phase.ROW,), converted=pushdown.selector.uses_alias)
+
+    rule = _AliasBlind()
+    direct, aliased = _channel("x"), _channel("x", uses_alias=True)
+    nodes = [
+        (s, Pushdown(rule=rule, selector=s, params=(), consumed=(s,))) for s in (direct, aliased)
+    ]
+    with pytest.raises(ValueError, match="disagree on unit conversion"):
+        PushdownPlan.build(nodes, [direct.selector_id])
 
 
 class TestProducerGroups:

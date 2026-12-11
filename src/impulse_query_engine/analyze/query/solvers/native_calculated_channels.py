@@ -3,8 +3,8 @@
 When every calculated channel of a solve is a pushdown as a whole
 (:meth:`PushdownPlan.native_targets`), its rows are the pushdown's derived rows.  They
 must equal what :meth:`DefaultSolver._solve_calculated_channels_udf` emits: values get
-the conversion factor for aliased selectors, and the round-trip through float64 and
-Arrow is mirrored (integral times via double, NaN as null).
+the conversion factor for aliased selectors unless Spark converted them already, and the
+round-trip through float64 and Arrow is mirrored (integral times via double, NaN as null).
 """
 
 from __future__ import annotations
@@ -20,14 +20,14 @@ from impulse_query_engine.analyze.query.optimizer.context import converted
 
 from .solver_config import SolverConfig
 
-#: ``{variant: {selector_id: [(channel_id, uses_alias), ...]}}``, as returned by
-#: :meth:`PushdownPlan.native_targets`.
+#: ``{variant: {selector_id: [(channel_id, converts), ...]}}``, as returned by
+#: :meth:`PushdownPlan.native_targets`: *converts* applies the conversion factor.
 Targets = Mapping[int, Mapping[int, Sequence[tuple[int, bool]]]]
 
-_CHANNEL_ID, _USES_ALIAS = "_cc_channel_id", "_cc_uses_alias"
+_CHANNEL_ID, _CONVERTS = "_cc_channel_id", "_cc_converts"
 _TARGET_TYPE = T.ArrayType(
     T.StructType(
-        [T.StructField(_CHANNEL_ID, T.LongType()), T.StructField(_USES_ALIAS, T.BooleanType())]
+        [T.StructField(_CHANNEL_ID, T.LongType()), T.StructField(_CONVERTS, T.BooleanType())]
     )
 )
 
@@ -71,7 +71,7 @@ def native_calculated_channel_rows(
     )
     value = F.col(val).cast("double")
     if has_conversion:
-        value = converted(value, F.col(conv), F.col(_USES_ALIAS))
+        value = converted(value, F.col(conv), F.col(_CONVERTS))
     return rows.select(
         cid,
         F.col(_CHANNEL_ID).cast(schema[ch].dataType).alias(ch),
@@ -126,15 +126,15 @@ def _targets_by_selector(by_selector: Mapping[int, Sequence[tuple[int, bool]]]) 
             for selector_id, channels in sorted(by_selector.items())
             for item in (
                 F.lit(selector_id).cast("long"),
-                F.array(*[_target(channel_id, alias) for channel_id, alias in channels]),
+                F.array(*[_target(channel_id, converts) for channel_id, converts in channels]),
             )
         ]
     )
 
 
-def _target(channel_id: int, uses_alias: bool) -> Column:
+def _target(channel_id: int, converts: bool) -> Column:
     return F.struct(
-        F.lit(channel_id).cast("long").alias(_CHANNEL_ID), F.lit(uses_alias).alias(_USES_ALIAS)
+        F.lit(channel_id).cast("long").alias(_CHANNEL_ID), F.lit(converts).alias(_CONVERTS)
     )
 
 

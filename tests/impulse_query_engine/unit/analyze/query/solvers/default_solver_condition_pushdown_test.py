@@ -112,6 +112,27 @@ class TestNativeSolve:
         samples = [e for e in shuffles(df_on) if "_pd_chunk" in e]
         assert len(samples) == 1 and samples[0].startswith(SAMPLE_SHUFFLE)
 
+    def test_comparisons_of_mapped_channels_run_without_the_udf(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        # Maps under comparisons, on the channel and on its resample, in one pass.
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            return [
+                ((rpm * 60 / 1000) > RPM_HIGH * 60 / 1000).alias("rpm_high_k"),
+                ((5000 - rpm) < 3500).alias("rpm_margin_low"),
+                ((rpm.resample(RATE) * 0.5) > RPM_HIGH / 2).alias("rpm_high_10s"),
+            ]
+
+        off, on, df_on = _rows_both(spark, key_value_store_db, selections, config=_kvs_config())
+        assert on == off
+        assert all(any(len(r[c]) > 0 for r in on) for c in ("rpm_high_k", "rpm_margin_low"))
+        assert len(udf_rows) == 1
+        _assert_udf_free(df_on)
+        assert channel_data_scans(df_on) == PUSHED_SCANS
+        samples = [e for e in shuffles(df_on) if "_pd_chunk" in e]
+        assert len(samples) == 1 and samples[0].startswith(SAMPLE_SHUFFLE)
+
     def test_condition_that_never_holds_keeps_every_container(
         self, spark: SparkSession, key_value_store_db
     ):
@@ -127,7 +148,8 @@ class TestNativeSolve:
     ):
         def selections(q):
             speed = q.channel_with_alias(channel_alias="vehicle_speed")
-            return [(speed > 10).alias("fast")]
+            # The offset does not commute with the factor: converted once, before it.
+            return [(speed > 10).alias("fast"), ((speed + 5) > 15).alias("fast_offset")]
 
         off, on, df_on = _rows_both(
             spark,
@@ -137,6 +159,7 @@ class TestNativeSolve:
         )
         assert on == off
         assert any(len(r["fast"]) > 0 for r in on)
+        assert any(len(r["fast_offset"]) > 0 for r in on)
         _assert_udf_free(df_on)
 
     def test_raw_data(self, spark: SparkSession, setup_raw_channels_db, mock_workspace_client):

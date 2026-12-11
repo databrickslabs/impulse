@@ -14,11 +14,15 @@ down](query_solvers.md#spark-pushdown-opt-in)); otherwise it runs in pandas as b
 |------|---------|--------|-----------------------|
 | [`resample`](#resample) | `channel.resample(sample_rate)` | `SampleSeries` | As a calculated channel |
 | [`condition`](#condition) | `channel > k`, also `>=`, `<`, `<=`, `==`, `!=` | `Intervals` | Yes |
+| [`map`](#map) | `channel * k`, also `+`, `-`, `/` | `SampleSeries` | As a calculated channel |
 
-Both apply to continuous `channel()` and `channel_with_alias()` selections, and their subtree can
+All apply to continuous `channel()` and `channel_with_alias()` selections, and their subtree can
 sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
 `(rpm > 4000).debounce(1e6)`. Rules also compose on one channel
-([Compositions](#compositions)), e.g. `rpm.resample(1e6) > 4000`.
+([Compositions](#compositions)), e.g. `rpm.resample(1e6) > 4000` or `(rpm * 60 / 1000) > 5`.
+
+A selection never ships more rows to the pandas UDF than its channel's raw rows, see
+[map](#map).
 
 ## resample
 
@@ -47,6 +51,34 @@ sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
   ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)).
 - **API:** [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/condition.md)
 
+## map
+
+- **Matches** a channel combined with a number: `+`, `-` and `*` with the number on either side
+  (`5000 - rpm`), and `/` with the channel first and a number other than zero (`rpm / 1000`). The
+  number is a regular Python or numpy integer or float; `-0.0` and other number types, e.g.
+  `Fraction`, are computed in pandas, and so are `k / channel` and `%`.
+- **Computes** the same samples with each value combined with the number, in float64 arithmetic
+  like pandas.
+  - Aliased selections compute on the unit-converted values, so `alias + 10` adds 10 in the
+    target unit.
+  - Values are computed as double, also on integer value columns: `rpm * 0.5` is not truncated.
+- **Also matches** a map of a pushed-down series, e.g. `rpm.resample(1e6) * 60`, and maps of maps,
+  e.g. `(rpm * 60) / 1000` ([Compositions](#compositions)).
+- **When it is pushed down:** a map ships as many rows as it reads. In a solve that runs the
+  pandas UDF, a selection never ships rows that it ships anyway, nor more than its channel's raw
+  rows:
+  - a map next to another pushed-down subtree of its channel, e.g. `rpm * 2` and `rpm > 4000`,
+    keeps the channel's raw rows, and both run in pandas;
+  - a map of a pushed-down series that is shipped anyway, e.g. `rpm.resample(1e6) * 2` next to
+    `rpm.resample(1e6)`, runs in pandas on the shipped series.
+
+  A map under a comparison, e.g. `(rpm * 2) > 4000`, ships only the comparison's intervals, and a
+  batch of calculated channels solved without the UDF keeps all its maps. The rule counts per
+  selection: a direct and an aliased selection that resolve to the same channel, e.g.
+  `channel(channel_name="eng_rpm") * 2` next to `channel_with_alias(channel_alias="engine_speed") * 3`,
+  are planned apart and can ship the channel's rows twice.
+- **API:** [`MapPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/map.md)
+
 ## Compositions
 
 A rule can compute on the result of another pushed-down subtree on the same channel: in
@@ -57,6 +89,9 @@ without additional reads or shuffles of the channel data.
 | Composition | Example | Solve without the UDF |
 |-------------|---------|-----------------------|
 | Comparison of a resampled channel | `rpm.resample(1e6) > 4000` | Yes |
+| Comparison of a mapped channel | `(rpm * 60 / 1000) > 5`, also of a resample | Yes |
+| Map of a resampled channel | `rpm.resample(1e6) * 60` | As a calculated channel |
+| Maps of maps | `veh_spd * 3.6 - 10` | As a calculated channel |
 
 Compositions on the same pushed-down subtree share its computation: with
 `rpm.resample(1e6) > 4000` and `rpm.resample(1e6) <= 900` in one solve, the resample is computed
@@ -78,18 +113,21 @@ and the contracts alone decide whether rules compose:
 | Shape of the rows read and emitted | Samples, intervals, points, scalar |
 | Row order | Whether its rows keep the series order |
 | Presence | Whether a series with samples may emit no rows |
+| Row count | Whether it emits exactly one row per row it reads (a map) |
+| Unit conversion | Whether it computes on unit-converted values; Spark converts once, at the first rule that does, and decoding does not convert again |
 
 A composition is pushed down when each rule reads the shape the rule below it emits, the rules
 below a chunk-local phase keep the series order, and Spark runs their phases in this order: a
 first rule reading the channel (row-local or ordered per channel), row-local rules on its rows,
-then at most one chunk-local phase and one phase ordered per container.
+then at most one chunk-local phase and one phase ordered per container. Values reach the pandas
+UDF as double.
 
 How a result leaves Spark depends only on the shape a rule emits, so a rule does not implement
 decoding:
 
 | Shape | Result | Without the UDF |
 |-------|--------|-----------------|
-| Samples | `SampleSeries` | Rows of a calculated channel |
+| Samples | `SampleSeries` | Rows of a calculated channel, unless a rule of the composition is ordered per container |
 | Intervals | `Intervals` | Value of a `solve()` selection |
 
 Points and scalars have no rule yet.
@@ -100,7 +138,6 @@ Points and scalars have no rule yet.
 
 ## Planned rules
 
-- **Scalar maps**, e.g. `rpm * 60 / 1000`, also composed, e.g. `(rpm * 60 / 1000) > 5`.
 - **`where` on the same channel**, e.g. `veh_spd.where(veh_spd > 0)`.
 - **Compositions across channels**, e.g. `eng_rpm.where(veh_spd > 0)` or
   `eng_rpm * eng_torque.resample(5)`.

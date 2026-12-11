@@ -1374,14 +1374,14 @@ class DefaultSolver(QuerySolver):
             q = self._union_poi_channel_data(query, q)
 
         container_count = channels_df.select(self.config.container_id_col).distinct().count()
-        plan = self._plan_pushdowns(query, q) if container_count > 0 else None
+        native = _native_result(calculated_channels, solve_selections)
+        plan = None
+        if container_count > 0:
+            plan = self._plan_pushdowns(query, q, lambda p: native(p) is not None)
         channel_data = q
         targets = None
         if plan is not None:
-            if calculated_channels is not None:
-                targets = plan.native_targets(calculated_channels)
-            elif solve_selections is not None:
-                targets = plan.native_selections(solve_selections)
+            targets = native(plan)
             # Raw rows are only read by the UDF, for selectors that are not pushed down.
             include_raw = targets is None and bool(plan.raw_selector_ids)
             channel_data = self._apply_pushdowns(q, channels_df, plan, include_raw)
@@ -1392,12 +1392,18 @@ class DefaultSolver(QuerySolver):
         )
         return q, joined_df, container_count, plan, targets
 
-    def _plan_pushdowns(self, query, channels_q: DataFrame) -> PushdownPlan | None:
-        """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies."""
+    def _plan_pushdowns(self, query, channels_q: DataFrame, native=None) -> PushdownPlan | None:
+        """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies.
+
+        *native* tells whether a plan solves the call without the pandas UDF
+        (:meth:`QueryOptimizer.optimize`).
+        """
         if self.optimizer is None:
             return None
         plan = self.optimizer.optimize(
-            query.selections, PushdownContext.from_schema(channels_q.schema, self.config)
+            query.selections,
+            PushdownContext.from_schema(channels_q.schema, self.config),
+            native=native,
         )
         if plan.is_empty:
             return None
@@ -1419,7 +1425,8 @@ class DefaultSolver(QuerySolver):
         variants of its selectors, computed by their rules (see
         :func:`~impulse_query_engine.analyze.query.optimizer.apply_pushdowns`).
         The result carries a :data:`VARIANT_COL` column and keeps the
-        channel-data columns and types; raw rows are kept only if *include_raw*.
+        channel-data columns and types, except a numeric value column, which ships as
+        double; raw rows are kept only if *include_raw*.
         """
         key = [self.config.container_id_col, self.config.channel_id_col]
         conv = self.config.conversion_factor_col
@@ -1826,3 +1833,12 @@ class DefaultSolver(QuerySolver):
                 "Calculated channels need an integer or long channel_id column, got "
                 f"{dtype.simpleString()}."
             )
+
+
+def _native_result(calculated_channels, solve_selections):
+    """The call's result of a plan computed without the pandas UDF, ``None`` if it needs it."""
+    if calculated_channels is not None:
+        return lambda plan: plan.native_targets(calculated_channels)
+    if solve_selections is not None:
+        return lambda plan: plan.native_selections(solve_selections)
+    return lambda _: None

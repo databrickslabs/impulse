@@ -32,7 +32,7 @@ from .pushdown import (
     series_input,
 )
 from .query_optimizer import QueryOptimizer, default_rules
-from .rules import ConditionPushdownRule, ResamplePushdownRule
+from .rules import ConditionPushdownRule, MapPushdownRule, ResamplePushdownRule
 from .traversal import Classifier
 
 __all__ = [
@@ -46,6 +46,7 @@ __all__ = [
     "Classifier",
     "ConditionPushdownRule",
     "LinkContract",
+    "MapPushdownRule",
     "Operand",
     "Phase",
     "ProducerGroup",

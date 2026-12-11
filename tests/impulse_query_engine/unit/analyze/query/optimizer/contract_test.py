@@ -5,21 +5,27 @@ import pyspark.sql.types as T
 import pytest
 
 from impulse_query_engine.analyze.query.optimizer import (
+    Classifier,
     ConditionPushdownRule,
     LinkContract,
+    MapPushdownRule,
     Phase,
     Pushdown,
     PushdownContext,
     ResamplePushdownRule,
     Shape,
     codec_for,
+    default_rules,
 )
 from impulse_query_engine.analyze.query.optimizer.contract import order_kept, shapes_match
 from impulse_query_engine.analyze.query.optimizer.pipeline import runs
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from impulse_query_engine.model.series.intervals import Intervals
 from impulse_query_engine.model.series.sample_series import SampleSeries
-from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.condition_test import _X
+from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.condition_test import (
+    _X,
+    _channel,
+)
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
     DiffRule,
     OffsetRule,
@@ -61,6 +67,51 @@ class TestLinkContract:
         assert on_channel.contract == LinkContract((_C, _K), **intervals)
         on_source = ConditionPushdownRule().match(_X.resample(2) > 1, lambda _: resampled)
         assert on_source.contract == LinkContract((_R, _L, _K), **intervals)
+        mapped = MapPushdownRule().match(_X * 2, lambda operand: operand)
+        assert mapped.contract == LinkContract((_R,), keeps_order=True, keeps_row_count=True)
+
+
+class TestValueDomain:
+    """Unit conversion and row counts along a chain of the built-in rules."""
+
+    @pytest.mark.parametrize(
+        ("build", "converts", "values_converted"),
+        [
+            # A resample only picks values: decoding converts its rows.
+            (lambda x: x.resample(2), [False], False),
+            (lambda x: x > 1, [True], True),
+            (lambda x: x.resample(2) > 1, [False, True], True),
+            (lambda x: x * 2, [True], True),
+            (lambda x: x.resample(2) * 2, [False, True], True),
+            # Links above a map see converted values and convert nothing.
+            (lambda x: (x * 2) + 1, [True, False], True),
+            (lambda x: (x * 2) > 1, [True, False], True),
+            (lambda x: (x.resample(2) * 2) > 1, [False, True, False], True),
+        ],
+    )
+    def test_an_aliased_chain_converts_once(self, build, converts, values_converted):
+        pushdown = Classifier(default_rules())(build(_channel(uses_alias=True)))
+        assert [link.converts for link in pushdown.chain] == converts
+        assert pushdown.values_converted is values_converted
+        direct = Classifier(default_rules())(build(_X))
+        assert not any(link.converts or link.values_converted for link in direct.chain)
+
+    @pytest.mark.parametrize(
+        ("build", "source"),
+        [
+            # Every link keeps the row count: the raw channel's rows.
+            (lambda x: x * 2, None),
+            (lambda x: 5000 - (x * 2), None),
+            (lambda x: x.resample(2) * 2, "resample"),
+            (lambda x: (x.resample(2) * 2) + 1, "resample"),
+            (lambda x: (x * 2) > 1, "condition"),
+            (lambda x: x.resample(2), "resample"),
+            (lambda x: x > 1, "condition"),
+        ],
+    )
+    def test_row_source_is_the_topmost_link_not_keeping_the_row_count(self, build, source):
+        row_source = Classifier(default_rules())(build(_X)).row_source
+        assert (row_source and row_source.rule.name) == source
 
 
 class TestChainChecks:
@@ -109,7 +160,13 @@ def _chain(*rules) -> Pushdown:
         pushdown = Pushdown(
             rule=rule,
             selector=_X,
-            params=(("offset", 1.0), ("factor", 2.0), ("op", "gt"), ("threshold", 1.0)),
+            params=(
+                ("offset", 1.0),
+                ("factor", 2.0),
+                ("op", "gt"),
+                ("threshold", 1.0),
+                ("alias", False),
+            ),
             consumed=(_X,),
             sources=() if pushdown is None else (pushdown,),
         )

@@ -28,9 +28,16 @@ candidates; a node that is not supported leaves its operands as candidates.
 All selections of a solve share the raw data of their physical channels, so
 a subtree is pushed down only when **every** occurrence of its input selector,
 across all selections, sits inside a pushed-down subtree.  Then the raw rows
-of that selector are no longer needed and are replaced by the (smaller)
-derived rows.  Selectors used anywhere else keep their raw data, and their
-subtrees are evaluated in pandas as before.
+of that selector are no longer needed and are replaced by the derived rows.
+Selectors used anywhere else keep their raw data, and their subtrees are
+evaluated in pandas as before.
+
+A selector never ships rows to the pandas UDF that it ships anyway, nor more rows
+than its raw rows: a pushdown that keeps the row count of its source (e.g.
+``rpm * 2``, ``rpm.resample(1e6) * 2``) is not pushed next to another pushdown of the
+selector that ships the same rows (`_duplicates`); the subtree below it is
+pushed instead, down to the raw rows.  A solve that runs without the UDF ships
+nothing to it and keeps all its pushdowns.
 
 **Arguments**:
 
@@ -39,8 +46,10 @@ subtrees are evaluated in pandas as before.
 #### optimize
 
 ```python
-def optimize(selections: Iterable[Any],
-             context: PushdownContext) -> PushdownPlan
+def optimize(
+        selections: Iterable[Any],
+        context: PushdownContext,
+        native: Callable[[PushdownPlan], bool] | None = None) -> PushdownPlan
 ```
 
 Build the pushdown plan for the *selections* of one solve call.
@@ -49,6 +58,8 @@ Build the pushdown plan for the *selections* of one solve call.
 
 - `selections` (`Iterable`): The query's selections.
 - `context` (`PushdownContext`): Plan-time facts about the channel data.
+- `native` (`Callable, optional`): Whether a plan solves the call without the pandas UDF; such a plan keeps
+  all its pushdowns.  ``None``: the UDF always runs.
 
 **Returns**:
 

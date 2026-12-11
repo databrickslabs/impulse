@@ -26,13 +26,16 @@ class PushedNode:
     Pickled with the selections, so :attr:`node` and :attr:`selectors` (the selectors
     the rule computes from) are the objects inside them; the UDF finds the node by
     identity.  :attr:`shape` is what the variant's rows are; its codec decodes them
-    (:func:`~.codecs.codec_for`).
+    (:func:`~.codecs.codec_for`).  :attr:`converted` tells whether their values are unit
+    converted already (:attr:`~.pushdown.Pushdown.values_converted`), so decoding does not
+    convert them again.
     """
 
     node: TimeSeriesExpression
     variant: int
     shape: Shape
     selectors: tuple[TimeSeriesSelector, ...]
+    converted: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -133,7 +136,9 @@ class PushdownPlan:
         ------
         ValueError
             If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
-            cannot compute a pushdown with several sources.
+            cannot compute a pushdown with several sources.  If pushdowns of one
+            variant key disagree on whether their values are converted: a rule
+            computing on converted values must keep the alias flag in its params.
         """
         variant_ids: dict[tuple, int] = {}
         pushdowns_by_variant: dict[int, Pushdown] = {}
@@ -148,13 +153,23 @@ class PushdownPlan:
                 variant_ids[key] = len(variant_ids) + 1
                 pushdowns_by_variant[variant_ids[key]] = pushdown
             variant = variant_ids[key]
+            if pushdowns_by_variant[variant].values_converted != pushdown.values_converted:
+                raise ValueError(
+                    f"pushdowns of variant {pushdown.describe()} disagree on unit conversion"
+                )
             variants = variants_by_selector.setdefault(pushdown.selector.selector_id, [])
             if variant not in variants:
                 variants.append(variant)
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
                 pushed_nodes.append(
-                    PushedNode(node, variant, pushdown.contract.emits, (pushdown.selector,))
+                    PushedNode(
+                        node,
+                        variant,
+                        pushdown.contract.emits,
+                        (pushdown.selector,),
+                        converted=pushdown.values_converted,
+                    )
                 )
         return PushdownPlan(
             variant_ids=variant_ids,
@@ -220,9 +235,11 @@ class PushdownPlan:
         Returns
         -------
         dict or None
-            ``{variant: {selector_id: [(channel_id, uses_alias), ...]}}``: the
+            ``{variant: {selector_id: [(channel_id, converts), ...]}}``: the
             calculated channels (by output ``channel_id``) whose rows are the
-            given variant's rows of the channel resolved for ``selector_id``.
+            given variant's rows of the channel resolved for ``selector_id``;
+            ``converts`` tells whether the rows still need the alias conversion
+            (an aliased selector whose values Spark has not converted).
             ``None`` unless every selection is a ``CalculatedChannel`` whose
             whole expression is a pushdown whose rows are the channel's rows
             (:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
@@ -244,8 +261,9 @@ class PushdownPlan:
                 return None
             pushdown, variant = hit
             by_selector = targets.setdefault(variant, {})
+            converts = pushdown.selector.uses_alias and not pushdown.values_converted
             by_selector.setdefault(pushdown.selector.selector_id, []).append(
-                (selection.channel_id, pushdown.selector.uses_alias)
+                (selection.channel_id, converts)
             )
         return targets
 

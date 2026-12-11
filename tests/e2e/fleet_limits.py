@@ -18,9 +18,10 @@ VARIANTS = {
     "raw": {},
     "debounced": {"debounced": True},
     "aliased": {"aliased": True},
+    "mapped": {"aliased": True, "mapped": True},
 }
 # The variants of raw comparisons, checked against plain Spark.
-RAW_VARIANTS = {"raw", "aliased"}
+RAW_VARIANTS = {"raw", "aliased", "mapped"}
 
 
 def run_limits(p, prefixes, pushdown):
@@ -37,7 +38,8 @@ def run_limits(p, prefixes, pushdown):
         report.run()
         checks = [lambda: check_fingerprint(p, prefix, f"fleet_limits_{variant}")]
         if variant in RAW_VARIANTS:
-            checks.insert(0, lambda: check_raw_limits(p, prefix, signals, aliases))
+            mapped = options.get("mapped", False)
+            checks.insert(0, lambda: check_raw_limits(p, prefix, signals, aliases, mapped))
         for check in checks:
             try:
                 check()
@@ -47,7 +49,7 @@ def run_limits(p, prefixes, pushdown):
     assert not failures, "\n".join(failures)
 
 
-def check_raw_limits(p, prefix, signals, aliases=None):
+def check_raw_limits(p, prefix, signals, aliases=None, mapped=False):
     """The raw limit events equal `oracle_intervals`."""
     names = gold(p, "event_dimension", prefix=prefix).select("event_id", "event_name")
     actual = (
@@ -61,7 +63,7 @@ def check_raw_limits(p, prefix, signals, aliases=None):
         )
     )
     expected = oracle_intervals(
-        spark, p.fleet_source, FLEET_CONTAINERS, limit_conditions(signals, aliases)
+        spark, p.fleet_source, FLEET_CONTAINERS, limit_conditions(signals, aliases, mapped)
     ).select(F.col("container_id").cast("long"), "event_name", "start_ts", "end_ts")
     assert expected.count() > 0, "no limit violations in the fleet trips"
     assert_same_rows(f"{prefix} limit events", actual, expected)

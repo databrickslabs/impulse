@@ -203,8 +203,8 @@ def converted_value() -> Column
 
 The sample's value as the UDF's cache loads it for the variant's selector.
 
-Multiplied by the channel's conversion factor for variants whose rule
-`needs_factor`, unless the factor is null or
+Multiplied by the channel's conversion factor for variants whose pushdown
+converts (`converts`), unless the factor is null or
 NaN; otherwise `value`.
 
 #### sample
@@ -310,9 +310,8 @@ The step is `step_keep` and
 
 **Arguments**:
 
-- `converts` (`bool`): Whether the step computes on converted values (its rule's
-  needs_factor, `needs_factor`) and the rows
-  carry the channel's conversion factor (`FACTOR_COL`).
+- `converts` (`bool`): Whether the step's link converts (`converts`) and the
+  rows carry the channel's conversion factor (`FACTOR_COL`).
 
 #### converted
 
@@ -322,9 +321,8 @@ def converted(value: Column) -> Column
 
 *value* (a derived row's) as the UDF's cache converts the channel's values.
 
-Multiplied by the channel's conversion factor where the step's rule needs
-it (`needs_factor`), unless the factor is null
-or NaN; otherwise *value* unchanged.
+Multiplied by the channel's conversion factor where the step's link converts,
+unless the factor is null or NaN; otherwise *value* unchanged.
 
 ## RowsContext
 

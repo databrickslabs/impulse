@@ -33,11 +33,14 @@ from impulse_query_engine.model.series.sample_series import SampleSeries
 CONFIG = SolverConfig()
 
 
-def channel_rows(spark, series_by_key, time_type=T.LongType()) -> tuple[DataFrame, DataFrame]:
+def channel_rows(
+    spark, series_by_key, time_type=T.LongType(), value_type=T.DoubleType()
+) -> tuple[DataFrame, DataFrame]:
     """Channel data and the variants of each channel, as ``apply_pushdowns`` takes them.
 
     *series_by_key* maps ``(cid, ch, variant)`` to ``(tstarts, tends, values)``; all
-    variants of a channel have the same samples, as in a solve.
+    variants of a channel have the same samples, as in a solve.  Times and values keep
+    their exact Python values for integral column types.
     """
     by_channel: dict[tuple, tuple] = {}
     for (cid, ch, vid), samples in series_by_key.items():
@@ -50,16 +53,17 @@ def channel_rows(spark, series_by_key, time_type=T.LongType()) -> tuple[DataFram
             T.StructField("channel_id", T.LongType()),
             T.StructField("tstart", time_type),
             T.StructField("tend", time_type),
-            T.StructField("value", T.DoubleType()),
+            T.StructField("value", value_type),
         ]
     )
-    cast = int if isinstance(time_type, T.IntegralType) else float
 
-    def to_time(t):
-        return None if t is None else cast(t)
+    def typed(x, spark_type):
+        if x is None:
+            return None
+        return int(x) if isinstance(spark_type, T.IntegralType) else float(x)
 
     rows = [
-        (cid, ch, to_time(ts), to_time(te), None if v is None else float(v))
+        (cid, ch, typed(ts, time_type), typed(te, time_type), typed(v, value_type))
         for (cid, ch), ((tstarts, tends, values), _) in by_channel.items()
         for ts, te, v in zip(tstarts, tends, values, strict=True)
     ]

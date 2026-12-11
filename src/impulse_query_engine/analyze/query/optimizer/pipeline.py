@@ -55,7 +55,7 @@ seeing the same plan below the shuffle:
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import reduce
 
@@ -106,6 +106,7 @@ from .pushdown import (
     FACTOR_COL,
     PRESENCE_VARIANT,
     RAW_VARIANT,
+    VALUE_TYPES,
     VARIANT_COL,
     VARIANTS_COL,
     Pushdown,
@@ -147,8 +148,8 @@ def apply_pushdowns(
         ``(container_id, channel_id, VARIANTS_COL)``: the variant ids each matched
         channel ships, one row per channel (see :meth:`PushdownPlan.channel_variants`).
         Channels without a row are dropped.  An optional :data:`FACTOR_COL` holds the
-        channel's unit-conversion factor, for rules that compute on converted values
-        (:meth:`~.pushdown.PushdownRule.needs_factor`).
+        channel's unit-conversion factor, for links that convert
+        (:attr:`~.pushdown.Pushdown.converts`).
     plan : PushdownPlan
         The solve's pushdown plan.
     config : SolverConfig
@@ -162,7 +163,9 @@ def apply_pushdowns(
     Returns
     -------
     pyspark.sql.DataFrame
-        Rows with the columns and types of *rows* plus :data:`VARIANT_COL`.  Every
+        Rows with the columns of *rows* plus :data:`VARIANT_COL`, typed like *rows*
+        except a numeric value column (:data:`~.pushdown.VALUE_TYPES`), which is double:
+        derived values are computed as double, like ``SampleSeries`` values.  Every
         channel shipping a variant that may emit nothing
         (:attr:`~.contract.LinkContract.may_emit_nothing`) also ships one row of
         :data:`PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need
@@ -181,14 +184,15 @@ def apply_pushdowns(
             )
     ordered, per_sample = _partition(plan.producer_groups())
     key = [config.container_id_col, config.channel_id_col]
-    schema = _output_schema(rows)
+    schema = _output_schema(rows, config)
     parts = []
     copies = {RAW_VARIANT: RAW_VARIANT} if include_raw else {}
     copies.update(_group_of(per_sample))
     if copies:
         # Only the channels shipping a row-branch variant, so the join drops the others.
-        # Per-sample rules may compute on converted values; raw rows never do.
-        factor = [FACTOR_COL] if per_sample and FACTOR_COL in variants.columns else []
+        # Per-sample chains may convert; raw rows never do.
+        converting = _converts(p for group in per_sample for p in group.variants.values())
+        factor = [FACTOR_COL] if converting and FACTOR_COL in variants.columns else []
         # The variants of a shared producer are told apart by what the channel ships.
         shipped = [VARIANTS_COL] if _shared(per_sample) else []
         shipping = variants.select(*key, _copy_ids(copies).alias(_COPIES), *shipped, *factor)
@@ -199,8 +203,8 @@ def apply_pushdowns(
     if ordered:
         parts.append(SeriesPipeline(ordered, config, chunk_rows).run(rows, variants))
     if not parts:
-        return rows.withColumn(VARIANT_COL, F.lit(None).cast(T.IntegerType())).limit(0)
-    return reduce(lambda a, b: a.unionByName(b), parts)
+        parts.append(rows.withColumn(VARIANT_COL, F.lit(None).cast(T.IntegerType())).limit(0))
+    return reduce(lambda a, b: a.unionByName(b), [_typed(part, schema) for part in parts])
 
 
 #: The phase sequences of a chain the pipeline runs, as the letters of its links' phases:
@@ -235,6 +239,11 @@ def computes(chain: Sequence[Pushdown]) -> bool:
     """
     links = [link.contract for link in chain]
     return shapes_match(links) and order_kept(links) and runs(links)
+
+
+def _converts(pushdowns: Iterable[Pushdown]) -> bool:
+    """Whether a link of the chains of *pushdowns* converts, so it needs the factor."""
+    return any(link.converts for pushdown in pushdowns for link in pushdown.chain)
 
 
 def _may_emit_nothing(pushdown: Pushdown) -> bool:
@@ -304,7 +313,7 @@ def _step(link: Pushdown, rows: Column, has_factor: bool) -> Column:
     if Phase.ROW not in link.contract.phases:
         return rows
     rule = link.rule
-    ctx = StepContext(has_factor and rule.needs_factor(link))
+    ctx = StepContext(has_factor and link.converts)
 
     def view(e: Column) -> Sample:
         return Sample(
@@ -382,9 +391,30 @@ def _opaque_join(df: DataFrame, small: DataFrame, on: Sequence[str]) -> DataFram
     return left.join(F.broadcast(right), on=list(guarded.values())).drop(*guarded.values())
 
 
-def _output_schema(rows: DataFrame) -> T.StructType:
-    """The columns and types of the shipped rows: those of *rows* plus the variant."""
-    return T.StructType([*rows.schema.fields, T.StructField(VARIANT_COL, T.IntegerType())])
+def _output_schema(rows: DataFrame, config) -> T.StructType:
+    """The shipped rows' columns: those of *rows* (a numeric value as double) and the variant."""
+    fields = [
+        (
+            T.StructField(f.name, T.DoubleType(), f.nullable)
+            if f.name == config.value_col and isinstance(f.dataType, VALUE_TYPES)
+            else f
+        )
+        for f in rows.schema.fields
+    ]
+    return T.StructType([*fields, T.StructField(VARIANT_COL, T.IntegerType())])
+
+
+def _typed(df: DataFrame, schema: T.StructType) -> DataFrame:
+    """*df* with the column types of *schema*; unchanged if they already match."""
+    types = {f.name: f.dataType for f in df.schema.fields}
+    if all(types[f.name] == f.dataType for f in schema.fields):
+        return df
+    return df.select(
+        *[
+            F.col(f.name) if types[f.name] == f.dataType else F.col(f.name).cast(f.dataType)
+            for f in schema.fields
+        ]
+    )
 
 
 @dataclass(frozen=True)
@@ -440,9 +470,7 @@ class SeriesPipeline:
         self.presence_of = {
             vid: self.group_of[vid] for vid, p in variants.items() if _may_emit_nothing(p)
         }
-        self.converts = any(
-            link.rule.needs_factor(link) for p in variants.values() for link in p.chain
-        )
+        self.converts = _converts(variants.values())
         # Chains whose last link also runs its hooks chunk by chunk on the stepped rows.
         self.staged = {vid: p for vid, p in variants.items() if Phase.CHUNK in p.contract.phases}
         self.runs = [_Run(BLOCK, block_break)]
@@ -522,7 +550,7 @@ class SeriesPipeline:
         kept = [(rule, ctx.kept_stage()) for rule, ctx in contexts]
         for rule, ctx in kept:
             df = _with_rule_columns(df, ctx, rule.kept_columns(ctx))
-        schema = _output_schema(rows)
+        schema = _output_schema(rows, self.config)
         # Staged rows keep their chunk (and factor) for the chunk-by-chunk stage.
         carried = [CHUNK, *([FACTOR_COL] if has_factor else [])] if self.staged else []
         df = _emit(
@@ -1092,6 +1120,7 @@ def _emit(
         )
     element = F.col(_ELEMENT)
     fields = dict(zip(order, ("tstart", "tend", "value"), strict=True))
+    types = {f.name: f.dataType for f in df.schema.fields}
 
     def out(col: str) -> Column:
         if col not in df.columns:
@@ -1109,7 +1138,11 @@ def _emit(
             if fields[col] == "value"
             else original | element.getField(fields[col]).isNull()
         )
-        return F.when(keep, F.col(col)).otherwise(derived).alias(col)
+        own = F.col(col)
+        if types[col] != schema[col].dataType:
+            # A numeric value ships as double (_output_schema).
+            own = own.cast(schema[col].dataType)
+        return F.when(keep, own).otherwise(derived).alias(col)
 
     return df.withColumn(_ELEMENT, F.explode(elements)).select(
         *[out(c) for c in schema.fieldNames()], *carried

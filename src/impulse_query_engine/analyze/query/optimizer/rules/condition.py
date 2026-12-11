@@ -12,18 +12,16 @@ from pyspark.sql import Column, Window
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     SeriesType,
     TimeSeriesExpression,
-    TimeSeriesOp,
 )
 
 from ..context import RowsContext, Sample, SeriesContext, StepContext
 from ..contract import LinkContract, Phase, Shape
 from ..pushdown import (
-    VALUE_TYPES,
     Operand,
     Pushdown,
     PushdownContext,
     PushdownRule,
-    real_scalar,
+    series_and_scalar,
     series_input,
 )
 
@@ -42,15 +40,27 @@ _OP_NAMES = {fn: name for name, fn in _OPS.items()}
 _FLIPPED = {"gt": "lt", "ge": "le", "lt": "gt", "le": "ge", "eq": "eq", "ne": "ne"}
 
 
-def _contract(*phases: Phase) -> LinkContract:
+def _contract(phases: tuple[Phase, ...], converted: bool) -> LinkContract:
     # Pieces end at their last sample and the step only drops rows: the order is kept.
-    return LinkContract(phases, emits=Shape.INTERVALS, keeps_order=True, may_emit_nothing=True)
+    return LinkContract(
+        phases,
+        emits=Shape.INTERVALS,
+        keeps_order=True,
+        may_emit_nothing=True,
+        converted=converted,
+    )
 
 
 #: On a channel: the pieces in the chunk pass, then the merge.
-_ON_CHANNEL = _contract(Phase.CHANNEL, Phase.CONTAINER)
+_ON_CHANNEL = (Phase.CHANNEL, Phase.CONTAINER)
 #: On a source's rows: the selection, the pieces chunk by chunk, then the merge.
-_ON_SOURCE = _contract(Phase.ROW, Phase.CHUNK, Phase.CONTAINER)
+_ON_SOURCE = (Phase.ROW, Phase.CHUNK, Phase.CONTAINER)
+#: The contracts by (on a source, aliased): aliased comparisons compare converted values.
+_CONTRACTS = {
+    (on_source, alias): _contract(_ON_SOURCE if on_source else _ON_CHANNEL, alias)
+    for on_source in (False, True)
+    for alias in (False, True)
+}
 
 
 class ConditionPushdownRule(PushdownRule):
@@ -114,13 +124,10 @@ class ConditionPushdownRule(PushdownRule):
         )
 
     def contract(self, pushdown: Pushdown) -> LinkContract:
-        return _ON_SOURCE if pushdown.sources else _ON_CHANNEL
+        return _CONTRACTS[(bool(pushdown.sources), dict(pushdown.params)[_ALIAS])]
 
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
-        return context.numeric_times and isinstance(context.value_type, VALUE_TYPES)
-
-    def needs_factor(self, pushdown: Pushdown) -> bool:
-        return dict(pushdown.params)[_ALIAS]
+        return context.numeric
 
     # --- pass 1: pieces --------------------------------------------------------------
 
@@ -195,31 +202,13 @@ class ConditionPushdownRule(PushdownRule):
 def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, float] | None:
     """``(series, op, threshold)`` if *node* compares a series with a real scalar.
 
-    A scalar first (``500 < rpm``) is flipped to the series first.  NaN thresholds
-    are one NaN object, so equal comparisons have equal variant keys.
+    A scalar first (``500 < rpm``) is flipped to the series first.
     """
-    if (
-        type(node) is not TimeSeriesOp
-        or node.optype != "builtin"
-        or node.kwargs
-        or len(node.args) != 2
-        or not callable(node.operation)
-    ):
+    operands = series_and_scalar(node, _OP_NAMES)
+    if operands is None:
         return None
-    op = _OP_NAMES.get(node.operation)
-    if op is None:
-        return None
-    first, second = node.args
-    if isinstance(first, TimeSeriesExpression) and not isinstance(second, TimeSeriesExpression):
-        series, other = first, second
-    elif isinstance(second, TimeSeriesExpression) and not isinstance(first, TimeSeriesExpression):
-        series, other, op = second, first, _FLIPPED[op]
-    else:
-        return None
-    threshold = real_scalar(other)
-    if threshold is None:
-        return None
-    return series, op, math.nan if math.isnan(threshold) else threshold
+    series, op, threshold, scalar_first = operands
+    return series, _FLIPPED[op] if scalar_first else op, threshold
 
 
 def _holds(pushdown: Pushdown, value: Column) -> Column:

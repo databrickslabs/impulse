@@ -80,8 +80,8 @@ The rows a solve ships: raw rows (when *include_raw*) and all derived rows.
 - `variants` (`pyspark.sql.DataFrame`): ``(container_id, channel_id, VARIANTS_COL)``: the variant ids each matched
   channel ships, one row per channel (see `PushdownPlan.channel_variants`).
   Channels without a row are dropped.  An optional `FACTOR_COL` holds the
-  channel's unit-conversion factor, for rules that compute on converted values
-  (`needs_factor`).
+  channel's unit-conversion factor, for links that convert
+  (`converts`).
 - `plan` (`PushdownPlan`): The solve's pushdown plan.
 - `config` (`SolverConfig`): Provides the internal column names.
 - `include_raw` (`bool`): Whether to keep the raw rows (variant 0).
@@ -90,7 +90,9 @@ The rows a solve ships: raw rows (when *include_raw*) and all derived rows.
 
 **Returns**:
 
-`pyspark.sql.DataFrame`: Rows with the columns and types of *rows* plus `VARIANT_COL`.  Every
+`pyspark.sql.DataFrame`: Rows with the columns of *rows* plus `VARIANT_COL`, typed like *rows*
+except a numeric value column (`VALUE_TYPES`), which is double:
+derived values are computed as double, like ``SampleSeries`` values.  Every
 channel shipping a variant that may emit nothing
 (`may_emit_nothing`) also ships one row of
 `PRESENCE_VARIANT`.  Variants with a ``CONTAINER`` phase still need

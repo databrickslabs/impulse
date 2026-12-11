@@ -6,6 +6,8 @@ Each case solves the same calculated channels with pushdown off (pandas UDF) and
 NaNs.
 """
 
+import math
+
 import pandas as pd
 import pyspark.sql.functions as F
 import pytest
@@ -178,11 +180,48 @@ class TestNativeCalculatedChannels:
             rpm = q.channel(channel_name="Engine RPM")
             return [
                 CalculatedChannel(rpm.resample(RATE), {"channel_name": "rpm"}),
-                CalculatedChannel(rpm.resample(RATE) * 2, {"channel_name": "rpm_x2"}),
+                # A TSAL UDF stays in pandas.
+                CalculatedChannel(
+                    rpm.resample(RATE).apply(lambda series: series * 2),
+                    {"channel_name": "rpm_x2"},
+                ),
             ]
 
         _solve_both(spark, key_value_store_db, channels, udf_calls, config=_kvs_config())
         assert udf_calls == [1, 1]
+
+    def test_maps_skip_the_udf(self, spark, key_value_store_db, udf_calls):
+        def channels(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            return [
+                CalculatedChannel(rpm * (60 / (2 * math.pi)), {"channel_name": "rpm_rad"}),
+                CalculatedChannel(5000 - rpm, {"channel_name": "rpm_margin"}),
+                CalculatedChannel((rpm.resample(RATE) - 800) / 1000, {"channel_name": "rpm_k"}),
+            ]
+
+        rows, _ = _solve_both(spark, key_value_store_db, channels, udf_calls, config=_kvs_config())
+        assert udf_calls == [1, 0]
+        assert rows["channel_id"].nunique() == 3
+        assert rows["value"].abs().sum() > 0
+
+    def test_aliased_maps_convert_once(self, spark, key_value_store_unit_conversion_db, udf_calls):
+        # The offset does not commute with the factor: converted before the map, once.
+        def channels(q):
+            speed = q.channel_with_alias(channel_alias="vehicle_speed")
+            return [
+                CalculatedChannel(speed + 10, {"channel_name": "speed_offset"}),
+                CalculatedChannel(speed.resample(RATE) * 2, {"channel_name": "speed_x2"}),
+            ]
+
+        rows, _ = _solve_both(
+            spark,
+            key_value_store_unit_conversion_db,
+            channels,
+            udf_calls,
+            config=_unit_conversion_config(),
+        )
+        assert udf_calls == [1, 0]
+        assert rows["channel_id"].nunique() == 2 and rows["value"].notna().any()
 
     def test_aliased_and_direct_selection_of_one_channel_with_unit_conversion(
         self, spark, key_value_store_unit_conversion_db, udf_calls

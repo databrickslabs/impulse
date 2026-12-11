@@ -110,6 +110,78 @@ class TestPolicy:
         assert _plan(rpm.resample(1e6), object()).is_empty
 
 
+class TestRowRule:
+    """A selector never ships more rows to the pandas UDF than its raw rows."""
+
+    def test_map_alone_is_pushed(self, rpm):
+        plan = _plan((rpm * 2).max())
+        assert [p.describe() for p in plan.pushdowns_by_variant.values()] == [
+            "map(op=mul, scalar=2.0, scalar_first=False, alias=False)"
+        ]
+
+    def test_equal_maps_are_one_variant(self, rpm):
+        # The same node twice, and both operand orders of a commutative operation.
+        node = rpm * 2
+        plan = _plan(node.max(), node.min(), (2 * rpm).mean())
+        assert len(plan.variant_ids) == 1
+        assert plan.pushed_selector_ids == {rpm.selector_id}
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            lambda c: c * 3,
+            lambda c: c * 5 > 8000,
+            lambda c: c > 1,
+            lambda c: c.resample(1e6),
+            lambda c: (c * 2) + 1,
+        ],
+    )
+    def test_map_next_to_another_pushdown_of_its_channel_ships_raw_rows(self, rpm, spd, other):
+        plan = _plan((rpm * 2).max(), other(rpm), spd.resample(1e6))
+        assert plan.pushed_selector_ids == {spd.selector_id}
+        assert rpm.selector_id in plan.raw_selector_ids
+
+    def test_pushdowns_that_reduce_rows_are_combined(self, rpm):
+        selections = [rpm.resample(1e6).mean(), rpm.resample(5e5) > 4000, rpm * 5 > 8000]
+        plan = _plan(*selections)
+        assert len(plan.variant_ids) == 3
+        assert plan.pushed_selector_ids == {rpm.selector_id}
+
+    def test_map_of_a_resample_alone_is_pushed(self, rpm):
+        plan = _plan((rpm.resample(1e6) * 2).max(), rpm.resample(1e6) > 4000)
+        chains = [[link.rule.name for link in p.chain] for p in plan.pushdowns_by_variant.values()]
+        assert chains == [["resample", "map"], ["resample", "condition"]]
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            lambda c: c.resample(1e6).mean(),
+            lambda c: (c.resample(1e6) * 3).max(),
+            lambda c: ((c.resample(1e6) * 2) + 1).min(),
+        ],
+    )
+    def test_map_of_a_resample_shipped_anyway_runs_in_pandas(self, rpm, other):
+        # Both would ship the resampled rows: the resample alone is pushed.
+        plan = _plan((rpm.resample(1e6) * 2).max(), other(rpm))
+        assert [p.describe() for p in plan.pushdowns_by_variant.values()] == [
+            "resample(sample_rate=1000000.0)"
+        ]
+
+    def test_solve_without_the_udf_keeps_every_pushdown(self, rpm):
+        channels = [
+            CalculatedChannel(rpm * 2, {"channel_name": "rpm_x2"}),
+            CalculatedChannel(rpm * 3, {"channel_name": "rpm_x3"}),
+        ]
+
+        def native(plan):
+            return plan.native_targets(channels) is not None
+
+        plan = QueryOptimizer().optimize(channels, _LONG, native=native)
+        assert len(plan.variant_ids) == 2 and native(plan)
+        # In a solve with the UDF, the channel ships its raw rows once instead.
+        assert QueryOptimizer().optimize(channels, _LONG).is_empty
+
+
 class TestDiscovery:
     def test_inside_udf_argument(self, rpm):
         # TimeSeriesUDF stores its first operand in ``optype`` too.
@@ -117,7 +189,8 @@ class TestDiscovery:
         assert plan.pushed_selector_ids == {rpm.selector_id}
 
     def test_inside_calculated_channel(self, rpm):
-        plan = _plan(CalculatedChannel(rpm.resample(1e6) * 2, {"channel_name": "rpm_1hz"}))
+        expr = rpm.resample(1e6).apply(lambda s: s * 2)
+        plan = _plan(CalculatedChannel(expr, {"channel_name": "rpm_1hz"}))
         assert plan.pushed_selector_ids == {rpm.selector_id}
 
     def test_inside_stats_aggregator_and_event(self, rpm, spd):

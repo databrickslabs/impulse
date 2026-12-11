@@ -53,6 +53,10 @@ class LinkContract:
     may_emit_nothing : bool
         Whether a series with samples may emit no rows; its channel then ships a
         presence row.
+    keeps_row_count : bool
+        Whether it emits exactly one row per row it reads (e.g. a scalar map).
+    converted : bool
+        Whether it computes on unit-converted values, as an aliased selector loads them.
     """
 
     phases: tuple[Phase, ...]
@@ -60,6 +64,8 @@ class LinkContract:
     emits: Shape = Shape.SAMPLES
     keeps_order: bool = False
     may_emit_nothing: bool = False
+    keeps_row_count: bool = False
+    converted: bool = False
 
     def __post_init__(self):
         ranks = [_ORDER[phase] for phase in self.phases]

@@ -43,6 +43,7 @@
                     {
                       "items": [
                         "references/api/impulse_query_engine/analyze/query/optimizer/rules/condition",
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/map",
                         "references/api/impulse_query_engine/analyze/query/optimizer/rules/resample"
                       ],
                       "label": "impulse_query_engine.analyze.query.optimizer.rules",

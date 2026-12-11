@@ -49,15 +49,15 @@ class ShapeCodec:
 
 
 def _samples(pushed: PushedNode, cache: TimeSeriesCache) -> SampleSeries:
-    # The derived rows are the samples; the cache loads them like raw rows.
+    # The derived rows are the samples; the cache loads them like raw rows, converting
+    # values Spark did not convert.
     (selector,) = pushed.selectors
-    return selector.build(cache, variant=pushed.variant)
+    return selector.build(cache, variant=pushed.variant, converted=pushed.converted)
 
 
 def _intervals(pushed: PushedNode, cache: TimeSeriesCache) -> Intervals:
     # The derived rows are the intervals.
-    (selector,) = pushed.selectors
-    rows = selector.build(cache, variant=pushed.variant)
+    rows = _samples(pushed, cache)
     order = np.lexsort((rows.tends, rows.tstarts))
     return Intervals(rows.tstarts[order], rows.tends[order])
 
