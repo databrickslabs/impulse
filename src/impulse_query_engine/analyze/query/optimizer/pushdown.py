@@ -225,8 +225,13 @@ class Pushdown:
 
     @property
     def variant_key(self) -> tuple:
-        """Identity of the derived series, independent of the input channel."""
+        """Identity of the derived series, independent of the input channel.
+
+        A link that converts its values is a series of its own: its key says so.
+        """
         key = (self.rule.name, self.params)
+        if self.contract.converted:
+            key = (*key, "converted")
         if not self.sources:
             return key
         return (*key, tuple(source.variant_key for source in self.sources))

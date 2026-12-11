@@ -160,8 +160,8 @@ class TestNativeTargets:
         assert plan.native_targets([_cc(selectors["pushed"].resample(1e6), "rpm_1s")]) is None
 
 
-def test_pushdowns_of_one_variant_must_agree_on_unit_conversion():
-    # A rule computing on converted values must keep the alias flag in its params.
+def test_a_link_that_converts_is_a_variant_of_its_own():
+    # A rule computing on converted values by the selector alone, not by a param.
     class _AliasBlind(ResamplePushdownRule):
         def contract(self, pushdown):
             return LinkContract((Phase.ROW,), converted=pushdown.selector.uses_alias)
@@ -171,8 +171,9 @@ def test_pushdowns_of_one_variant_must_agree_on_unit_conversion():
     nodes = [
         (s, Pushdown(rule=rule, selector=s, params=(), consumed=(s,))) for s in (direct, aliased)
     ]
-    with pytest.raises(ValueError, match="disagree on unit conversion"):
-        PushdownPlan.build(nodes, [direct.selector_id])
+    plan = PushdownPlan.build(nodes, [direct.selector_id])
+    assert len(plan.variant_ids) == 2
+    assert [node.converted for node in plan.pushed_nodes] == [False, True]
 
 
 class TestProducerGroups:

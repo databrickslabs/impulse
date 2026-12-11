@@ -21,8 +21,8 @@ sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
 `(rpm > 4000).debounce(1e6)`. Rules also compose on one channel
 ([Compositions](#compositions)), e.g. `rpm.resample(1e6) > 4000` or `(rpm * 60 / 1000) > 5`.
 
-A selection never ships more rows to the pandas UDF than its channel's raw rows, see
-[map](#map).
+A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
+see [map](#map).
 
 ## resample
 
@@ -65,8 +65,7 @@ A selection never ships more rows to the pandas UDF than its channel's raw rows,
 - **Also matches** a map of a pushed-down series, e.g. `rpm.resample(1e6) * 60`, and maps of maps,
   e.g. `(rpm * 60) / 1000` ([Compositions](#compositions)).
 - **When it is pushed down:** a map ships as many rows as it reads. In a solve that runs the
-  pandas UDF, a selection never ships rows that it ships anyway, nor more than its channel's raw
-  rows:
+  pandas UDF, it is pushed down only where it adds no rows to what its selection ships:
   - a map next to another pushed-down subtree of its channel, e.g. `rpm * 2` and `rpm > 4000`,
     keeps the channel's raw rows, and both run in pandas;
   - a map of a pushed-down series that is shipped anyway, e.g. `rpm.resample(1e6) * 2` next to

@@ -32,10 +32,9 @@ of that selector are no longer needed and are replaced by the derived rows.
 Selectors used anywhere else keep their raw data, and their subtrees are
 evaluated in pandas as before.
 
-A selector never ships rows to the pandas UDF that it ships anyway, nor more rows
-than its raw rows: a pushdown that keeps the row count of its source (e.g.
-``rpm * 2``, ``rpm.resample(1e6) * 2``) is not pushed next to another pushdown of the
-selector that ships the same rows (`_duplicates`); the subtree below it is
+A pushdown that keeps the row count of its source (e.g. ``rpm * 2``,
+``rpm.resample(1e6) * 2``) is pushed only where it adds no rows to what its selector
+ships to the pandas UDF (`_duplicates`); otherwise the subtree below it is
 pushed instead, down to the raw rows.  A solve that runs without the UDF ships
 nothing to it and keeps all its pushdowns.
 

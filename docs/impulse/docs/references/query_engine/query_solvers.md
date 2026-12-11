@@ -185,9 +185,9 @@ In a report config, set `query_engine.enable_pushdown` to `true`.
 All selections of a solve share the raw data of their channels, so a channel is pushed down only
 if **every** use of it in the solve is a pushed-down subtree. If the same channel is also used in
 any other way, e.g. `rpm.resample(1e6)` next to `rpm.max()`, its raw rows are still needed: they are
-shipped as before and the resample runs in pandas. A selection also never ships more rows to the
-pandas UDF than its channel's raw rows, nor rows it ships anyway, e.g. for `rpm * 2` next to
-`rpm > 4000` (see [map](pushdown_rules.md#map)). Results are the same either way.
+shipped as before and the resample runs in pandas. A map is also pushed down only where it adds
+no rows to what a selection ships to the pandas UDF, e.g. not for `rpm * 2` next to `rpm > 4000`
+(see [map](pushdown_rules.md#map)). Results are the same either way.
 :::
 
 ### Solves without the pandas UDF

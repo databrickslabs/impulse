@@ -1120,7 +1120,6 @@ def _emit(
         )
     element = F.col(_ELEMENT)
     fields = dict(zip(order, ("tstart", "tend", "value"), strict=True))
-    types = {f.name: f.dataType for f in df.schema.fields}
 
     def out(col: str) -> Column:
         if col not in df.columns:
@@ -1138,11 +1137,7 @@ def _emit(
             if fields[col] == "value"
             else original | element.getField(fields[col]).isNull()
         )
-        own = F.col(col)
-        if types[col] != schema[col].dataType:
-            # A numeric value ships as double (_output_schema).
-            own = own.cast(schema[col].dataType)
-        return F.when(keep, own).otherwise(derived).alias(col)
+        return F.when(keep, F.col(col)).otherwise(derived).alias(col)
 
     return df.withColumn(_ELEMENT, F.explode(elements)).select(
         *[out(c) for c in schema.fieldNames()], *carried

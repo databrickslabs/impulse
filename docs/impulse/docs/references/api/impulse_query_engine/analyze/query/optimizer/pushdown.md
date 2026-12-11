@@ -184,6 +184,8 @@ def variant_key() -> tuple
 
 Identity of the derived series, independent of the input channel.
 
+A link that converts its values is a series of its own: its key says so.
+
 #### describe
 
 ```python

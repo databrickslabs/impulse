@@ -136,9 +136,7 @@ class PushdownPlan:
         ------
         ValueError
             If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
-            cannot compute a pushdown with several sources.  If pushdowns of one
-            variant key disagree on whether their values are converted: a rule
-            computing on converted values must keep the alias flag in its params.
+            cannot compute a pushdown with several sources.
         """
         variant_ids: dict[tuple, int] = {}
         pushdowns_by_variant: dict[int, Pushdown] = {}
@@ -153,10 +151,6 @@ class PushdownPlan:
                 variant_ids[key] = len(variant_ids) + 1
                 pushdowns_by_variant[variant_ids[key]] = pushdown
             variant = variant_ids[key]
-            if pushdowns_by_variant[variant].values_converted != pushdown.values_converted:
-                raise ValueError(
-                    f"pushdowns of variant {pushdown.describe()} disagree on unit conversion"
-                )
             variants = variants_by_selector.setdefault(pushdown.selector.selector_id, [])
             if variant not in variants:
                 variants.append(variant)

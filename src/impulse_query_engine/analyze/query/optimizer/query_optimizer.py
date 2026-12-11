@@ -35,10 +35,9 @@ class QueryOptimizer:
     Selectors used anywhere else keep their raw data, and their subtrees are
     evaluated in pandas as before.
 
-    A selector never ships rows to the pandas UDF that it ships anyway, nor more rows
-    than its raw rows: a pushdown that keeps the row count of its source (e.g.
-    ``rpm * 2``, ``rpm.resample(1e6) * 2``) is not pushed next to another pushdown of the
-    selector that ships the same rows (:func:`_duplicates`); the subtree below it is
+    A pushdown that keeps the row count of its source (e.g. ``rpm * 2``,
+    ``rpm.resample(1e6) * 2``) is pushed only where it adds no rows to what its selector
+    ships to the pandas UDF (:func:`_duplicates`); otherwise the subtree below it is
     pushed instead, down to the raw rows.  A solve that runs without the UDF ships
     nothing to it and keeps all its pushdowns.
 
@@ -152,10 +151,15 @@ def _duplicates(candidates: list[tuple[TimeSeriesExpression, Pushdown]]) -> set[
     """The roots, by selector id and variant key, whose rows the UDF would get anyway.
 
     The row rule, from the contracts alone, for a solve with the UDF.  A root that keeps
-    the row count ships the rows of its row source (:attr:`~.pushdown.Pushdown.row_source`):
-    the raw rows, which its selector ships anyway next to any other of its variants, or a
-    source's rows, which it ships anyway when another of its variants has the same row
-    source.  Refused, the walk descends to the source, whose result pandas maps.
+    the row count ships as many rows as its row source
+    (:attr:`~.pushdown.Pushdown.row_source`), so it adds rows wherever it is not alone:
+
+    * a root with the raw row count next to any other variant of its selector would ship
+      more rows than the raw channel.  Refused, the walk descends to the raw selector, so
+      the selector ships its raw rows and its other pushdowns are dropped too;
+    * a root on a source's rows next to another variant with the same row source ships
+      those rows twice.  Refused, the walk descends to the source, whose result pandas
+      maps.
     """
     by_selector: defaultdict[int, dict[tuple, Pushdown]] = defaultdict(dict)
     for _, pushdown in candidates:

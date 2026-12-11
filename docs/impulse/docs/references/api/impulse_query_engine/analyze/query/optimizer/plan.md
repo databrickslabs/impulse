@@ -97,9 +97,7 @@ Assign variant ids to the pushdowns of *nodes*, in discovery order.
 **Raises**:
 
 - `ValueError`: If a pushdown is not a chain (`Pushdown.chain`): the pipeline
-  cannot compute a pushdown with several sources.  If pushdowns of one
-  variant key disagree on whether their values are converted: a rule
-  computing on converted values must keep the alias flag in its params.
+  cannot compute a pushdown with several sources.
 
 #### is\_empty
 
