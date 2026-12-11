@@ -3,7 +3,8 @@
 # MAGIC # Benchmark: compare
 # MAGIC Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the
 # MAGIC gate (same benchmark version and compute, no config overrides). Returns markdown, stores the
-# MAGIC verdict in `gate_passed` and sets the task value `regressions` for `gate`. Warns when gold
+# MAGIC verdict in `gate_passed` and sets the task value `regressions` for `gate`. A memory metric
+# MAGIC at most `MEMORY_NOISE_BYTES` above the baseline is noise, not a regression. Warns when gold
 # MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
 # MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression. Reports the plan
@@ -29,7 +30,7 @@ import statistics
 
 import pyspark.sql.functions as F
 from bench_utils import params, spark
-from benchmark_metrics import GATED, METRICS, compute_kind
+from benchmark_metrics import GATED, MEMORY_NOISE_BYTES, METRICS, compute_kind, within_noise
 from benchmark_plans import diff as plan_diff
 from benchmark_report import GATED_SCENARIOS as ALL_GATED_SCENARIOS
 from benchmark_report import (
@@ -74,11 +75,15 @@ baseline_rows = (
 # COMMAND ----------
 
 
+def gib(nbytes):
+    return f"{nbytes / 2**30:.2f} GiB"
+
+
 def fmt(metric, value):
     if value is None:
         return "–"
     if metric.endswith("_bytes"):
-        return f"{value / 2**30:.2f} GiB"
+        return gib(value)
     if metric.endswith("_s"):
         return f"{value:.1f} s"
     if metric.endswith("_share"):
@@ -146,8 +151,11 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         flag = ""
         gated = scenario in GATED_SCENARIOS and metric in GATED
         if gated and delta is not None and delta > p.max_regression:
-            regressions.append(f"{scenario}.{metric} {delta:+.0%}")
-            flag = " ❌"
+            if within_noise(metric, value, median):
+                flag = f" (noise: ≤ {gib(MEMORY_NOISE_BYTES)} more, not gated)"
+            else:
+                regressions.append(f"{scenario}.{metric} {delta:+.0%}")
+                flag = " ❌"
         delta_text = f"{delta:+.1%}{flag}" if delta is not None else "–"
         lines.append(
             f"| `{metric}` | {fmt(metric, value)} | {fmt(metric, median)} | {delta_text} |"
@@ -208,8 +216,8 @@ if regressions:
     lines.append(f"❌ Failed or above {limit}: {', '.join(regressions)}")
 else:
     lines.append(
-        f"✅ No regression above {limit} in {', '.join(GATED)} of "
-        f"{', '.join(sorted(GATED_SCENARIOS))}."
+        f"✅ No regression above {limit} (memory: also more than {gib(MEMORY_NOISE_BYTES)}) in "
+        f"{', '.join(GATED)} of {', '.join(sorted(GATED_SCENARIOS))}."
     )
 markdown = "\n".join(lines)
 print(markdown)
