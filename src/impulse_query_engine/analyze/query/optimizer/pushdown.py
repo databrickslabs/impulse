@@ -330,12 +330,11 @@ class PushdownRule(abc.ABC):
     def data_params(self, pushdown: Pushdown) -> frozenset[str]:
         """Parameters of *pushdown* that its hooks may receive as columns of the row's value.
 
-        Beyond a few variants of a rule (:data:`~.context.LITERAL_DISPATCH_MAX`), the
-        pipeline builds each hook once per template (:attr:`Pushdown.template`) instead of
-        once per variant, so the generated code does not grow with the solve.  The hooks
-        then see these parameters in ``pushdown.params`` as columns that look the value up
-        by the row's variant.  Hooks must use them as Spark values (``F.lit`` takes a column
-        too), never as Python values.
+        The pipeline builds each hook once per template (:attr:`Pushdown.template`) instead of
+        once per variant, so the generated code does not grow with the solve.  Where the
+        variants of a template differ in these parameters, the hooks see them in
+        ``pushdown.params`` as columns that look the value up by the row's variant.  Hooks
+        must use them as Spark values (``F.lit`` takes a column too), never as Python values.
         """
         return frozenset()
 

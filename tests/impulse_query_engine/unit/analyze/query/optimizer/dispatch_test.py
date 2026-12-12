@@ -1,5 +1,5 @@
 # pylint: disable=missing-function-docstring
-"""Per-variant expressions: literal up to a few variants, once per template beyond."""
+"""Per-variant expressions: built once per template, parameters looked up by id."""
 
 import math
 
@@ -16,10 +16,9 @@ from impulse_query_engine.analyze.query.optimizer import (
     ConditionPushdownRule,
     ResamplePushdownRule,
 )
-from impulse_query_engine.analyze.query.optimizer import context as context_module
 from impulse_query_engine.analyze.query.optimizer.context import (
-    LITERAL_DISPATCH_MAX,
     _lookup,
+    _member,
     _per_variant,
     _templated,
 )
@@ -30,20 +29,27 @@ _X = TimeSeriesSelector(TagSelector("channel_name") == "x")
 _CLASSIFY = Classifier([ResamplePushdownRule(), ConditionPushdownRule()])
 
 
-@pytest.mark.parametrize("size", [3, LITERAL_DISPATCH_MAX + 5])
-def test_lookup_is_null_for_unknown_ids(spark, size):
-    # A map up to LITERAL_DISPATCH_MAX ids, an array beyond; raw (0) and presence (-1) ids
-    # and ids past the last are unknown alike.
-    values = {vid: vid * 1.5 for vid in range(1, size + 1)}
-    keys = [-1, 0, 1, size, size + 1, size + 40, None]
-    df = spark.createDataFrame([(k,) for k in keys], "k int")
+@pytest.mark.parametrize("ids", [[1], [1, 2, 3], list(range(1, 14)), [5, 7, 9], [0, 2]])
+def test_lookup_is_null_for_unknown_ids(spark, ids):
+    # An array over the ids' range: raw (0) and presence (-1) ids, gaps, and ids below or
+    # past the range are unknown alike.
+    values = {vid: vid * 1.5 for vid in ids}
+    keys = sorted({-1, 0, *ids, min(ids) - 1, max(ids) + 1, max(ids) + 40, 6})
+    df = spark.createDataFrame([(k,) for k in [*keys, None]], "k int")
     got = [r[0] for r in df.select(_lookup(values, F.col("k"))).collect()]
-    assert got == [None, None, 1.5, size * 1.5, None, None, None]
+    assert got == [values.get(k) for k in keys] + [None]
 
 
-def test_lookup_rejects_negative_ids():
-    with pytest.raises(ValueError, match=">= 0"):
-        _lookup({-1: 1.0, **{i: 1.0 for i in range(LITERAL_DISPATCH_MAX + 1)}}, F.col("k"))
+def test_member_is_never_null(spark):
+    df = spark.createDataFrame([(k,) for k in (-1, 0, 2, 3, 4, None)], "k int")
+    rows = df.select(_member([4, 2], F.col("k")), _member([], F.col("k"))).collect()
+    assert [r[0] for r in rows] == [False, False, True, False, True, False]
+    assert [r[1] for r in rows] == [False] * 6
+
+
+def test_lookup_needs_an_id():
+    with pytest.raises(ValueError, match="at least one id"):
+        _lookup({}, F.col("k"))
 
 
 def test_thresholds_are_data_but_nan_ones_are_not():
@@ -66,10 +72,9 @@ def test_templated_pushdowns_look_up_differing_data_params(spark):
         float(threshold)
 
 
-@pytest.mark.parametrize("literal_max", [LITERAL_DISPATCH_MAX, 0])
-def test_per_variant_is_the_same_in_both_forms(spark, monkeypatch, literal_max):
-    # Eight variants: literal CASE at the default limit, four templates when forced.
-    monkeypatch.setattr(context_module, "LITERAL_DISPATCH_MAX", literal_max)
+def test_per_variant_matches_numpy(spark):
+    # Eight variants in four templates: > and != with a NaN threshold each, and with three
+    # other thresholds looked up by variant.
     ops = {"gt": lambda x, t: x > t, "ne": lambda x, t: x != t}
     cases = [(op, t) for op in ops for t in (0.5, 1.5, 2.5, math.nan)]
     variants = {vid: _CLASSIFY(ops[op](_X, t)) for vid, (op, t) in enumerate(cases, start=1)}

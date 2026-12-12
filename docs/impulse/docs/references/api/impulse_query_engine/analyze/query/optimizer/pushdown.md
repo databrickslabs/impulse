@@ -144,10 +144,11 @@ Identity of the derived series, independent of the input channel.
 def template() -> tuple
 ```
 
-What the rule's hooks build their expressions from: the parameters but the data ones.
+What the hooks build their expressions from: the key without the data parameters.
 
 Pushdowns with the same template differ only in their data parameters
-(`PushdownRule.data_params`), so one expression serves them all.
+(`PushdownRule.data_params`), theirs or their sources', so one expression
+serves them all.
 
 #### describe
 
@@ -304,12 +305,11 @@ def data_params(pushdown: Pushdown) -> frozenset[str]
 
 Parameters of *pushdown* that its hooks may receive as columns of the row's value.
 
-Beyond a few variants of a rule (`LITERAL_DISPATCH_MAX`), the
-pipeline builds each hook once per template (`Pushdown.template`) instead of
-once per variant, so the generated code does not grow with the solve.  The hooks
-then see these parameters in ``pushdown.params`` as columns that look the value up
-by the row's variant.  Hooks must use them as Spark values (``F.lit`` takes a column
-too), never as Python values.
+The pipeline builds each hook once per template (`Pushdown.template`) instead of
+once per variant, so the generated code does not grow with the solve.  Where the
+variants of a template differ in these parameters, the hooks see them in
+``pushdown.params`` as columns that look the value up by the row's variant.  Hooks
+must use them as Spark values (``F.lit`` takes a column too), never as Python values.
 
 #### runs
 

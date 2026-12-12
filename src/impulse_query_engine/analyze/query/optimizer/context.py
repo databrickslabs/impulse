@@ -11,7 +11,7 @@ over the channel data.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -72,26 +72,39 @@ def element(
     return F.struct(field(tstart, "tstart"), field(tend, "tend"), field(value, "value"))
 
 
-#: Up to this many variants, per-variant expressions hold each variant's literals: a CASE over
-#: the variants, a map of their parameters.  Beyond it, the generated code would grow with the
-#: solve, and a stage whose method is too large to be JIT-compiled runs interpreted: expressions
-#: are built once per template (:attr:`~.pushdown.Pushdown.template`), with the data parameters
-#: looked up by id.
-LITERAL_DISPATCH_MAX = 8
-
-
 def _lookup(values: Mapping[int, Any], key: Column) -> Column:
-    """``values[key]``, null for keys not in *values*, whose keys are ids >= 0.
+    """``values[key]``, null for keys not in *values*.
 
-    A map up to :data:`LITERAL_DISPATCH_MAX` entries; beyond it an array indexed by the id
-    (``F.get`` is 0-based and null out of range), which costs the same for any number of ids.
+    A literal array over the ids from the smallest to the largest, indexed by ``key`` minus
+    the smallest (``F.get`` is 0-based and null out of range, also for negative indices).
+    The literal is a constant, so the generated code is the same for any number of ids.
     """
-    if len(values) <= LITERAL_DISPATCH_MAX:
-        pairs = [item for k, v in sorted(values.items()) for item in (F.lit(k), F.lit(v))]
-        return F.try_element_at(F.create_map(*pairs), key)
-    if min(values) < 0:
-        raise ValueError(f"lookup ids must be >= 0, got {min(values)}")
-    return F.get(F.array(*[F.lit(values.get(i)) for i in range(max(values) + 1)]), key)
+    if not values:
+        raise ValueError("a lookup needs at least one id")
+    lo, hi = min(values), max(values)
+    array = F.array(*[F.lit(values.get(i)) for i in range(lo, hi + 1)])
+    return F.get(array, key if lo == 0 else key - F.lit(lo))
+
+
+def _member(ids: Iterable[int], key: Column) -> Column:
+    """Whether *key* is one of *ids*; never null.
+
+    A lookup (:func:`_lookup`) rather than an ``IN`` list: Spark compiles an ``IN`` list of
+    integers into a switch over its values, whose code grows with them.
+    """
+    ids = sorted(set(ids))
+    if not ids:
+        return F.lit(False)
+    return F.coalesce(_lookup(dict.fromkeys(ids, True), key), F.lit(False))
+
+
+def active_name(rule: PushdownRule, finishing: bool = False) -> str:
+    """Pipeline column holding whether a row belongs to one of *rule*'s variants.
+
+    The pipeline computes it once per pass (:attr:`SeriesContext.active_value`), so the
+    many hook columns guarded by it stay small.
+    """
+    return f"_pd_{'finish_active' if finishing else 'active'}__{rule.name}"
 
 
 def _per_variant(
@@ -101,18 +114,17 @@ def _per_variant(
 ) -> Column:
     """``column(pushdown)`` for the variant *key* (default: the row's), null for others.
 
-    A CASE over *variants*; beyond :data:`LITERAL_DISPATCH_MAX` of them, a CASE over their
-    templates, each built from a pushdown whose data parameters look the value up by *key*
-    (:func:`_templated`).
+    A CASE over the variants' templates (:attr:`~.pushdown.Pushdown.template`), each branch
+    built once from a pushdown whose differing data parameters look their value up by *key*
+    (:func:`_templated`), so its size does not grow with the variants.
     """
     key = F.col(VARIANT_COL) if key is None else key
-    if len(variants) <= LITERAL_DISPATCH_MAX:
-        cases = [(key == F.lit(vid), column(p)) for vid, p in sorted(variants.items())]
-    else:
-        by_template: dict[tuple, list[int]] = {}
-        for vid, pushdown in sorted(variants.items()):
-            by_template.setdefault(pushdown.template, []).append(vid)
-        groups = list(by_template.values())
+    by_template: dict[tuple, list[int]] = {}
+    for vid, pushdown in sorted(variants.items()):
+        by_template.setdefault(pushdown.template, []).append(vid)
+    groups = list(by_template.values())
+    cases = []
+    if groups:
         index = _lookup({vid: i for i, vids in enumerate(groups) for vid in vids}, key)
         cases = [
             (index == F.lit(i), column(_templated(variants, vids, key)))
@@ -272,8 +284,16 @@ class SeriesContext:
 
     @property
     def active(self) -> Column:
-        """The sample belongs to one of the rule's variants."""
-        return F.col(VARIANT_COL).isin(sorted(self._variants))
+        """The sample belongs to one of the rule's variants.
+
+        A column the pipeline computes once per pass from :attr:`active_value`.
+        """
+        return F.col(active_name(self._rule))
+
+    @property
+    def active_value(self) -> Column:
+        """What :attr:`active` holds: the row's variant is one of the rule's."""
+        return _member(self._variants, F.col(VARIANT_COL))
 
     def name(self, column: str) -> str:
         """Pipeline name of the rule's column *column*."""
@@ -288,10 +308,10 @@ class SeriesContext:
         return _param(self._variants, name)
 
     def per_variant(self, column: Callable[[Pushdown], Column]) -> Column:
-        """``column(pushdown)`` for the sample's variant: a CASE over the rule's variants.
+        """``column(pushdown)`` for the sample's variant: a CASE over the rule's templates.
 
-        Beyond :data:`LITERAL_DISPATCH_MAX` variants, *column* is called once per template,
-        with the data parameters as columns (:meth:`~.pushdown.PushdownRule.data_params`).
+        *column* is called once per template, with the data parameters that differ among
+        its variants as columns (:meth:`~.pushdown.PushdownRule.data_params`).
         """
         return _per_variant(self._variants, column)
 
@@ -322,8 +342,11 @@ class SeriesContext:
         converting = sorted(vid for vid, p in self._variants.items() if self._rule.needs_factor(p))
         if not self._has_factor or not converting:
             return value
+        if len(converting) == len(self._variants):
+            # Every variant converts; the active flag already masks other rows.
+            return converted(value, F.col(FACTOR_COL).cast("double"), F.lit(True))
         return converted(
-            value, F.col(FACTOR_COL).cast("double"), F.col(VARIANT_COL).isin(converting)
+            value, F.col(FACTOR_COL).cast("double"), _member(converting, F.col(VARIANT_COL))
         )
 
     @property
@@ -485,8 +508,16 @@ class RowsContext:
 
     @property
     def active(self) -> Column:
-        """The row belongs to one of the rule's variants."""
-        return F.col(VARIANT_COL).isin(sorted(self._variants))
+        """The row belongs to one of the rule's variants.
+
+        A column the finishing pass computes once from :attr:`active_value`.
+        """
+        return F.col(active_name(self._rule, finishing=True))
+
+    @property
+    def active_value(self) -> Column:
+        """What :attr:`active` holds: the row's variant is one of the rule's."""
+        return _member(self._variants, F.col(VARIANT_COL))
 
     def name(self, column: str) -> str:
         """Pipeline name of the rule's finishing column *column*."""
@@ -501,10 +532,10 @@ class RowsContext:
         return _param(self._variants, name)
 
     def per_variant(self, column: Callable[[Pushdown], Column]) -> Column:
-        """``column(pushdown)`` for the row's variant: a CASE over the rule's variants.
+        """``column(pushdown)`` for the row's variant: a CASE over the rule's templates.
 
-        Beyond :data:`LITERAL_DISPATCH_MAX` variants, *column* is called once per template,
-        with the data parameters as columns (:meth:`~.pushdown.PushdownRule.data_params`).
+        *column* is called once per template, with the data parameters that differ among
+        its variants as columns (:meth:`~.pushdown.PushdownRule.data_params`).
         """
         return _per_variant(self._variants, column)
 

@@ -273,6 +273,19 @@ def test_seconds_as_double_with_binary_exact_rate(spark, chunk_rows):
     _assert_same(actual[(1, 1, 1)], _expected((tstarts, tends, values), 0.75))
 
 
+def test_block_starting_at_negative_zero_keeps_its_sign(spark):
+    # numpy.arange(-0.0, ...) starts with -0.0: the first grid point is the block's start
+    # itself, not a sum that would turn it into 0.0.
+    tstarts, tends, values = [-0.0, 0.5, 1.0, 1.5], [0.5, 1.0, 1.5, 2.0], [1.0, 2.0, 3.0, 4.0]
+    actual = _resample_in_spark(
+        spark, {(1, 1, 1): (tstarts, tends, values)}, {1: 0.5}, time_type=T.DoubleType()
+    )[(1, 1, 1)]
+    expected = _expected((tstarts, tends, values), 0.5)
+    _assert_same(actual, expected)
+    nptest.assert_array_equal(np.signbit(actual.tstarts), np.signbit(expected.tstarts))
+    assert np.signbit(expected.tstarts[0])
+
+
 @pytest.mark.parametrize("chunk_rows", [None, 7])
 def test_seconds_as_double_with_fractional_rate(spark, chunk_rows):
     # 0.1 is not binary-exact: grid points may differ from numpy by one ulp where

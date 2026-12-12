@@ -48,13 +48,16 @@ def element(tstart: Column | None = None,
 
 One emitted row; ``tstart`` / ``tend`` left out keep the row's own times.
 
-#### LITERAL\_DISPATCH\_MAX
+#### active\_name
 
-Up to this many variants, per-variant expressions hold each variant's literals: a CASE over
-the variants, a map of their parameters.  Beyond it, the generated code would grow with the
-solve, and a stage whose method is too large to be JIT-compiled runs interpreted: expressions
-are built once per template (`template`), with the data parameters
-looked up by id.
+```python
+def active_name(rule: PushdownRule, finishing: bool = False) -> str
+```
+
+Pipeline column holding whether a row belongs to one of *rule*'s variants.
+
+The pipeline computes it once per pass (`SeriesContext.active_value`), so the
+many hook columns guarded by it stay small.
 
 #### run\_col
 
@@ -147,6 +150,16 @@ def active() -> Column
 
 The sample belongs to one of the rule's variants.
 
+A column the pipeline computes once per pass from `active_value`.
+
+#### active\_value
+
+```python
+def active_value() -> Column
+```
+
+What `active` holds: the row's variant is one of the rule's.
+
 #### name
 
 ```python
@@ -177,10 +190,10 @@ The pushdown parameter *name* of the sample's variant.
 def per_variant(column: Callable[[Pushdown], Column]) -> Column
 ```
 
-``column(pushdown)`` for the sample's variant: a CASE over the rule's variants.
+``column(pushdown)`` for the sample's variant: a CASE over the rule's templates.
 
-Beyond `LITERAL_DISPATCH_MAX` variants, *column* is called once per template,
-with the data parameters as columns (`data_params`).
+*column* is called once per template, with the data parameters that differ among
+its variants as columns (`data_params`).
 
 #### tstart
 
@@ -363,6 +376,16 @@ def active() -> Column
 
 The row belongs to one of the rule's variants.
 
+A column the finishing pass computes once from `active_value`.
+
+#### active\_value
+
+```python
+def active_value() -> Column
+```
+
+What `active` holds: the row's variant is one of the rule's.
+
 #### name
 
 ```python
@@ -393,10 +416,10 @@ The pushdown parameter *name* of the row's variant.
 def per_variant(column: Callable[[Pushdown], Column]) -> Column
 ```
 
-``column(pushdown)`` for the row's variant: a CASE over the rule's variants.
+``column(pushdown)`` for the row's variant: a CASE over the rule's templates.
 
-Beyond `LITERAL_DISPATCH_MAX` variants, *column* is called once per template,
-with the data parameters as columns (`data_params`).
+*column* is called once per template, with the data parameters that differ among
+its variants as columns (`data_params`).
 
 #### tstart
 

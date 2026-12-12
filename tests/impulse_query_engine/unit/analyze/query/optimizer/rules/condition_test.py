@@ -33,7 +33,6 @@ from impulse_query_engine.analyze.query.optimizer import (
     codec_for,
     finish_rows,
 )
-from impulse_query_engine.analyze.query.optimizer.context import LITERAL_DISPATCH_MAX
 from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
 from impulse_query_engine.analyze.query.solvers.native_solve import native_solve_rows
 from impulse_query_engine.model.series.intervals import Intervals
@@ -260,13 +259,13 @@ def _many_thresholds(series):
 
 @pytest.mark.parametrize("chunk_rows", [None, 3])
 def test_many_thresholds_in_one_solve(spark, chunk_rows):
-    # Beyond LITERAL_DISPATCH_MAX variants, the comparisons are built once per template, the
-    # thresholds looked up by variant; NaN thresholds keep their own expression.
+    # The comparisons are built once per template, the thresholds looked up by variant;
+    # NaN thresholds keep their own expression.
     rng = np.random.default_rng(43)
     series = {cid: random_series(rng, 60) for cid in range(4)}
     exprs = _many_thresholds(_X)
     outcomes = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
-    assert len(outcomes[0].plan.variant_ids) == len(exprs) > LITERAL_DISPATCH_MAX
+    assert len(outcomes[0].plan.variant_ids) == len(exprs)
     for expr, outcome in zip(exprs, outcomes, strict=True):
         _assert_parity(outcome, str(expr))
 
