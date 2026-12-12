@@ -30,6 +30,8 @@ from impulse_query_engine.analyze.query.optimizer import (
     finish_rows,
     producer_groups,
 )
+from impulse_query_engine.analyze.query.optimizer import context as context_module
+from impulse_query_engine.analyze.query.optimizer import pipeline as pipeline_module
 from impulse_query_engine.model.series.sample_series import SampleSeries
 from tests.conftest import spark
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
@@ -335,6 +337,83 @@ def test_variants_of_a_shared_producer_ship_what_they_ship_alone(spark, chunk_ro
             expected.update({k: v for k, v in alone.items() if k[2] != PRESENCE_VARIANT})
     actual = {key: rows for key, rows in together.items() if key[2] != PRESENCE_VARIANT}
     assert expected and actual == expected
+
+
+def _shipped_rows(spark, series, plan, chunk_rows) -> dict:
+    df, variants = channel_rows(spark, series)
+    rows = apply_pushdowns(df, variants, plan, CONFIG, include_raw=False, chunk_rows=chunk_rows)
+    out = {}
+    for r in finish_rows(rows, plan, CONFIG).collect():
+        key = (r["container_id"], r["channel_id"], r[VARIANT_COL])
+        # As text: NaN values compare equal.
+        out.setdefault(key, []).append(str((r["tstart"], r["tend"], r["value"])))
+    return {key: sorted(rows) for key, rows in out.items()}
+
+
+@pytest.mark.parametrize("chunk_rows", [CHUNK_ROWS, 3])
+def test_rows_built_per_template_equal_rows_built_per_variant(spark, monkeypatch, chunk_rows):
+    # Limits on one resample for 12 channels, a pair of channels sharing each threshold, some
+    # channels also shipping the resample itself or a third comparison: beyond
+    # LITERAL_DISPATCH_MAX variants, each row's channel ships only its own, built per template.
+    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule()])
+    resampled = _X.resample(2)
+    pushdowns = {1: classify(resampled), 2: classify(resampled != 2)}
+    shipping = {}
+    for ch in range(12):
+        hi, lo = 3 + 2 * (ch // 2), 4 + 2 * (ch // 2)
+        pushdowns[hi] = classify(resampled > 0.5 * (ch // 2))
+        pushdowns[lo] = classify(resampled <= 0.5 * (ch // 2) - 1)
+        shipping[(1, ch)] = (hi, lo, *([1] if ch % 3 == 0 else []), *([2] if ch % 4 == 0 else []))
+    rng = np.random.default_rng(29)
+    samples = {channel: random_series(rng, 30) for channel in shipping}
+    series = {(*ch, vid): samples[ch] for ch, vids in shipping.items() for vid in vids}
+    plan = plan_for(pushdowns)
+    assert len(plan.producer_groups()) == 1
+    per_template = _shipped_rows(spark, series, plan, chunk_rows)
+    for module in (context_module, pipeline_module):
+        monkeypatch.setattr(module, "LITERAL_DISPATCH_MAX", 10_000)
+    per_variant = _shipped_rows(spark, series, plan, chunk_rows)
+    assert per_template and per_template == per_variant
+    shipped = {key[:2]: set() for key in per_template}
+    for key in per_template:
+        shipped[key[:2]].add(key[2])
+    assert all(shipped[ch] - {PRESENCE_VARIANT} <= set(vids) for ch, vids in shipping.items())
+
+
+def _normalized_plan(df) -> str:
+    """*df*'s optimized plan with ids, lambda variables and literal lists masked."""
+    text = df._jdf.queryExecution().optimizedPlan().toString()
+    for pattern, repl in (
+        (r"#\d+L?", "#"),
+        (r"\b(\w+?)_\d+#", r"\1#"),
+        (r"INSET [-\w., ]+", "INSET"),
+        (r"\[(?:null|-?[\d.E]+)(?:,(?:null|-?[\d.E]+))*\]", "[]"),
+    ):
+        text = re.sub(pattern, repl, text)
+    return text
+
+
+@pytest.mark.parametrize("resampled", [False, True])
+def test_expressions_do_not_grow_with_the_channels(spark, resampled):
+    # A high and a low limit per channel.  Beyond a few variants, the pass builds its
+    # expressions per template and looks parameters up by id: only literal lists grow with
+    # the channels, so the generated code stays small enough to be JIT-compiled.
+    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule()])
+
+    def limits(channels):
+        pushdowns, series = {}, {}
+        for ch in range(channels):
+            x = TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}")
+            s = x.resample(2) if resampled else x
+            for k, expr in enumerate((s > 1.0 + ch, s <= -1.0 - ch)):
+                pushdowns[2 * ch + k + 1] = classify(expr)
+                series[(1, ch, 2 * ch + k + 1)] = ([0, 1, 2], [1, 2, 3], [0.0, 1.0, 2.0])
+        df, variants = channel_rows(spark, series)
+        plan = plan_for(pushdowns)
+        rows = apply_pushdowns(df, variants, plan, CONFIG, include_raw=False)
+        return _normalized_plan(finish_rows(rows, plan, CONFIG))
+
+    assert limits(12) == limits(48)
 
 
 def test_samples_are_shuffled_once_per_channel(spark):

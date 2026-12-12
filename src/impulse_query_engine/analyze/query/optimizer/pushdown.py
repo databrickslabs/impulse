@@ -173,6 +173,21 @@ class Pushdown:
             return key
         return (*key, tuple(source.variant_key for source in self.sources))
 
+    @property
+    def template(self) -> tuple:
+        """What the hooks build their expressions from: the key without the data parameters.
+
+        Pushdowns with the same template differ only in their data parameters
+        (:meth:`PushdownRule.data_params`), theirs or their sources', so one expression
+        serves them all.
+        """
+        data = self.rule.data_params(self)
+        structure = tuple((name, value) for name, value in self.params if name not in data)
+        key = (self.rule.name, tuple(sorted(data)), structure)
+        if not self.sources:
+            return key
+        return (*key, tuple(source.template for source in self.sources))
+
     def describe(self) -> str:
         """Human-readable ``rule(param=value, ...)`` label."""
         params = ", ".join(f"{k}={v}" for k, v in self.params)
@@ -311,6 +326,18 @@ class PushdownRule(abc.ABC):
         Rules returning ``False`` see raw values; the UDF's cache converts.
         """
         return False
+
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        """Parameters of *pushdown* that its hooks may receive as columns of the row's value.
+
+        Beyond a few variants of a rule (:data:`~.context.LITERAL_DISPATCH_MAX`), the
+        pipeline builds each hook once per template (:attr:`Pushdown.template`) instead of
+        once per variant, so the generated code does not grow with the solve.  The hooks
+        then see these parameters in ``pushdown.params`` as columns that look the value up
+        by the row's variant.  Hooks must use them as Spark values (``F.lit`` takes a column
+        too), never as Python values.
+        """
+        return frozenset()
 
     def runs(self) -> Mapping[str, RunBreak]:
         """Run definitions beyond the built-in continuous blocks, by name.

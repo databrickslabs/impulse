@@ -94,6 +94,12 @@ decoding:
 
 Points and scalars have no rule yet.
 
+A rule also names its **data parameters** (`PushdownRule.data_params`): parameters its hooks only
+use as Spark values, e.g. a comparison's threshold. When a solve holds more than a few variants of
+a rule (`LITERAL_DISPATCH_MAX`, e.g. limits on many channels), Spark builds each hook once per
+combination of the other parameters and looks the data parameters up per row. The generated code
+and the work per row then stay the same however many channels the solve holds.
+
 **API:** [`LinkContract`](../api/impulse_query_engine/analyze/query/optimizer/contract.md),
 [`codecs`](../api/impulse_query_engine/analyze/query/optimizer/codecs.md),
 [`PushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/pushdown.md)

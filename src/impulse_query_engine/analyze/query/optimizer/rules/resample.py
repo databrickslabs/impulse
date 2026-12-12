@@ -80,6 +80,10 @@ class ResamplePushdownRule(PushdownRule):
     def contract(self, pushdown: Pushdown) -> LinkContract:
         return _CONTRACT
 
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        # The hooks read the rate per row (ctx.param).
+        return frozenset({_RATE})
+
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
         if not context.numeric_times:
             return False

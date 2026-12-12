@@ -38,8 +38,10 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.rules.condition_tes
     _channel,
     _evaluate,
     _evaluate_all,
+    _many_thresholds,
     _udf_encoded,
 )
+from impulse_query_engine.analyze.query.optimizer.context import LITERAL_DISPATCH_MAX
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
     CONFIG,
     channel_rows,
@@ -280,6 +282,20 @@ def test_limits_on_one_resample_share_its_pass(spark, chunk_rows):
     outcomes = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
     (group,) = outcomes[0].plan.producer_groups()
     assert group.rule.name == "resample" and sorted(group.variants) == [1, 2, 3]
+    for expr, outcome in zip(exprs, outcomes, strict=True):
+        _assert_parity(outcome, str(expr))
+
+
+@pytest.mark.parametrize("chunk_rows", [None, 3])
+def test_many_limits_on_one_resample(spark, chunk_rows):
+    # Beyond LITERAL_DISPATCH_MAX variants on one resample, each sample's rows are built per
+    # template for the variants its channel ships, the thresholds looked up by variant.
+    rng = np.random.default_rng(71)
+    series = {cid: random_series(rng, 50) for cid in range(4)}
+    exprs = _many_thresholds(_X.resample(2))
+    outcomes = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
+    (group,) = outcomes[0].plan.producer_groups()
+    assert len(group.variants) == len(exprs) > LITERAL_DISPATCH_MAX
     for expr, outcome in zip(exprs, outcomes, strict=True):
         _assert_parity(outcome, str(expr))
 

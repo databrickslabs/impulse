@@ -48,6 +48,14 @@ def element(tstart: Column | None = None,
 
 One emitted row; ``tstart`` / ``tend`` left out keep the row's own times.
 
+#### LITERAL\_DISPATCH\_MAX
+
+Up to this many variants, per-variant expressions hold each variant's literals: a CASE over
+the variants, a map of their parameters.  Beyond it, the generated code would grow with the
+solve, and a stage whose method is too large to be JIT-compiled runs interpreted: expressions
+are built once per template (`template`), with the data parameters
+looked up by id.
+
 #### run\_col
 
 ```python
@@ -170,6 +178,9 @@ def per_variant(column: Callable[[Pushdown], Column]) -> Column
 ```
 
 ``column(pushdown)`` for the sample's variant: a CASE over the rule's variants.
+
+Beyond `LITERAL_DISPATCH_MAX` variants, *column* is called once per template,
+with the data parameters as columns (`data_params`).
 
 #### tstart
 
@@ -368,6 +379,14 @@ def col(column: str) -> Column
 
 The rule's finishing column *column*, defined by an earlier hook entry.
 
+#### param
+
+```python
+def param(name: str) -> Column
+```
+
+The pushdown parameter *name* of the row's variant.
+
 #### per\_variant
 
 ```python
@@ -375,6 +394,9 @@ def per_variant(column: Callable[[Pushdown], Column]) -> Column
 ```
 
 ``column(pushdown)`` for the row's variant: a CASE over the rule's variants.
+
+Beyond `LITERAL_DISPATCH_MAX` variants, *column* is called once per template,
+with the data parameters as columns (`data_params`).
 
 #### tstart
 

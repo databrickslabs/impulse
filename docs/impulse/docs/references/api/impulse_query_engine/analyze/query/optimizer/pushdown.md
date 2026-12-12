@@ -138,6 +138,17 @@ def variant_key() -> tuple
 
 Identity of the derived series, independent of the input channel.
 
+#### template
+
+```python
+def template() -> tuple
+```
+
+What the rule's hooks build their expressions from: the parameters but the data ones.
+
+Pushdowns with the same template differ only in their data parameters
+(`PushdownRule.data_params`), so one expression serves them all.
+
 #### describe
 
 ```python
@@ -284,6 +295,21 @@ Whether *pushdown* computes on unit-converted values in Spark.
 The pipeline then provides the channel's conversion factor, and
 `SeriesContext.converted_value` applies it like the UDF's cache does.
 Rules returning ``False`` see raw values; the UDF's cache converts.
+
+#### data\_params
+
+```python
+def data_params(pushdown: Pushdown) -> frozenset[str]
+```
+
+Parameters of *pushdown* that its hooks may receive as columns of the row's value.
+
+Beyond a few variants of a rule (`LITERAL_DISPATCH_MAX`), the
+pipeline builds each hook once per template (`Pushdown.template`) instead of
+once per variant, so the generated code does not grow with the solve.  The hooks
+then see these parameters in ``pushdown.params`` as columns that look the value up
+by the row's variant.  Hooks must use them as Spark values (``F.lit`` takes a column
+too), never as Python values.
 
 #### runs
 

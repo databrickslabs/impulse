@@ -71,6 +71,7 @@ from .context import (
     FIRST_IN_CHUNK,
     LAST,
     LAST_IN_CHUNK,
+    LITERAL_DISPATCH_MAX,
     NEXT_TE,
     NEXT_TS,
     NEXT_VALUE,
@@ -95,6 +96,8 @@ from .context import (
     Sample,
     SeriesContext,
     StepContext,
+    _lookup,
+    _templated,
     block_break,
     nan_to_null,
     run_col,
@@ -289,8 +292,7 @@ def _copy_ids(copies: Mapping[int, int]) -> Column:
     shipped = _shipped(sorted(copies))
     if all(vid == copy for vid, copy in copies.items()):
         return shipped
-    ids = F.create_map(*[F.lit(i) for pair in sorted(copies.items()) for i in pair])
-    return F.array_distinct(F.transform(shipped, lambda vid: F.try_element_at(ids, vid)))
+    return F.array_distinct(F.transform(shipped, lambda vid: _lookup(copies, vid)))
 
 
 def _step(link: Pushdown, rows: Column, has_factor: bool) -> Column:
@@ -1076,7 +1078,7 @@ def _emit(
             F.when(ctx.active, emitted) if elements is None else elements.when(ctx.active, emitted)
         )
     # Elements carry the variant they ship as where it is not the row's own.
-    tagged = presence is not None or _shared(groups)
+    tagged = presence is not None or _shared(groups) or _dispatched(groups)
     df, elements = _group_rows(df, elements, groups, tagged, has_factor)
     original = F.lit(False) if raw is None else raw
     if raw is not None:
@@ -1122,7 +1124,7 @@ def _element(tagged: bool, variant: int | None = None) -> Column:
     return _tagged(element, variant) if tagged else element
 
 
-def _tagged(element: Column, variant: int | None) -> Column:
+def _tagged(element: Column, variant: int | Column | None) -> Column:
     """*element* with the variant it ships as (``None``: the row's own :data:`VARIANT_COL`)."""
     return F.struct(
         *[element.getField(f).alias(f) for f in ("tstart", "tend", "value")],
@@ -1130,7 +1132,7 @@ def _tagged(element: Column, variant: int | None) -> Column:
     )
 
 
-def _tag(rows: Column, variant: int | None) -> Column:
+def _tag(rows: Column, variant: int | Column | None) -> Column:
     """The array *rows* (null: no rows) with every element tagged with *variant*."""
     return F.transform(
         F.coalesce(rows, F.array().cast(T.ArrayType(_ELEMENT_TYPE))),
@@ -1153,6 +1155,10 @@ def _group_rows(
     one after the other, the rows of those its channel ships (:data:`VARIANTS_COL`),
     each tagged with its variant.  If *tagged*, all elements carry a tag.
 
+    Beyond :data:`~.context.LITERAL_DISPATCH_MAX` stepped variants (:func:`_dispatched`), the
+    rows are built per chain template instead (:func:`_template_rows`), so that neither the code
+    nor the work per sample grows with the variants of other channels.
+
     Returns *df*, with the columns the rows refer to, and the rows.
     """
 
@@ -1160,16 +1166,14 @@ def _group_rows(
         return _tag(rows, None) if tagged else rows
 
     # The producer's own rows are the default; only the other groups need a branch.
-    stepping = [
-        group
-        for group in groups
-        if len(group.variants) > 1 or any(p.sources for p in group.variants.values())
-    ]
+    stepping = _stepping(groups)
     if not stepping:
         return df, emitted if emitted is None else out(emitted)
     # Emitted once, as a column: each variant's steps read it.
     df = df.withColumn(_EMITTED, emitted)
     shared = F.col(_EMITTED)
+    if _dispatched(groups):
+        return df, _template_rows(shared, groups, has_factor)
     cases = None
     links = 0
     for group in stepping:
@@ -1205,6 +1209,64 @@ def _group_rows(
             )
         cases = F.when(in_group, rows) if cases is None else cases.when(in_group, rows)
     return df, cases.otherwise(out(shared))
+
+
+def _stepping(groups: Sequence[ProducerGroup]) -> list[ProducerGroup]:
+    """The *groups* whose rows are not only what their producer emits."""
+    return [
+        group
+        for group in groups
+        if len(group.variants) > 1 or any(p.sources for p in group.variants.values())
+    ]
+
+
+def _dispatched(groups: Sequence[ProducerGroup]) -> bool:
+    """Whether the rows of *groups* are built per chain template (:func:`_template_rows`).
+
+    So they are once a CASE over their stepped variants would exceed
+    :data:`~.context.LITERAL_DISPATCH_MAX` branches.
+    """
+    return sum(len(group.variants) for group in _stepping(groups)) > LITERAL_DISPATCH_MAX
+
+
+def _template_rows(rows: Column, groups: Sequence[ProducerGroup], has_factor: bool) -> Column:
+    """The tagged rows a sample ships for the variants of its group that its channel ships.
+
+    *rows* is what the sample's producer emits.  Each such variant gets them through the
+    steps of its chain above the producer (:func:`_step`), built once per chain template with
+    the variant's data parameters looked up by its id (:func:`~.context._templated`).
+    """
+    chains = {vid: p.chain for group in groups for vid, p in group.variants.items()}
+    if _shared(groups):
+        group_of = {vid: group.id for group in groups for vid in group.variants}
+        ids = F.filter(
+            F.col(VARIANTS_COL), lambda vid: _lookup(group_of, vid) == F.col(VARIANT_COL)
+        )
+    else:
+        # A group of one variant has its variant's id.
+        ids = F.array(F.col(VARIANT_COL))
+    by_template: dict[tuple, list[int]] = {}
+    for vid, chain in sorted(chains.items()):
+        # The last link's template covers the chain; a producer alone has no steps.
+        by_template.setdefault(chain[-1].template if len(chain) > 1 else (), []).append(vid)
+    templates = list(by_template.values())
+    index_of = {vid: i for i, vids in enumerate(templates) for vid in vids}
+
+    def variant_rows(vid: Column) -> Column:
+        result = None
+        for i, vids in enumerate(templates):
+            stepped = rows
+            for depth in range(1, len(chains[vids[0]])):
+                link = _templated({v: chains[v][depth] for v in vids}, vids, vid)
+                stepped = _step(link, stepped, has_factor)
+            tagged = _tag(stepped, vid)
+            if len(templates) == 1:
+                return tagged
+            branch = _lookup(index_of, vid) == F.lit(i)
+            result = F.when(branch, tagged) if result is None else result.when(branch, tagged)
+        return result
+
+    return F.flatten(F.transform(ids, variant_rows))
 
 
 def _breaks(run: _Run, prev: Sample, cur: Sample) -> Column:

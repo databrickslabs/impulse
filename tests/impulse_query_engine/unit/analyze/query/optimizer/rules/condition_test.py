@@ -3,6 +3,7 @@
 
 import fractions
 import math
+import operator
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,6 +33,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     codec_for,
     finish_rows,
 )
+from impulse_query_engine.analyze.query.optimizer.context import LITERAL_DISPATCH_MAX
 from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
 from impulse_query_engine.analyze.query.solvers.native_solve import native_solve_rows
 from impulse_query_engine.model.series.intervals import Intervals
@@ -246,6 +248,27 @@ def test_random_series(spark, chunk_rows, time_type):
     series = {cid: random_series(rng, 60) for cid in range(6)}
     for expr in (_X > 1, _X <= 2, _X != 3, _X == 0):
         _assert_parity(_evaluate(spark, expr, series, time_type, chunk_rows=chunk_rows), str(expr))
+
+
+def _many_thresholds(series):
+    """Comparisons of every operator with several thresholds, NaN included."""
+    thresholds = (0.5, 1.0, 2.5, math.nan)
+    return [series > t for t in thresholds] + [
+        op(series, t) for op in (operator.le, operator.ne, operator.eq) for t in thresholds[1:]
+    ]
+
+
+@pytest.mark.parametrize("chunk_rows", [None, 3])
+def test_many_thresholds_in_one_solve(spark, chunk_rows):
+    # Beyond LITERAL_DISPATCH_MAX variants, the comparisons are built once per template, the
+    # thresholds looked up by variant; NaN thresholds keep their own expression.
+    rng = np.random.default_rng(43)
+    series = {cid: random_series(rng, 60) for cid in range(4)}
+    exprs = _many_thresholds(_X)
+    outcomes = _evaluate_all(spark, exprs, series, chunk_rows=chunk_rows)
+    assert len(outcomes[0].plan.variant_ids) == len(exprs) > LITERAL_DISPATCH_MAX
+    for expr, outcome in zip(exprs, outcomes, strict=True):
+        _assert_parity(outcome, str(expr))
 
 
 @pytest.mark.parametrize("chunk_rows", [None, 2])
