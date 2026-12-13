@@ -145,8 +145,8 @@ def _param(variants: Mapping[int, Pushdown], name: str) -> Column:
 def _templated(variants: Mapping[int, Pushdown], vids: Sequence[int], key: Column) -> Pushdown:
     """The pushdown of ``vids[0]``, standing for all *vids*, which share its template.
 
-    Each data parameter whose value differs among *vids* is a column looking it up by the
-    variant *key*.
+    Each data parameter whose value differs among *vids*, its own or its sources', is a
+    column looking it up by the variant *key*.
     """
     first = variants[vids[0]]
     columns = {}
@@ -154,10 +154,14 @@ def _templated(variants: Mapping[int, Pushdown], vids: Sequence[int], key: Colum
         values = {vid: dict(variants[vid].params)[name] for vid in vids}
         if len(set(values.values())) > 1:
             columns[name] = _lookup(values, key)
-    if not columns:
+    sources = tuple(
+        _templated({vid: variants[vid].sources[i] for vid in vids}, vids, key)
+        for i in range(len(first.sources))
+    )
+    if not columns and all(s is f for s, f in zip(sources, first.sources, strict=True)):
         return first
     params = tuple((name, columns.get(name, value)) for name, value in first.params)
-    return dataclasses.replace(first, params=params)
+    return dataclasses.replace(first, params=params, sources=sources)
 
 
 def run_col(run: str, name: str) -> str:
@@ -311,7 +315,8 @@ class SeriesContext:
         """``column(pushdown)`` for the sample's variant: a CASE over the rule's templates.
 
         *column* is called once per template, with the data parameters that differ among
-        its variants as columns (:meth:`~.pushdown.PushdownRule.data_params`).
+        its variants, theirs or their sources', as columns
+        (:meth:`~.pushdown.PushdownRule.data_params`).
         """
         return _per_variant(self._variants, column)
 
@@ -535,7 +540,8 @@ class RowsContext:
         """``column(pushdown)`` for the row's variant: a CASE over the rule's templates.
 
         *column* is called once per template, with the data parameters that differ among
-        its variants as columns (:meth:`~.pushdown.PushdownRule.data_params`).
+        its variants, theirs or their sources', as columns
+        (:meth:`~.pushdown.PushdownRule.data_params`).
         """
         return _per_variant(self._variants, column)
 

@@ -72,6 +72,20 @@ def test_templated_pushdowns_look_up_differing_data_params(spark):
         float(threshold)
 
 
+def test_templated_pushdowns_look_up_their_sources_data_params(spark):
+    # Comparisons of a channel resampled at different rates share a template.
+    variants = {vid: _CLASSIFY(_X.resample(rate) > 5.0) for vid, rate in ((1, 1.0), (2, 2.0))}
+    assert variants[1].template == variants[2].template
+    templated = _templated(variants, [1, 2], F.col("k"))
+    assert dict(templated.params)["threshold"] == 5.0
+    rate = dict(templated.sources[0].params)["sample_rate"]
+    df = spark.createDataFrame([(1,), (2,)], "k int")
+    assert [r[0] for r in df.select(rate).collect()] == [1.0, 2.0]
+    # Sources without differing data parameters are kept.
+    same = {vid: _CLASSIFY(_X.resample(1.0) > t) for vid, t in ((1, 1.0), (2, 2.0))}
+    assert _templated(same, [1, 2], F.col("k")).sources[0] is same[1].sources[0]
+
+
 def test_per_variant_matches_numpy(spark):
     # Eight variants in four templates: > and != with a NaN threshold each, and with three
     # other thresholds looked up by variant.

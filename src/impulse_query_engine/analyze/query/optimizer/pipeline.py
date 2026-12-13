@@ -1205,6 +1205,7 @@ def _template_rows(rows: Column, groups: Sequence[ProducerGroup], has_factor: bo
     index_of = {vid: i for i, vids in enumerate(templates) for vid in vids}
 
     def variant_rows(vid: Column) -> Column:
+        index = _lookup(index_of, vid) if len(templates) > 1 else None
         result = None
         for i, vids in enumerate(templates):
             stepped = rows
@@ -1212,16 +1213,16 @@ def _template_rows(rows: Column, groups: Sequence[ProducerGroup], has_factor: bo
                 link = _templated({v: chains[v][depth] for v in vids}, vids, vid)
                 stepped = _step(link, stepped, has_factor)
             tagged = _tag(stepped, vid)
-            if len(templates) == 1:
+            if index is None:
                 return tagged
-            branch = _lookup(index_of, vid) == F.lit(i)
+            branch = index == F.lit(i)
             result = F.when(branch, tagged) if result is None else result.when(branch, tagged)
         return result
 
     if not _shared(groups):
         # A group of one variant has its variant's id.
         return variant_rows(F.col(VARIANT_COL))
-    group_of = {vid: group.id for group in groups for vid in group.variants}
+    group_of = _group_of(groups)
     ids = F.filter(F.col(VARIANTS_COL), lambda vid: _lookup(group_of, vid) == F.col(VARIANT_COL))
     return F.flatten(F.transform(ids, variant_rows))
 

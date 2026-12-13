@@ -193,7 +193,8 @@ def per_variant(column: Callable[[Pushdown], Column]) -> Column
 ``column(pushdown)`` for the sample's variant: a CASE over the rule's templates.
 
 *column* is called once per template, with the data parameters that differ among
-its variants as columns (`data_params`).
+its variants, theirs or their sources', as columns
+(`data_params`).
 
 #### tstart
 
@@ -419,7 +420,8 @@ def per_variant(column: Callable[[Pushdown], Column]) -> Column
 ``column(pushdown)`` for the row's variant: a CASE over the rule's templates.
 
 *column* is called once per template, with the data parameters that differ among
-its variants as columns (`data_params`).
+its variants, theirs or their sources', as columns
+(`data_params`).
 
 #### tstart
 

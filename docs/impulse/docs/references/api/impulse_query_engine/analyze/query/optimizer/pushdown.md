@@ -308,8 +308,9 @@ Parameters of *pushdown* that its hooks may receive as columns of the row's valu
 The pipeline builds each hook once per template (`Pushdown.template`) instead of
 once per variant, so the generated code does not grow with the solve.  Where the
 variants of a template differ in these parameters, the hooks see them in
-``pushdown.params`` as columns that look the value up by the row's variant.  Hooks
-must use them as Spark values (``F.lit`` takes a column too), never as Python values.
+``pushdown.params``, or a source's ``params``, as columns that look the value up by
+the row's variant.  Hooks must use them as Spark values (``F.lit`` takes a column
+too), never as Python values.
 
 #### runs
 
