@@ -205,14 +205,19 @@ class Pushdown:
         return Phase.CONTAINER in self.contract.phases
 
     @cached_property
+    def on_converted_values(self) -> bool:
+        """Whether it computes on converted values: its contract says so, its selector is aliased."""
+        return self.contract.converted and bool(self.selector.uses_alias)
+
+    @cached_property
     def values_converted(self) -> bool:
         """Whether its rows carry unit-converted values: it or a link below it converts."""
-        return self.contract.converted or any(s.values_converted for s in self.sources)
+        return self.on_converted_values or any(s.values_converted for s in self.sources)
 
     @cached_property
     def converts(self) -> bool:
         """Whether this link applies the conversion factor: no link below it converts."""
-        return self.contract.converted and not any(s.values_converted for s in self.sources)
+        return self.on_converted_values and not any(s.values_converted for s in self.sources)
 
     @cached_property
     def row_source(self) -> Pushdown | None:
@@ -230,7 +235,7 @@ class Pushdown:
         A link that converts its values is a series of its own: its key says so.
         """
         key = (self.rule.name, self.params)
-        if self.contract.converted:
+        if self.on_converted_values:
             key = (*key, "converted")
         if not self.sources:
             return key
@@ -248,7 +253,7 @@ class Pushdown:
         structure = tuple((name, value) for name, value in self.params if name not in data)
         key = (self.rule.name, tuple(sorted(data)), structure)
         # Like the variant key: a link that converts its values builds other expressions.
-        if self.contract.converted:
+        if self.on_converted_values:
             key = (*key, "converted")
         if not self.sources:
             return key

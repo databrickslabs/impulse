@@ -92,8 +92,7 @@ supported operations such as `resample`, comparisons with a number (`rpm > 4000`
 with a number (`rpm * 60 / 1000`), also composed (`rpm.resample(1e6) > 4000`,
 `(rpm * 60 / 1000) > 5`), are computed in Spark before the pandas evaluation, when every use of
 their channel in the solve is pushed down (a map only where it adds no rows to what a selection
-ships);
-see `impulse-config`.
+ships); see `impulse-config`.
 
 **Filtering**
 

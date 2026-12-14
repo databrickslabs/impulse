@@ -56,7 +56,8 @@ class LinkContract:
     keeps_row_count : bool
         Whether it emits exactly one row per row it reads (e.g. a scalar map).
     converted : bool
-        Whether it computes on unit-converted values, as an aliased selector loads them.
+        Whether it computes on unit-converted values, as an aliased selector loads them; a
+        direct selector's values are its raw values.
     """
 
     phases: tuple[Phase, ...]
@@ -77,6 +78,8 @@ class LinkContract:
                 raise ValueError("a link runs its sample hooks in one of CHANNEL and CHUNK")
             if Phase.CONTAINER not in self.phases:
                 raise ValueError("a link with a CHUNK phase needs a CONTAINER phase")
+        if self.keeps_row_count and (self.may_emit_nothing or self.emits is not self.reads):
+            raise ValueError("a link that keeps the row count emits one row of its shape per row")
 
     @property
     def letters(self) -> str:

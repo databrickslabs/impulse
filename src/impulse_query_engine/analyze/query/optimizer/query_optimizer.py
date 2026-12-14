@@ -37,7 +37,7 @@ class QueryOptimizer:
 
     A pushdown that keeps the row count of its source (e.g. ``rpm * 2``,
     ``rpm.resample(1e6) * 2``) is pushed only where it adds no rows to what its selector
-    ships to the pandas UDF (:func:`_duplicates`); otherwise the subtree below it is
+    ships to the pandas UDF (:attr:`~.pushdown.Pushdown.row_source`); otherwise the subtree below it is
     pushed instead, down to the raw rows.  A solve that runs without the UDF ships
     nothing to it and keeps all its pushdowns.
 

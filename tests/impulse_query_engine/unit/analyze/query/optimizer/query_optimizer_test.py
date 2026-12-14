@@ -111,7 +111,7 @@ class TestPolicy:
 
 
 class TestRowRule:
-    """A selector never ships more rows to the pandas UDF than its raw rows."""
+    """A map adds no rows to what a selector ships to the pandas UDF."""
 
     def test_map_alone_is_pushed(self, rpm):
         plan = _plan((rpm * 2).max())

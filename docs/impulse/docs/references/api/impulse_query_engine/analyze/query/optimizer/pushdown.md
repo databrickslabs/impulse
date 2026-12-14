@@ -151,6 +151,14 @@ def finishes() -> bool
 
 Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase).
 
+#### on\_converted\_values
+
+```python
+def on_converted_values() -> bool
+```
+
+Whether it computes on converted values: its contract says so, its selector is aliased.
+
 #### values\_converted
 
 ```python

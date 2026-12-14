@@ -54,6 +54,11 @@ class TestLinkContract:
         with pytest.raises(ValueError, match="one of CHANNEL and CHUNK"):
             LinkContract((_C, _L, _K))
 
+    @pytest.mark.parametrize("flags", [{"may_emit_nothing": True}, {"emits": Shape.INTERVALS}])
+    def test_keeping_the_row_count_is_one_row_of_its_shape_per_row(self, flags):
+        with pytest.raises(ValueError, match="keeps the row count"):
+            LinkContract((_R,), keeps_row_count=True, **flags)
+
     def test_chunk_phase_must_be_finished(self):
         # Rows merged chunk by chunk must be completed by the finishing pass.
         with pytest.raises(ValueError, match="needs a CONTAINER phase"):
@@ -95,6 +100,20 @@ class TestValueDomain:
         assert pushdown.values_converted is values_converted
         direct = Classifier(default_rules())(build(_X))
         assert not any(link.converts or link.values_converted for link in direct.chain)
+
+    def test_only_aliased_selectors_convert(self):
+        # A rule that always computes on converted values: a direct selector's are raw.
+        class _AlwaysConverted(MapPushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((_R,), keeps_order=True, keeps_row_count=True, converted=True)
+
+        rule = _AlwaysConverted()
+        direct = rule.match(_X * 2, lambda operand: operand)
+        aliased = rule.match(_channel(uses_alias=True) * 2, lambda operand: operand)
+        assert not (direct.converts or direct.values_converted)
+        assert aliased.converts and aliased.values_converted
+        assert direct.variant_key != aliased.variant_key
+        assert direct.template != aliased.template
 
     @pytest.mark.parametrize(
         ("build", "source"),
