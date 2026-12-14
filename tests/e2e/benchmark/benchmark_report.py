@@ -6,14 +6,15 @@
   calculated channels.
 - `build_udf_report` (`python_udfs`): Python extensions (`benchmark_udfs.py`).
 - `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled`, `limits_aliased`,
-  `limits_mapped` and their `_pushdown` runs): limit detection, events of 60 signals above their
-  p90 and below their p10. `limits` compares the raw signals, which pushdown solves without the
-  pandas UDF; `limits_debounced` debounces and merges the limits, so with pushdown the comparisons
-  run in Spark and the rest in the UDF; `limits_resampled` compares the signals resampled to 1 s,
-  which pushdown solves without the UDF too; `limits_aliased` selects the signals by their
-  aliases in `channel_mapping`, in their target units (`unit_conversion`); `limits_mapped`
-  compares the aliased signals through a scalar map, `signal * 1.8 + 32`, also without the UDF
-  with pushdown.
+  `limits_resampled_10hz`, `limits_mapped` and their `_pushdown` runs): limit detection, events of
+  60 signals above their p90 and below their p10. `limits` compares the raw signals, which
+  pushdown solves without the pandas UDF; `limits_debounced` debounces and merges the limits, so
+  with pushdown the comparisons run in Spark and the rest in the UDF; `limits_resampled` compares
+  the signals resampled to 1 s, which pushdown solves without the UDF too, and
+  `limits_resampled_10hz` resampled to 0.1 s, which emits many more rows per signal;
+  `limits_aliased` selects the signals by their aliases in `channel_mapping`, in their target
+  units (`unit_conversion`); `limits_mapped` compares the aliased signals through a scalar map,
+  `signal * 1.8 + 32`, also without the UDF with pushdown.
 
 Bump `BENCHMARK_VERSION` when a change alters what an existing scenario measures (its report, its
 config or its compute); new scenarios start their own baselines without a bump.
@@ -55,7 +56,14 @@ TASKS = {
     "run_pushdown": ("_pushdown", ["full_pushdown"]),
     "run_limits": (
         "_limits",
-        ["limits", "limits_debounced", "limits_resampled", "limits_aliased", "limits_mapped"],
+        [
+            "limits",
+            "limits_debounced",
+            "limits_resampled",
+            "limits_aliased",
+            "limits_resampled_10hz",
+            "limits_mapped",
+        ],
     ),
     "run_limits_pushdown": (
         "_limitspushdown",
@@ -64,6 +72,7 @@ TASKS = {
             "limits_debounced_pushdown",
             "limits_resampled_pushdown",
             "limits_aliased_pushdown",
+            "limits_resampled_10hz_pushdown",
             "limits_mapped_pushdown",
         ],
     ),
@@ -76,10 +85,12 @@ LIMITS_SCENARIOS = {
     "limits_pushdown": {},
     "limits_debounced": {"debounced": True},
     "limits_debounced_pushdown": {"debounced": True},
-    "limits_resampled": {"resampled": True},
-    "limits_resampled_pushdown": {"resampled": True},
+    "limits_resampled": {"resampled": 1},
+    "limits_resampled_pushdown": {"resampled": 1},
     "limits_aliased": {"aliased": True},
     "limits_aliased_pushdown": {"aliased": True},
+    "limits_resampled_10hz": {"resampled": 10},
+    "limits_resampled_10hz_pushdown": {"resampled": 10},
     "limits_mapped": {"aliased": True, "mapped": True},
     "limits_mapped_pushdown": {"aliased": True, "mapped": True},
 }
@@ -95,6 +106,8 @@ FRESH_GOLD_SCENARIOS = {
     "limits_resampled_pushdown",
     "limits_aliased",
     "limits_aliased_pushdown",
+    "limits_resampled_10hz",
+    "limits_resampled_10hz_pushdown",
     "limits_mapped",
     "limits_mapped_pushdown",
 }
@@ -106,6 +119,7 @@ PUSHDOWN_PAIRS = {
     "limits_debounced_pushdown": "limits_debounced",
     "limits_resampled_pushdown": "limits_resampled",
     "limits_aliased_pushdown": "limits_aliased",
+    "limits_resampled_10hz_pushdown": "limits_resampled_10hz",
     "limits_mapped_pushdown": "limits_mapped",
 }
 
@@ -151,6 +165,12 @@ _PLAN_INVARIANTS = {
         *_PUSHED_PLAN,
         PlanInvariant("solve.max.channel_full_scans", "<=", 1),
         # Every solve holds comparisons of converted signals only: no pandas UDF.
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
+    ],
+    "limits_resampled_10hz_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        # Every solve holds comparisons of resampled signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
     "limits_mapped_pushdown": [
@@ -698,7 +718,7 @@ MAP_SCALE, MAP_OFFSET = 1.8, 32
 
 
 def build_limits_report(
-    report, signals, debounced=False, resampled=False, aliases=None, mapped=False
+    report, signals, debounced=False, resampled=None, aliases=None, mapped=False
 ):
     """Adds limit events to `report`: each of the wide report's limit signals above its p90 and
     below its p10; `signals` as returned by `wide_signal_stats`.
@@ -706,10 +726,10 @@ def build_limits_report(
     Only events, so a solve holds nothing but the limits. Raw comparisons are solved without the
     pandas UDF with pushdown; `debounced` limits drop violations shorter than 0.5 s and merge
     those less than 2 s apart, as limit toolboxes do, which keeps the UDF. `resampled` limits
-    compare the signals resampled to 1 s, also solved without the UDF with pushdown. With
-    `aliases` (as returned by `signal_aliases`), the signals are selected by alias and compared
-    in their target units. `mapped` limits compare `signal * MAP_SCALE + MAP_OFFSET` with the
-    mapped thresholds, also solved without the UDF with pushdown.
+    compare the signals resampled to that rate in Hz, also solved without the UDF with pushdown.
+    With `aliases` (as returned by `signal_aliases`), the signals are selected by alias and
+    compared in their target units. `mapped` limits compare `signal * MAP_SCALE + MAP_OFFSET`
+    with the mapped thresholds, also solved without the UDF with pushdown.
     """
     query = report.get_db().query
     for i, s in enumerate(limit_signals(signals)):
@@ -722,7 +742,7 @@ def build_limits_report(
         else:
             signal = query.channel(channel_name=s["name"])
         if resampled:
-            signal = signal.resample(1 * US)
+            signal = signal.resample(US / resampled)
         if mapped:
             signal = signal * MAP_SCALE + MAP_OFFSET
             p10, p90 = p10 * MAP_SCALE + MAP_OFFSET, p90 * MAP_SCALE + MAP_OFFSET

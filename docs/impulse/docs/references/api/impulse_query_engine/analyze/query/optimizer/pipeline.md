@@ -34,7 +34,8 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
 6. Kept samples get their block end; rules add ``kept_columns``.
 7. Rules ``emit`` the derived rows; the row-local steps of chained variants
    (`chain`) filter and map them, row by row.  Each
-   variant of the producer gets its rows, tagged with its variant id.
+   variant of the producer that the sample's channel ships gets its rows, tagged
+   with its variant id.
 8. A chain's last link with a ``CHUNK`` phase (`Phase`) runs its
    hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 

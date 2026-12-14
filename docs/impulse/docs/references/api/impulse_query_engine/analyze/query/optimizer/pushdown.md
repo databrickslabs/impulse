@@ -186,6 +186,18 @@ Identity of the derived series, independent of the input channel.
 
 A link that converts its values is a series of its own: its key says so.
 
+#### template
+
+```python
+def template() -> tuple
+```
+
+What the hooks build their expressions from: the key without the data parameters.
+
+Pushdowns with the same template differ only in their data parameters
+(`PushdownRule.data_params`), theirs or their sources', so one expression
+serves them all.
+
 #### describe
 
 ```python
@@ -320,6 +332,21 @@ def supports(pushdown: Pushdown, context: PushdownContext) -> bool
 ```
 
 Whether *pushdown* can run on channel data described by *context*.
+
+#### data\_params
+
+```python
+def data_params(pushdown: Pushdown) -> frozenset[str]
+```
+
+Parameters of *pushdown* that its hooks may receive as columns of the row's value.
+
+The pipeline builds each hook once per template (`Pushdown.template`) instead of
+once per variant, so the generated code does not grow with the solve.  Where the
+variants of a template differ in these parameters, the hooks see them in
+``pushdown.params``, or a source's ``params``, as columns that look the value up by
+the row's variant.  Hooks must use them as Spark values (``F.lit`` takes a column
+too), never as Python values.
 
 #### runs
 

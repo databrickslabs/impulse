@@ -45,7 +45,18 @@ The numpy.arange grid of the sample's block.
 
 ``numpy.arange(t_min, t_max + rate, rate)`` has length
 ``ceil(((t_max + rate) - t_min) / rate)`` and is filled as ``t_min``,
-``t_min + rate``, then ``t_min + k * ((t_min + rate) - t_min)``.
+``t_min + rate``, then ``t_min + k * ((t_min + rate) - t_min)``.  The rate, the
+second point and the step are rule columns (`columns`), computed once per
+sample: inlined into every grid point, they would make the generated code too large
+to be JIT-compiled.
+
+#### columns
+
+```python
+def columns(ctx: SeriesContext) -> dict[str, Column]
+```
+
+The rule columns of the grid: the rate, the second grid point and the step.
 
 #### first\_index
 

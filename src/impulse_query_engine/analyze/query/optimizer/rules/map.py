@@ -85,6 +85,10 @@ class MapPushdownRule(PushdownRule):
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
         return context.numeric
 
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        # The scalar is read per row; the operation, its side and the alias shape the expression.
+        return frozenset({_SCALAR})
+
     def emit(self, ctx: SeriesContext) -> Column:
         # Times left out keep the sample's own.
         value = ctx.converted_value
