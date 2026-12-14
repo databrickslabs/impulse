@@ -5,13 +5,14 @@
 - `build_wide_report` (`wide_report`): 100 channels, many events and histograms, a chain of
   calculated channels.
 - `build_udf_report` (`python_udfs`): Python extensions (`benchmark_udfs.py`).
-- `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled`, `limits_aliased`
-  and their `_pushdown` runs): limit detection, events of 60 signals above their p90 and below
-  their p10. `limits` compares the raw signals, which pushdown solves without the pandas UDF;
-  `limits_debounced` debounces and merges the limits, so with pushdown the comparisons run in
-  Spark and the rest in the UDF; `limits_resampled` compares the signals resampled to 1 s, which
-  pushdown solves without the UDF too; `limits_aliased` selects the signals by their aliases in
-  `channel_mapping`, in their target units (`unit_conversion`).
+- `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled`, `limits_aliased`,
+  `limits_resampled_10hz` and their `_pushdown` runs): limit detection, events of 60 signals above
+  their p90 and below their p10. `limits` compares the raw signals, which pushdown solves without
+  the pandas UDF; `limits_debounced` debounces and merges the limits, so with pushdown the
+  comparisons run in Spark and the rest in the UDF; `limits_resampled` compares the signals
+  resampled to 1 s, which pushdown solves without the UDF too, and `limits_resampled_10hz`
+  resampled to 0.1 s, which emits many more rows per signal; `limits_aliased` selects the signals
+  by their aliases in `channel_mapping`, in their target units (`unit_conversion`).
 
 Bump `BENCHMARK_VERSION` when a change alters what an existing scenario measures (its report, its
 config or its compute); new scenarios start their own baselines without a bump.
@@ -53,7 +54,13 @@ TASKS = {
     "run_pushdown": ("_pushdown", ["full_pushdown"]),
     "run_limits": (
         "_limits",
-        ["limits", "limits_debounced", "limits_resampled", "limits_aliased"],
+        [
+            "limits",
+            "limits_debounced",
+            "limits_resampled",
+            "limits_aliased",
+            "limits_resampled_10hz",
+        ],
     ),
     "run_limits_pushdown": (
         "_limitspushdown",
@@ -62,6 +69,7 @@ TASKS = {
             "limits_debounced_pushdown",
             "limits_resampled_pushdown",
             "limits_aliased_pushdown",
+            "limits_resampled_10hz_pushdown",
         ],
     ),
 }
@@ -73,10 +81,12 @@ LIMITS_SCENARIOS = {
     "limits_pushdown": {},
     "limits_debounced": {"debounced": True},
     "limits_debounced_pushdown": {"debounced": True},
-    "limits_resampled": {"resampled": True},
-    "limits_resampled_pushdown": {"resampled": True},
+    "limits_resampled": {"resampled": 1},
+    "limits_resampled_pushdown": {"resampled": 1},
     "limits_aliased": {"aliased": True},
     "limits_aliased_pushdown": {"aliased": True},
+    "limits_resampled_10hz": {"resampled": 10},
+    "limits_resampled_10hz_pushdown": {"resampled": 10},
 }
 # The limit scenarios that select their signals by alias, with unit conversion.
 ALIASED_SCENARIOS = {s for s, options in LIMITS_SCENARIOS.items() if options.get("aliased")}
@@ -90,6 +100,8 @@ FRESH_GOLD_SCENARIOS = {
     "limits_resampled_pushdown",
     "limits_aliased",
     "limits_aliased_pushdown",
+    "limits_resampled_10hz",
+    "limits_resampled_10hz_pushdown",
 }
 
 # Scenarios run with Spark pushdown, by the scenario they must equal bit for bit.
@@ -99,6 +111,7 @@ PUSHDOWN_PAIRS = {
     "limits_debounced_pushdown": "limits_debounced",
     "limits_resampled_pushdown": "limits_resampled",
     "limits_aliased_pushdown": "limits_aliased",
+    "limits_resampled_10hz_pushdown": "limits_resampled_10hz",
 }
 
 # Scenarios whose gated metrics `compare` checks against the baseline: the longer scenarios.
@@ -143,6 +156,12 @@ _PLAN_INVARIANTS = {
         *_PUSHED_PLAN,
         PlanInvariant("solve.max.channel_full_scans", "<=", 1),
         # Every solve holds comparisons of converted signals only: no pandas UDF.
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
+    ],
+    "limits_resampled_10hz_pushdown": [
+        *_PUSHED_PLAN,
+        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        # Every solve holds comparisons of resampled signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
 }
@@ -679,16 +698,16 @@ def signal_aliases(spark, source):
     return {r.name: (r.alias, r.factor) for r in rows}
 
 
-def build_limits_report(report, signals, debounced=False, resampled=False, aliases=None):
+def build_limits_report(report, signals, debounced=False, resampled=None, aliases=None):
     """Adds limit events to `report`: each of the wide report's limit signals above its p90 and
     below its p10; `signals` as returned by `wide_signal_stats`.
 
     Only events, so a solve holds nothing but the limits. Raw comparisons are solved without the
     pandas UDF with pushdown; `debounced` limits drop violations shorter than 0.5 s and merge
     those less than 2 s apart, as limit toolboxes do, which keeps the UDF. `resampled` limits
-    compare the signals resampled to 1 s, also solved without the UDF with pushdown. With
-    `aliases` (as returned by `signal_aliases`), the signals are selected by alias and compared
-    in their target units.
+    compare the signals resampled to that rate in Hz, also solved without the UDF with pushdown.
+    With `aliases` (as returned by `signal_aliases`), the signals are selected by alias and
+    compared in their target units.
     """
     query = report.get_db().query
     for i, s in enumerate(limit_signals(signals)):
@@ -701,7 +720,7 @@ def build_limits_report(report, signals, debounced=False, resampled=False, alias
         else:
             signal = query.channel(channel_name=s["name"])
         if resampled:
-            signal = signal.resample(1 * US)
+            signal = signal.resample(US / resampled)
         for side, expr in [
             ("high", signal > _round(p90)),
             ("low", signal < _round(p10)),

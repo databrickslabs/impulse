@@ -8,10 +8,11 @@
 # MAGIC - `run_wide`: `wide_report`, the wide report.
 # MAGIC - `run_udfs`: `python_udfs`, the report of Python extensions.
 # MAGIC - `run_pushdown`: `full_pushdown`, the `full` report with Spark pushdown.
-# MAGIC - `run_limits`: `limits`, `limits_debounced`, `limits_resampled` and `limits_aliased`, limit
-# MAGIC   detection without pushdown.
+# MAGIC - `run_limits`: `limits`, `limits_debounced`, `limits_resampled`, `limits_aliased` and
+# MAGIC   `limits_resampled_10hz`, limit detection without pushdown.
 # MAGIC - `run_limits_pushdown`: `limits_pushdown`, `limits_debounced_pushdown`,
-# MAGIC   `limits_resampled_pushdown` and `limits_aliased_pushdown`, with pushdown.
+# MAGIC   `limits_resampled_pushdown`, `limits_aliased_pushdown` and
+# MAGIC   `limits_resampled_10hz_pushdown`, with pushdown.
 # MAGIC
 # MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
 # MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.

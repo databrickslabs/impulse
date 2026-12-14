@@ -122,6 +122,11 @@ class ConditionPushdownRule(PushdownRule):
     def needs_factor(self, pushdown: Pushdown) -> bool:
         return dict(pushdown.params)[_ALIAS]
 
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        # A NaN threshold changes the comparison's expression; others are read per row.
+        threshold = dict(pushdown.params)[_THRESHOLD]
+        return frozenset() if math.isnan(threshold) else frozenset({_THRESHOLD})
+
     # --- pass 1: pieces --------------------------------------------------------------
 
     def row_columns(self, ctx: SeriesContext) -> Mapping[str, Column]:
@@ -223,13 +228,17 @@ def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, 
 
 
 def _holds(pushdown: Pushdown, value: Column) -> Column:
-    """Whether ``value op threshold`` holds as numpy evaluates it; never null."""
+    """Whether ``value op threshold`` holds as numpy evaluates it; never null.
+
+    The threshold may be a column (a data parameter), which is never NaN.
+    """
     params = dict(pushdown.params)
     op, threshold = params[_OP], params[_THRESHOLD]
     missing = value.isNull() | F.isnan(value)
+    nan = not isinstance(threshold, Column) and math.isnan(threshold)
     if op == "ne":
-        return F.lit(True) if math.isnan(threshold) else missing | (value != F.lit(threshold))
-    if math.isnan(threshold):
+        return F.lit(True) if nan else missing | (value != F.lit(threshold))
+    if nan:
         return F.lit(False)
     compared = _OPS[op](value, F.lit(threshold))
     return ~missing & F.coalesce(compared, F.lit(False))

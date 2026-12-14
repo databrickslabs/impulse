@@ -80,6 +80,10 @@ class ResamplePushdownRule(PushdownRule):
     def contract(self, pushdown: Pushdown) -> LinkContract:
         return _CONTRACT
 
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        # The hooks read the rate per row (ctx.param).
+        return frozenset({_RATE})
+
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
         if not context.numeric_times:
             return False
@@ -93,6 +97,7 @@ class ResamplePushdownRule(PushdownRule):
         grid = _Grid(ctx)
         resampled = ctx.col("resampled")
         return {
+            **_Grid.columns(ctx),
             # A single sample is returned as it is.
             "resampled": ctx.n >= 2,
             **grid.first_index("c", ctx.tstart, F.lit(False), resampled),
@@ -148,20 +153,33 @@ class _Grid:
 
     ``numpy.arange(t_min, t_max + rate, rate)`` has length
     ``ceil(((t_max + rate) - t_min) / rate)`` and is filled as ``t_min``,
-    ``t_min + rate``, then ``t_min + k * ((t_min + rate) - t_min)``.
+    ``t_min + rate``, then ``t_min + k * ((t_min + rate) - t_min)``.  The rate, the
+    second point and the step are rule columns (:meth:`columns`), computed once per
+    sample: inlined into every grid point, they would make the generated code too large
+    to be JIT-compiled.
     """
 
     def __init__(self, ctx: SeriesContext):
         self.ctx = ctx
-        self.rate = ctx.param(_RATE)
+        self.rate = ctx.col("rate")
         self.t_min = ctx.block.start
-        self.delta = (self.t_min + self.rate) - self.t_min
+        self.delta = ctx.col("delta")
+
+    @staticmethod
+    def columns(ctx: SeriesContext) -> dict[str, Column]:
+        """The rule columns of the grid: the rate, the second grid point and the step."""
+        t_min = ctx.block.start
+        return {
+            "rate": ctx.param(_RATE),
+            "t1": t_min + ctx.col("rate"),
+            "delta": ctx.col("t1") - t_min,
+        }
 
     def point(self, k: Column) -> Column:
-        return (
-            F.when(k == 0, self.t_min)
-            .when(k == 1, self.t_min + self.rate)
-            .otherwise(self.t_min + k.cast("double") * self.delta)
+        # For k = 0, t_min - 0.0 is t_min, -0.0 included; otherwise the subtraction of
+        # -k * delta equals t_min + k * delta exactly.  The step is finite (first_index).
+        return F.when(k == 1, self.ctx.col("t1")).otherwise(
+            self.t_min - (-k).cast("double") * self.delta
         )
 
     def first_index(
@@ -183,7 +201,7 @@ class _Grid:
             f"{name}_estimate": F.when(
                 active,
                 F.when(
-                    self.delta > 0,
+                    (self.delta > 0) & (self.delta < F.lit(math.inf)),
                     F.greatest(F.ceil((x - self.t_min) / self.delta), F.lit(0)),
                 ).otherwise(
                     F.raise_error(

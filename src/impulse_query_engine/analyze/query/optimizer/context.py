@@ -10,9 +10,10 @@ over the channel data.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import dataclasses
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pyspark.sql.functions as F
 import pyspark.sql.types as T
@@ -71,17 +72,96 @@ def element(
     return F.struct(field(tstart, "tstart"), field(tend, "tend"), field(value, "value"))
 
 
-def _per_variant(variants: Mapping[int, Pushdown], column: Callable[[Pushdown], Column]) -> Column:
-    """``column(pushdown)`` for the row's variant: a CASE over *variants*."""
-    result = None
+def _lookup(values: Mapping[int, Any], key: Column) -> Column:
+    """``values[key]``, null for keys not in *values*.
+
+    A literal array over the ids from the smallest to the largest, indexed by ``key`` minus
+    the smallest (``F.get`` is 0-based and null out of range, also for negative indices).
+    The literal is a constant, so the generated code is the same for any number of ids.
+    """
+    if not values:
+        raise ValueError("a lookup needs at least one id")
+    lo, hi = min(values), max(values)
+    array = F.array(*[F.lit(values.get(i)) for i in range(lo, hi + 1)])
+    return F.get(array, key if lo == 0 else key - F.lit(lo))
+
+
+def _member(ids: Iterable[int], key: Column) -> Column:
+    """Whether *key* is one of *ids*; never null.
+
+    A lookup (:func:`_lookup`) rather than an ``IN`` list: Spark compiles an ``IN`` list of
+    integers into a switch over its values, whose code grows with them.
+    """
+    ids = sorted(set(ids))
+    if not ids:
+        return F.lit(False)
+    return F.coalesce(_lookup(dict.fromkeys(ids, True), key), F.lit(False))
+
+
+def active_name(rule: PushdownRule, finishing: bool = False) -> str:
+    """Pipeline column holding whether a row belongs to one of *rule*'s variants.
+
+    The pipeline computes it once per pass (:attr:`SeriesContext.active_value`), so the
+    many hook columns guarded by it stay small.
+    """
+    return f"_pd_{'finish_active' if finishing else 'active'}__{rule.name}"
+
+
+def _per_variant(
+    variants: Mapping[int, Pushdown],
+    column: Callable[[Pushdown], Column],
+    key: Column | None = None,
+) -> Column:
+    """``column(pushdown)`` for the variant *key* (default: the row's), null for others.
+
+    A CASE over the variants' templates (:attr:`~.pushdown.Pushdown.template`), each branch
+    built once from a pushdown whose differing data parameters look their value up by *key*
+    (:func:`_templated`), so its size does not grow with the variants.
+    """
+    key = F.col(VARIANT_COL) if key is None else key
+    by_template: dict[tuple, list[int]] = {}
     for vid, pushdown in sorted(variants.items()):
-        branch = F.col(VARIANT_COL) == F.lit(vid)
-        result = (
-            F.when(branch, column(pushdown))
-            if result is None
-            else result.when(branch, column(pushdown))
-        )
+        by_template.setdefault(pushdown.template, []).append(vid)
+    groups = list(by_template.values())
+    cases = []
+    if groups:
+        index = _lookup({vid: i for i, vids in enumerate(groups) for vid in vids}, key)
+        cases = [
+            (index == F.lit(i), column(_templated(variants, vids, key)))
+            for i, vids in enumerate(groups)
+        ]
+    result = None
+    for branch, value in cases:
+        result = F.when(branch, value) if result is None else result.when(branch, value)
     return F.lit(None) if result is None else result
+
+
+def _param(variants: Mapping[int, Pushdown], name: str) -> Column:
+    """The parameter *name* of the row's variant among *variants*."""
+    values = {vid: dict(pushdown.params)[name] for vid, pushdown in variants.items()}
+    return _lookup(values, F.col(VARIANT_COL))
+
+
+def _templated(variants: Mapping[int, Pushdown], vids: Sequence[int], key: Column) -> Pushdown:
+    """The pushdown of ``vids[0]``, standing for all *vids*, which share its template.
+
+    Each data parameter whose value differs among *vids*, its own or its sources', is a
+    column looking it up by the variant *key*.
+    """
+    first = variants[vids[0]]
+    columns = {}
+    for name in first.rule.data_params(first):
+        values = {vid: dict(variants[vid].params)[name] for vid in vids}
+        if len(set(values.values())) > 1:
+            columns[name] = _lookup(values, key)
+    sources = tuple(
+        _templated({vid: variants[vid].sources[i] for vid in vids}, vids, key)
+        for i in range(len(first.sources))
+    )
+    if not columns and all(s is f for s, f in zip(sources, first.sources, strict=True)):
+        return first
+    params = tuple((name, columns.get(name, value)) for name, value in first.params)
+    return dataclasses.replace(first, params=params, sources=sources)
 
 
 def run_col(run: str, name: str) -> str:
@@ -208,8 +288,16 @@ class SeriesContext:
 
     @property
     def active(self) -> Column:
-        """The sample belongs to one of the rule's variants."""
-        return F.col(VARIANT_COL).isin(sorted(self._variants))
+        """The sample belongs to one of the rule's variants.
+
+        A column the pipeline computes once per pass from :attr:`active_value`.
+        """
+        return F.col(active_name(self._rule))
+
+    @property
+    def active_value(self) -> Column:
+        """What :attr:`active` holds: the row's variant is one of the rule's."""
+        return _member(self._variants, F.col(VARIANT_COL))
 
     def name(self, column: str) -> str:
         """Pipeline name of the rule's column *column*."""
@@ -221,19 +309,15 @@ class SeriesContext:
 
     def param(self, name: str) -> Column:
         """The pushdown parameter *name* of the sample's variant."""
-        return F.try_element_at(
-            F.create_map(
-                *[
-                    item
-                    for vid, pushdown in sorted(self._variants.items())
-                    for item in (F.lit(vid), F.lit(dict(pushdown.params)[name]))
-                ]
-            ),
-            F.col(VARIANT_COL),
-        )
+        return _param(self._variants, name)
 
     def per_variant(self, column: Callable[[Pushdown], Column]) -> Column:
-        """``column(pushdown)`` for the sample's variant: a CASE over the rule's variants."""
+        """``column(pushdown)`` for the sample's variant: a CASE over the rule's templates.
+
+        *column* is called once per template, with the data parameters that differ among
+        its variants, theirs or their sources', as columns
+        (:meth:`~.pushdown.PushdownRule.data_params`).
+        """
         return _per_variant(self._variants, column)
 
     @property
@@ -263,8 +347,11 @@ class SeriesContext:
         converting = sorted(vid for vid, p in self._variants.items() if self._rule.needs_factor(p))
         if not self._has_factor or not converting:
             return value
+        if len(converting) == len(self._variants):
+            # Every variant converts; the active flag already masks other rows.
+            return converted(value, F.col(FACTOR_COL).cast("double"), F.lit(True))
         return converted(
-            value, F.col(FACTOR_COL).cast("double"), F.col(VARIANT_COL).isin(converting)
+            value, F.col(FACTOR_COL).cast("double"), _member(converting, F.col(VARIANT_COL))
         )
 
     @property
@@ -426,8 +513,16 @@ class RowsContext:
 
     @property
     def active(self) -> Column:
-        """The row belongs to one of the rule's variants."""
-        return F.col(VARIANT_COL).isin(sorted(self._variants))
+        """The row belongs to one of the rule's variants.
+
+        A column the finishing pass computes once from :attr:`active_value`.
+        """
+        return F.col(active_name(self._rule, finishing=True))
+
+    @property
+    def active_value(self) -> Column:
+        """What :attr:`active` holds: the row's variant is one of the rule's."""
+        return _member(self._variants, F.col(VARIANT_COL))
 
     def name(self, column: str) -> str:
         """Pipeline name of the rule's finishing column *column*."""
@@ -437,8 +532,17 @@ class RowsContext:
         """The rule's finishing column *column*, defined by an earlier hook entry."""
         return F.col(self.name(column))
 
+    def param(self, name: str) -> Column:
+        """The pushdown parameter *name* of the row's variant."""
+        return _param(self._variants, name)
+
     def per_variant(self, column: Callable[[Pushdown], Column]) -> Column:
-        """``column(pushdown)`` for the row's variant: a CASE over the rule's variants."""
+        """``column(pushdown)`` for the row's variant: a CASE over the rule's templates.
+
+        *column* is called once per template, with the data parameters that differ among
+        its variants, theirs or their sources', as columns
+        (:meth:`~.pushdown.PushdownRule.data_params`).
+        """
         return _per_variant(self._variants, column)
 
     element = staticmethod(element)

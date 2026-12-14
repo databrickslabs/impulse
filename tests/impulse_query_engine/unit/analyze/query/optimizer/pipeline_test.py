@@ -5,6 +5,8 @@ Probe rules emit one service column per sample; the series are cut into chunks o
 a few samples, so every service has to carry information across chunk boundaries.
 """
 
+import contextlib
+import io
 import re
 
 import numpy as np
@@ -337,6 +339,68 @@ def test_variants_of_a_shared_producer_ship_what_they_ship_alone(spark, chunk_ro
     assert expected and actual == expected
 
 
+def _normalized_plan(df) -> str:
+    """*df*'s optimized plan with ids, lambda variables and literal lists masked."""
+    text = df._jdf.queryExecution().optimizedPlan().toString()
+    for pattern, repl in (
+        (r"#\d+L?", "#"),
+        (r"\b(\w+?)_\d+#", r"\1#"),
+        (r"INSET [-\w., ]+", "INSET"),
+        (r"\[(?:null|true|false|-?[\d.E]+)(?:,(?:null|true|false|-?[\d.E]+))*\]", "[]"),
+    ):
+        text = re.sub(pattern, repl, text)
+    return text
+
+
+def _limits(spark, channels: int, resampled: bool):
+    """The shipped rows of a high and a low limit per channel, on the channel or its resample."""
+    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule()])
+    pushdowns, series = {}, {}
+    for ch in range(channels):
+        x = TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}")
+        s = x.resample(2) if resampled else x
+        for k, expr in enumerate((s > 1.0 + ch, s <= -1.0 - ch)):
+            pushdowns[2 * ch + k + 1] = classify(expr)
+            series[(1, ch, 2 * ch + k + 1)] = ([0, 1, 2], [1, 2, 3], [0.0, 1.0, 2.0])
+    df, variants = channel_rows(spark, series)
+    plan = plan_for(pushdowns)
+    return finish_rows(
+        apply_pushdowns(df, variants, plan, CONFIG, include_raw=False), plan, CONFIG
+    )
+
+
+@pytest.mark.parametrize("resampled", [False, True])
+def test_expressions_do_not_grow_with_the_channels(spark, resampled):
+    # The pass builds its expressions per template and looks parameters up by id: only
+    # literal lists grow with the channels, so the generated code does not.
+    small, large = (_normalized_plan(_limits(spark, n, resampled)) for n in (2, 24))
+    assert small == large
+
+
+#: Bytecode size of the largest method HotSpot JIT-compiles (``-XX:HugeMethodLimit``); a
+#: whole-stage codegen method beyond it runs interpreted, the whole stage with it.
+_JIT_LIMIT = 8000
+
+
+@pytest.mark.parametrize("channels", [2, 24])
+@pytest.mark.parametrize("resampled", [False, True])
+def test_generated_methods_stay_below_the_jit_limit(spark, resampled, channels):
+    # Every stage of the pass compiles to methods the JVM JIT-compiles, for any number of
+    # channels.  Sizes are read from the plan without adaptive execution, whose plan only
+    # shows its stages once it has run.
+    df = _limits(spark, channels, resampled)
+    adaptive = spark.conf.get("spark.sql.adaptive.enabled")
+    spark.conf.set("spark.sql.adaptive.enabled", "false")
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            df.explain("codegen")
+    finally:
+        spark.conf.set("spark.sql.adaptive.enabled", adaptive)
+    sizes = [int(size) for size in re.findall(r"maxMethodCodeSize:(\d+)", out.getvalue())]
+    assert sizes and max(sizes) < _JIT_LIMIT, sorted(sizes, reverse=True)[:5]
+
+
 def test_samples_are_shuffled_once_per_channel(spark):
     samples = random_series(np.random.default_rng(11), 40)
     # Channel (1, 1) ships two ordered variants, channel (2, 1) its raw rows.
@@ -392,7 +456,11 @@ def test_raw_rows_are_joined_for_raw_channels_only(spark):
     plan = plan_for({1: Classifier([DiffRule()])(_X.diff()), 2: _offset(1.0)})
     result = apply_pushdowns(df, variants, plan, CONFIG)
     optimized = re.sub(r"#\d+L?", "", result._jdf.queryExecution().optimizedPlan().toString())
-    shipping = r"size\(filter\(__impulse_variants, lambdafunction\(lambda \w+ IN \(0,2\).*\) > 0"
+    # Raw rows (0) and the per-sample variant (2): a lookup over ids 0 to 2.
+    shipping = (
+        r"size\(filter\(__impulse_variants, lambdafunction\(coalesce\(\[true,null,true\]"
+        r"\[lambda \w+\], false\).*\) > 0"
+    )
     assert re.search(shipping, optimized)
 
 
