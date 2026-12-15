@@ -60,7 +60,7 @@
         "    CASE WHEN abs(b.baseline) >= 1e-3 * greatest(abs(l.value), 1.0)\n",
         "      THEN (l.value - b.baseline) / b.baseline END AS delta,\n",
         "    array_contains(CASE WHEN l.compute_kind = 'serverless'\n",
-        "      THEN array('wall_s', 'task_time_s', 'peak_driver_python_rss_bytes')\n",
+        "      THEN array('task_time_s', 'peak_driver_python_rss_bytes')\n",
         "      ELSE array('wall_s', 'executor_run_time_s', 'peak_executor_python_rss_bytes') END,\n",
         "      l.metric) AS gated_metric,\n",
         "    CASE WHEN l.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
@@ -122,7 +122,7 @@
         "  FROM run_scenarios r JOIN latest l USING (git_ref, compute_kind, job_run_id)\n",
         ")\n",
         "SELECT *,\n",
-        "  CASE WHEN NOT gated_scenario THEN NULL WHEN wall_delta > max_regression THEN 'red' WHEN wall_delta > max_regression / 2 THEN 'yellow' WHEN wall_delta IS NOT NULL THEN 'green' END AS wall_level,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN wall_delta > max_regression THEN CASE WHEN compute_kind = 'serverless' THEN 'yellow' ELSE 'red' END WHEN wall_delta > max_regression / 2 THEN 'yellow' WHEN wall_delta IS NOT NULL THEN 'green' END AS wall_level,\n",
         "  CASE WHEN NOT gated_scenario THEN NULL WHEN task_time_delta > max_regression THEN 'red' WHEN task_time_delta > max_regression / 2 THEN 'yellow' WHEN task_time_delta IS NOT NULL THEN 'green' END AS task_time_level,\n",
         "  CASE WHEN NOT gated_scenario THEN NULL WHEN python_memory_delta > max_regression AND NOT python_memory_noise THEN 'red' WHEN python_memory_delta > max_regression / 2 THEN 'yellow' WHEN python_memory_delta IS NOT NULL THEN 'green' END AS python_memory_level\n",
         "FROM latest_runs\n",
@@ -198,7 +198,7 @@
         "    CASE WHEN abs(b.baseline) >= 1e-3 * greatest(abs(l.value), 1.0)\n",
         "      THEN (l.value - b.baseline) / b.baseline END AS delta,\n",
         "    array_contains(CASE WHEN l.compute_kind = 'serverless'\n",
-        "      THEN array('wall_s', 'task_time_s', 'peak_driver_python_rss_bytes')\n",
+        "      THEN array('task_time_s', 'peak_driver_python_rss_bytes')\n",
         "      ELSE array('wall_s', 'executor_run_time_s', 'peak_executor_python_rss_bytes') END,\n",
         "      l.metric) AS gated_metric,\n",
         "    CASE WHEN l.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
@@ -260,7 +260,7 @@
         "  FROM run_scenarios r JOIN latest l USING (git_ref, compute_kind, job_run_id)\n",
         ")\n",
         "SELECT *,\n",
-        "  CASE WHEN NOT gated_scenario THEN NULL WHEN wall_delta > max_regression THEN 'red' WHEN wall_delta > max_regression / 2 THEN 'yellow' WHEN wall_delta IS NOT NULL THEN 'green' END AS wall_level,\n",
+        "  CASE WHEN NOT gated_scenario THEN NULL WHEN wall_delta > max_regression THEN CASE WHEN compute_kind = 'serverless' THEN 'yellow' ELSE 'red' END WHEN wall_delta > max_regression / 2 THEN 'yellow' WHEN wall_delta IS NOT NULL THEN 'green' END AS wall_level,\n",
         "  CASE WHEN NOT gated_scenario THEN NULL WHEN task_time_delta > max_regression THEN 'red' WHEN task_time_delta > max_regression / 2 THEN 'yellow' WHEN task_time_delta IS NOT NULL THEN 'green' END AS task_time_level,\n",
         "  CASE WHEN NOT gated_scenario THEN NULL WHEN python_memory_delta > max_regression AND NOT python_memory_noise THEN 'red' WHEN python_memory_delta > max_regression / 2 THEN 'yellow' WHEN python_memory_delta IS NOT NULL THEN 'green' END AS python_memory_level\n",
         "FROM latest_runs\n"
@@ -326,7 +326,7 @@
         "    CASE WHEN abs(b.baseline) >= 1e-3 * greatest(abs(l.value), 1.0)\n",
         "      THEN (l.value - b.baseline) / b.baseline END AS delta,\n",
         "    array_contains(CASE WHEN l.compute_kind = 'serverless'\n",
-        "      THEN array('wall_s', 'task_time_s', 'peak_driver_python_rss_bytes')\n",
+        "      THEN array('task_time_s', 'peak_driver_python_rss_bytes')\n",
         "      ELSE array('wall_s', 'executor_run_time_s', 'peak_executor_python_rss_bytes') END,\n",
         "      l.metric) AS gated_metric,\n",
         "    CASE WHEN l.compute_kind = 'serverless' THEN 0.25 ELSE 0.10 END AS max_regression\n",
@@ -400,10 +400,28 @@
         "    WHEN 'limits_pushdown' THEN 'limits' WHEN 'limits_debounced_pushdown' THEN 'limits_debounced' END)\n",
         "    AS reference\n",
         "  FROM runs\n",
+        "),\n",
+        "-- Its reference's row: of its run, else the stored one as in `compare`, the latest verified row\n",
+        "-- on main of the same version and compute.\n",
+        "candidates AS (\n",
+        "  SELECT p.job_run_id, p.scenario, f.job_run_id AS reference_run,\n",
+        "    f.job_run_id = p.job_run_id AS same_run, f.ts AS reference_ts\n",
+        "  FROM pushdown p JOIN runs f\n",
+        "    ON f.scenario = p.reference AND f.compute = p.compute\n",
+        "    AND f.benchmark_version = p.benchmark_version\n",
+        "    AND (f.job_run_id = p.job_run_id OR (f.git_ref = 'main' AND f.config_overrides = '{}'\n",
+        "      AND NOT coalesce(f.regressed, NOT f.gate_passed) AND f.ts < p.ts))\n",
+        "),\n",
+        "chosen AS (\n",
+        "  SELECT job_run_id, scenario, max_by(reference_run, struct(same_run, reference_ts)) AS reference_run,\n",
+        "    max(same_run) AS same_run\n",
+        "  FROM candidates GROUP BY ALL\n",
         ")\n",
         "SELECT p.ts, p.job_run_id, p.git_ref, p.git_sha, left(p.git_sha, 8) AS `commit`,\n",
         "  p.impulse_version, p.benchmark_version, p.compute_kind, p.config_overrides,\n",
         "  concat(p.scenario, ' vs ', p.reference) AS pair,\n",
+        "  CASE WHEN c.same_run THEN 'this run' ELSE concat('stored, run ', c.reference_run) END\n",
+        "    AS reference_run,\n",
         "  f.wall_s / p.wall_s AS wall_speedup, f.task_s / p.task_s AS task_time_speedup,\n",
         "  CASE WHEN coalesce(size(p.hashes), -1) <= 0 THEN 'no rows_hash' WHEN p.hashes = f.hashes THEN 'identical'\n",
         "    ELSE 'different' END AS gold_tables,\n",
@@ -415,8 +433,8 @@
         "    ELSE concat('❌ ', p.plan_broken) END AS plan_invariants,\n",
         "  CASE WHEN coalesce(p.plan_broken, '') <> '' THEN 'red' WHEN p.plan_broken = '' THEN 'green'\n",
         "    END AS plan_level\n",
-        "FROM pushdown p JOIN runs f ON f.job_run_id = p.job_run_id AND f.scenario = p.reference\n",
-        "WHERE p.reference IS NOT NULL\n"
+        "FROM pushdown p JOIN chosen c USING (job_run_id, scenario)\n",
+        "JOIN runs f ON f.job_run_id = c.reference_run AND f.scenario = p.reference\n"
       ],
       "catalog": "impulse_testing_catalog",
       "schema": "impulse_benchmark"
@@ -1238,7 +1256,7 @@
               "encodings": {
                 "value": {
                   "fieldName": "wall_worst",
-                  "displayName": "Wall time vs baseline",
+                  "displayName": "Wall time vs baseline (not gated)",
                   "format": {
                     "type": "number-percent",
                     "abbreviation": "none",
@@ -1250,16 +1268,6 @@
                   },
                   "style": {
                     "rules": [
-                      {
-                        "condition": {
-                          "operator": ">",
-                          "operand": {
-                            "type": "data-value",
-                            "value": "0.25"
-                          }
-                        },
-                        "foreground": "#FF3621"
-                      },
                       {
                         "condition": {
                           "operator": ">",
@@ -1286,7 +1294,7 @@
               },
               "frame": {
                 "showTitle": true,
-                "title": "Wall time vs baseline"
+                "title": "Wall time vs baseline (not gated)"
               }
             }
           },
@@ -1968,28 +1976,16 @@
                         "value": "limits_debounced_pushdown"
                       },
                       {
-                        "value": "limits_resampled"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown"
-                      },
-                      {
-                        "value": "limits_aliased"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown"
-                      },
-                      {
                         "value": "limits_resampled_10hz"
                       },
                       {
                         "value": "limits_resampled_10hz_pushdown"
                       },
                       {
-                        "value": "limits_mapped"
+                        "value": "limits_aliased_mapped"
                       },
                       {
-                        "value": "limits_mapped_pushdown"
+                        "value": "limits_aliased_mapped_pushdown"
                       }
                     ]
                   }
@@ -2101,22 +2097,6 @@
                         "color": "#E07B39"
                       },
                       {
-                        "value": "limits_resampled",
-                        "color": "#3BA5A0"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown",
-                        "color": "#C4486E"
-                      },
-                      {
-                        "value": "limits_aliased",
-                        "color": "#8C6D46"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown",
-                        "color": "#9BB84F"
-                      },
-                      {
                         "value": "limits_resampled_10hz",
                         "color": "#2F4858"
                       },
@@ -2125,11 +2105,11 @@
                         "color": "#F6A6B2"
                       },
                       {
-                        "value": "limits_mapped",
+                        "value": "limits_aliased_mapped",
                         "color": "#D45087"
                       },
                       {
-                        "value": "limits_mapped_pushdown",
+                        "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
                       }
                     ]
@@ -2247,22 +2227,6 @@
                         "color": "#E07B39"
                       },
                       {
-                        "value": "limits_resampled",
-                        "color": "#3BA5A0"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown",
-                        "color": "#C4486E"
-                      },
-                      {
-                        "value": "limits_aliased",
-                        "color": "#8C6D46"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown",
-                        "color": "#9BB84F"
-                      },
-                      {
                         "value": "limits_resampled_10hz",
                         "color": "#2F4858"
                       },
@@ -2271,11 +2235,11 @@
                         "color": "#F6A6B2"
                       },
                       {
-                        "value": "limits_mapped",
+                        "value": "limits_aliased_mapped",
                         "color": "#D45087"
                       },
                       {
-                        "value": "limits_mapped_pushdown",
+                        "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
                       }
                     ]
@@ -2393,22 +2357,6 @@
                         "color": "#E07B39"
                       },
                       {
-                        "value": "limits_resampled",
-                        "color": "#3BA5A0"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown",
-                        "color": "#C4486E"
-                      },
-                      {
-                        "value": "limits_aliased",
-                        "color": "#8C6D46"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown",
-                        "color": "#9BB84F"
-                      },
-                      {
                         "value": "limits_resampled_10hz",
                         "color": "#2F4858"
                       },
@@ -2417,11 +2365,11 @@
                         "color": "#F6A6B2"
                       },
                       {
-                        "value": "limits_mapped",
+                        "value": "limits_aliased_mapped",
                         "color": "#D45087"
                       },
                       {
-                        "value": "limits_mapped_pushdown",
+                        "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
                       }
                     ]
@@ -2674,6 +2622,10 @@
                     {
                       "name": "photon_share",
                       "expression": "`photon_share`"
+                    },
+                    {
+                      "name": "reference_run",
+                      "expression": "`reference_run`"
                     }
                   ],
                   "disaggregated": true,
@@ -2712,6 +2664,10 @@
                   {
                     "fieldName": "pair",
                     "displayName": "Pair"
+                  },
+                  {
+                    "fieldName": "reference_run",
+                    "displayName": "Reference"
                   },
                   {
                     "fieldName": "wall_speedup",

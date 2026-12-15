@@ -9,7 +9,8 @@
 # MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
 # MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression of both; a pair
-# MAGIC whose other half failed or didn't run doesn't join a baseline either. Reports the plan
+# MAGIC whose other half failed or didn't run doesn't join a baseline either. A pandas reference
+# MAGIC that didn't run is replaced by its stored row; `WARNED` metrics only warn. Reports the plan
 # MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
 # MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
 # MAGIC facts that differ from the baseline's.
@@ -31,12 +32,13 @@ import json
 import statistics
 
 import pyspark.sql.functions as F
-from bench_utils import params, spark
+from bench_utils import params, spark, verified_rows
 from benchmark_metrics import (
     GATED,
     MEMORY_NOISE_BYTES,
     MEMORY_NOISE_SHARE,
     METRICS,
+    WARNED,
     compute_kind,
     within_noise,
 )
@@ -48,7 +50,9 @@ from benchmark_report import (
     PLAN_INVARIANTS_GATED,
     PLAN_SCENARIOS,
     PUSHDOWN_PAIRS,
+    REFERENCE_SCENARIOS,
     broken_invariants,
+    pair_reference,
 )
 from fingerprints import fingerprint_diff
 
@@ -56,6 +60,7 @@ p = params()
 BASELINE_RUNS = 5
 # Gated metrics of this compute, checked in the longer scenarios.
 GATED = GATED[compute_kind()]
+WARNED = WARNED[compute_kind()]
 GATED_SCENARIOS = ALL_GATED_SCENARIOS & set(p.selected(COMPUTE_SCENARIOS[compute_kind()]))
 # Fingerprint sums may differ in the last digits, as Spark sums in any order.
 FINGERPRINT_RTOL = 1e-6
@@ -67,20 +72,12 @@ current = {r.scenario: r for r in results.where(F.col("job_run_id") == p.job_run
 if not current:
     raise RuntimeError(f"no results of run {p.job_run_id}")
 first = next(iter(current.values()))
-baseline_rows = (
-    results.where(
-        (F.col("status") == "success")
-        # Rows from before `regressed`: their run's verdict.
-        & ~F.coalesce(F.col("regressed"), ~F.col("gate_passed"))
-        & (F.col("git_ref") == p.baseline_ref)
-        & (F.col("benchmark_version") == first.benchmark_version)
-        & (F.col("compute") == first.compute)
-        & (F.col("config_overrides") == "{}")
-        & (F.col("job_run_id") != p.job_run_id)
-    )
-    .orderBy(F.col("ts").desc())
-    .collect()
-)
+baseline_rows = verified_rows(p, first, exclude_job_run_id=p.job_run_id).collect()
+# The latest verified row of each pandas reference, for runs without it.
+stored = {}
+for row in baseline_rows:
+    if row.scenario in REFERENCE_SCENARIOS:
+        stored.setdefault(row.scenario, row)
 
 # COMMAND ----------
 
@@ -142,6 +139,15 @@ lines = [
 regressions, warnings, regressed = [], [], set()
 for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
     run = current.get(scenario)
+    if run is None and scenario in REFERENCE_SCENARIOS:
+        reference = stored.get(scenario)
+        lines += ["", f"### `{scenario}` (not run)", ""]
+        lines.append(
+            f"Its pushdown scenario is compared with its stored row of run {reference.job_run_id}."
+            if reference
+            else "No stored row either: its pushdown scenario is unverified."
+        )
+        continue
     if run is None:  # Its task failed before recording anything.
         lines += ["", f"### `{scenario}` (not run)"]
         regressions.append(f"{scenario} not run")
@@ -166,6 +172,10 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         delta = (value - median) / median if significant else None
         flag = ""
         gated = scenario in GATED_SCENARIOS and metric in GATED
+        warned = scenario in GATED_SCENARIOS and metric in WARNED
+        if warned and delta is not None and delta > p.max_regression:
+            warnings.append(f"{scenario}.{metric} {delta:+.0%} (not gated)")
+            flag = " ⚠️"
         if gated and delta is not None and delta > p.max_regression:
             if within_noise(metric, value, median):
                 flag = (
@@ -203,11 +213,15 @@ if full and delta and full.fingerprint is not None and delta.fingerprint is not 
 
 # Pushdown changes how, not what, is computed: the gold tables equal those without it.
 for name, reference in PUSHDOWN_PAIRS.items():
-    pushdown, plain = current.get(name), current.get(reference)
+    pushdown = current.get(name)
+    plain, is_stored = pair_reference(reference, current, stored)
     if not (plain and pushdown and plain.status == "success" and pushdown.status == "success"):
         # Unverified gold tables: neither half joins a baseline.
         regressed.update({name, reference})
+        if pushdown and plain is None:
+            warnings.append(f"{name}: unverified, no `{reference}` in this run or stored")
         continue
+    source = f"of run {plain.job_run_id}" if is_stored else "of this run"
     failure = None
     if plain.fingerprint is None or pushdown.fingerprint is None:
         failure = f"{name}: no fingerprint to compare with {reference}'s"
@@ -219,25 +233,28 @@ for name, reference in PUSHDOWN_PAIRS.items():
             k.removesuffix(".rows_hash") for k in plain.fingerprint if k.endswith(".rows_hash")
         )
         if diff:
-            failure = f"{name}: gold tables differ from {reference}'s: {diff[:10]}"
+            failure = f"{name}: gold tables differ from {reference}'s {source}: {diff[:10]}"
+            if is_stored:
+                failure += " (or that row is stale: rerun with references=always)"
         elif not hashed:
             failure = f"{name}: no rows_hash to compare with {reference}'s"
         else:
             lines += [
                 "",
-                f"✅ `{name}`: gold tables bit-identical to `{reference}`'s "
+                f"✅ `{name}`: gold tables bit-identical to `{reference}`'s {source} "
                 f"({', '.join(hashed)}); the others' sums within {PUSHDOWN_RTOL:g}.",
             ]
     if failure:
-        # Either half may be wrong.
+        # Either half may be wrong; a stored reference was verified in its run.
         regress(name, failure)
-        regressed.add(reference)
+        if not is_stored:
+            regressed.add(reference)
     changes = [
         f"`{m}` {(pushdown[m] - plain[m]) / plain[m]:+.1%}"
         for m in GATED
         if pushdown[m] is not None and plain[m]
     ]
-    lines += ["", f"`{name}` vs `{reference}` of this run: {', '.join(changes)}."]
+    lines += ["", f"`{name}` vs `{reference}` {source}: {', '.join(changes)}."]
 
 lines.append("")
 lines += [f"⚠️ {w}" for w in warnings]
@@ -248,7 +265,8 @@ else:
     lines.append(
         f"✅ No regression above {limit} (memory: also more than {MEMORY_NOISE_SHARE:.0%} and "
         f"{gib(MEMORY_NOISE_BYTES)}) in "
-        f"{', '.join(GATED)} of {', '.join(sorted(GATED_SCENARIOS))}."
+        f"{', '.join(GATED)} of {', '.join(sorted(GATED_SCENARIOS))}"
+        + (f"; {', '.join(WARNED)} only warns." if WARNED else ".")
     )
 markdown = "\n".join(lines)
 print(markdown)

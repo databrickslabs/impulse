@@ -109,11 +109,13 @@ SERVERLESS_METRICS = [
 # Columns of the results table; a run fills those of its compute, the others stay empty.
 METRICS = list(dict.fromkeys(CLUSTER_METRICS + SERVERLESS_METRICS))
 
-# Metrics `gate` checks, by compute.
+# Metrics `gate` checks, by compute. Parallel serverless tasks skew wall times, not task times.
 GATED = {
     "cluster": ["wall_s", "executor_run_time_s", "peak_executor_python_rss_bytes"],
-    "serverless": ["wall_s", "task_time_s", "peak_driver_python_rss_bytes"],
+    "serverless": ["task_time_s", "peak_driver_python_rss_bytes"],
 }
+# Metrics `compare` only warns about above `max_regression`, by compute.
+WARNED = {"cluster": [], "serverless": ["wall_s"]}
 # Gated memory metrics, and the increase over the baseline that's still noise: identical runs
 # differ by up to ~0.2 GiB in the scenarios of ~0.5 GiB, and by up to ~17 % in the larger ones.
 MEMORY_METRICS = {"peak_executor_python_rss_bytes", "peak_driver_python_rss_bytes"}
