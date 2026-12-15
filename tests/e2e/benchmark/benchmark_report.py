@@ -5,16 +5,17 @@
 - `build_wide_report` (`wide_report`): 100 channels, many events and histograms, a chain of
   calculated channels.
 - `build_udf_report` (`python_udfs`): Python extensions (`benchmark_udfs.py`).
-- `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled`, `limits_aliased`,
-  `limits_resampled_10hz`, `limits_mapped` and their `_pushdown` runs): limit detection, events of
-  60 signals above their p90 and below their p10. `limits` compares the raw signals, which
-  pushdown solves without the pandas UDF; `limits_debounced` debounces and merges the limits, so
-  with pushdown the comparisons run in Spark and the rest in the UDF; `limits_resampled` compares
-  the signals resampled to 1 s, which pushdown solves without the UDF too, and
-  `limits_resampled_10hz` resampled to 0.1 s, which emits many more rows per signal;
-  `limits_aliased` selects the signals by their aliases in `channel_mapping`, in their target
-  units (`unit_conversion`); `limits_mapped` compares the aliased signals through a scalar map,
-  `signal * 1.8 + 32`, also without the UDF with pushdown.
+- `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled_10hz`,
+  `limits_aliased_mapped` and their `_pushdown` runs): limit detection, events of 60 signals above
+  their p90 and below their p10. `limits` compares the raw signals, which pushdown solves without
+  the pandas UDF; `limits_debounced` debounces and merges the limits, so with pushdown the
+  comparisons run in Spark and the rest in the UDF; `limits_resampled_10hz` compares the signals
+  resampled to 0.1 s, many rows per signal, which pushdown solves without the UDF too;
+  `limits_aliased_mapped` selects the signals by their aliases in `channel_mapping`, in their
+  target units (`unit_conversion`), through a scalar map, `signal * 1.8 + 32`, also without the
+  UDF with pushdown.
+
+`REFERENCE_SCENARIOS` run only when needed; otherwise `compare` uses their stored rows.
 
 Bump `BENCHMARK_VERSION` when a change alters what an existing scenario measures (its report, its
 config or its compute); new scenarios start their own baselines without a bump.
@@ -46,7 +47,7 @@ from impulse_reporting.events.container_event import ContainerEvent
 from impulse_reporting.events.points_in_time_event import PointsInTimeEvent
 from impulse_reporting.events.time_window_event import TimeWindowEvent
 
-BENCHMARK_VERSION = 4
+BENCHMARK_VERSION = 5
 
 # Scenarios of each run task (by task key), in order, and their schema suffix.
 TASKS = {
@@ -54,27 +55,20 @@ TASKS = {
     "run_wide": ("_wide", ["wide_report"]),
     "run_udfs": ("_udfs", ["python_udfs"]),
     "run_pushdown": ("_pushdown", ["full_pushdown"]),
-    "run_limits": (
-        "_limits",
-        [
-            "limits",
-            "limits_debounced",
-            "limits_resampled",
-            "limits_aliased",
-            "limits_resampled_10hz",
-            "limits_mapped",
-        ],
-    ),
+    "run_limits": ("_limits", ["limits"]),
     "run_limits_pushdown": (
         "_limitspushdown",
         [
             "limits_pushdown",
             "limits_debounced_pushdown",
-            "limits_resampled_pushdown",
-            "limits_aliased_pushdown",
             "limits_resampled_10hz_pushdown",
-            "limits_mapped_pushdown",
+            "limits_aliased_mapped_pushdown",
         ],
+    ),
+    # The pandas references that run only when needed (`REFERENCE_SCENARIOS`).
+    "run_references": (
+        "_references",
+        ["limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped"],
     ),
 }
 SCENARIOS = [scenario for _, scenarios in TASKS.values() for scenario in scenarios]
@@ -85,14 +79,10 @@ LIMITS_SCENARIOS = {
     "limits_pushdown": {},
     "limits_debounced": {"debounced": True},
     "limits_debounced_pushdown": {"debounced": True},
-    "limits_resampled": {"resampled": 1},
-    "limits_resampled_pushdown": {"resampled": 1},
-    "limits_aliased": {"aliased": True},
-    "limits_aliased_pushdown": {"aliased": True},
     "limits_resampled_10hz": {"resampled": 10},
     "limits_resampled_10hz_pushdown": {"resampled": 10},
-    "limits_mapped": {"aliased": True, "mapped": True},
-    "limits_mapped_pushdown": {"aliased": True, "mapped": True},
+    "limits_aliased_mapped": {"aliased": True, "mapped": True},
+    "limits_aliased_mapped_pushdown": {"aliased": True, "mapped": True},
 }
 # The limit scenarios that select their signals by alias, with unit conversion.
 ALIASED_SCENARIOS = {s for s, options in LIMITS_SCENARIOS.items() if options.get("aliased")}
@@ -102,14 +92,10 @@ ALIASED_SCENARIOS = {s for s, options in LIMITS_SCENARIOS.items() if options.get
 FRESH_GOLD_SCENARIOS = {
     "limits_debounced",
     "limits_debounced_pushdown",
-    "limits_resampled",
-    "limits_resampled_pushdown",
-    "limits_aliased",
-    "limits_aliased_pushdown",
     "limits_resampled_10hz",
     "limits_resampled_10hz_pushdown",
-    "limits_mapped",
-    "limits_mapped_pushdown",
+    "limits_aliased_mapped",
+    "limits_aliased_mapped_pushdown",
 }
 
 # Scenarios run with Spark pushdown, by the scenario they must equal bit for bit.
@@ -117,14 +103,40 @@ PUSHDOWN_PAIRS = {
     "full_pushdown": "full",
     "limits_pushdown": "limits",
     "limits_debounced_pushdown": "limits_debounced",
-    "limits_resampled_pushdown": "limits_resampled",
-    "limits_aliased_pushdown": "limits_aliased",
     "limits_resampled_10hz_pushdown": "limits_resampled_10hz",
-    "limits_mapped_pushdown": "limits_mapped",
+    "limits_aliased_mapped_pushdown": "limits_aliased_mapped",
 }
 
+# Pandas references that cost as much as `limits`: run only when needed (`references_to_run`).
+REFERENCE_SCENARIOS = set(TASKS["run_references"][1])
+
 # Scenarios whose gated metrics `compare` checks against the baseline: the longer scenarios.
-GATED_SCENARIOS = {"wide_report", "python_udfs", *PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
+GATED_SCENARIOS = {
+    "wide_report",
+    "python_udfs",
+    *PUSHDOWN_PAIRS,
+    *(set(PUSHDOWN_PAIRS.values()) - REFERENCE_SCENARIOS),
+}
+
+# `references` job parameter: `auto` runs references without a stored row, `always` all.
+REFERENCE_MODES = {"auto", "always"}
+
+
+def references_to_run(mode, requested, stored, overridden):
+    """The references to run: all if `always` or `overridden`, else `requested` or not `stored`."""
+    if mode == "always" or overridden:
+        return set(REFERENCE_SCENARIOS)
+    return {s for s in REFERENCE_SCENARIOS if s in requested or s not in stored}
+
+
+def pair_reference(reference, current, stored):
+    """`reference`'s row in `current`, else in `stored` (or `None`), and whether it's stored."""
+    if reference in current:
+        return current[reference], False
+    if reference in stored:
+        return stored[reference], True
+    return None, False
+
 
 # Scenarios whose executed plans are collected (`benchmark_plans`): the pushdown scenarios and their
 # pairs, so that a run shows what pushdown changes in the plans.
@@ -155,25 +167,13 @@ _PLAN_INVARIANTS = {
         *_PUSHED_PLAN,
         PlanInvariant("solve.max.channel_full_scans", "<=", 1),
     ],
-    "limits_resampled_pushdown": [
-        *_PUSHED_PLAN,
-        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
-        # Every solve holds comparisons of resampled signals only: no pandas UDF.
-        PlanInvariant("solve.max.python_udf_ops", "==", 0),
-    ],
-    "limits_aliased_pushdown": [
-        *_PUSHED_PLAN,
-        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
-        # Every solve holds comparisons of converted signals only: no pandas UDF.
-        PlanInvariant("solve.max.python_udf_ops", "==", 0),
-    ],
     "limits_resampled_10hz_pushdown": [
         *_PUSHED_PLAN,
         PlanInvariant("solve.max.channel_full_scans", "<=", 1),
         # Every solve holds comparisons of resampled signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
-    "limits_mapped_pushdown": [
+    "limits_aliased_mapped_pushdown": [
         *_PUSHED_PLAN,
         PlanInvariant("solve.max.channel_full_scans", "<=", 1),
         # Every solve holds comparisons of mapped, converted signals only: no pandas UDF.

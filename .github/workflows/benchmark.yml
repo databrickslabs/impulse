@@ -19,6 +19,11 @@ on:
       baseline_ref:
         description: Git ref whose runs are the baseline
         default: main
+      references:
+        description: "When the pandas references run: auto (without a stored one) or always"
+        type: choice
+        options: [auto, always]
+        default: auto
 
 permissions:
   contents: read
@@ -80,6 +85,7 @@ jobs:
         env:
           CONFIG_OVERRIDES: ${{ inputs.config_overrides || '{}' }}
           BASELINE_REF: ${{ inputs.baseline_ref || 'main' }}
+          REFERENCES: ${{ inputs.references || 'auto' }}
         # Not `bundle run --params`: it splits values at commas, which the JSON overrides contain.
         run: |
           summary=$(databricks bundle summary -t e2e -o json)
@@ -93,6 +99,7 @@ jobs:
               --arg trigger "$GITHUB_EVENT_NAME" \
               --arg config_overrides "$CONFIG_OVERRIDES" \
               --arg baseline_ref "$BASELINE_REF" \
+              --arg references "$REFERENCES" \
               '{job_id: $job_id, job_parameters: ($ARGS.named | del(.job_id))}')
             run_id=$(databricks jobs run-now --json "$request" --no-wait -o json | jq -r '.run_id')
             echo "$job: run $run_id"
