@@ -54,7 +54,7 @@ RESULTS_SCHEMA = T.StructType(
         T.StructField("status", T.StringType()),
         T.StructField("error", T.StringType()),
         *[T.StructField(m, T.DoubleType()) for m in METRICS],
-        # Set by `compare`: only runs that passed the gate are part of a baseline.
+        # Set by `compare`: whether the run passed the gate.
         T.StructField("gate_passed", T.BooleanType()),
         T.StructField("fingerprint", T.MapType(T.StringType(), T.DoubleType())),
         # Facts about the executed plans of the scenario's queries (`benchmark_plans.aggregate`).
@@ -65,6 +65,9 @@ RESULTS_SCHEMA = T.StructType(
         T.StructField("gated", T.BooleanType()),
         T.StructField("pushdown_pair", T.StringType()),
         T.StructField("plan_broken", T.StringType()),
+        # Set by `compare`: whether the scenario regressed; such rows never join a baseline. Null
+        # in rows from before the column, whose run's `gate_passed` decides instead.
+        T.StructField("regressed", T.BooleanType()),
     ]
 )
 
