@@ -39,6 +39,10 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
 8. A chain's last link with a ``CHUNK`` phase (`Phase`) runs its
    hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 
+The pass computes a chain up to its first link with a ``CONTAINER`` phase
+(`pass_chain`); that link and the links above it run in the
+finishing pass (`finish_rows`), after the container repartition.
+
 Windows never span more than a chunk of samples (or the chunk summaries of a
 channel), so the memory per task is bounded by the chunk size.  The window of
 step 8 spans the rows a chunk's samples emit for one variant, so its bound grows
@@ -125,8 +129,10 @@ def computes(chain: Sequence[Pushdown]) -> bool
 Whether the pipeline computes *chain*, producer first, by its links' contracts.
 
 Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
-keep the series order, and the pipeline runs the links' phases in this order
-(`runs`, which raises for a per-sample producer that finishes or may emit nothing).
+keep the series order, the pipeline runs the links' phases in this order
+(`runs`, which raises for a per-sample producer that finishes or may emit
+nothing), and no link of the finishing pass converts: its rows carry no conversion
+factor.
 
 ## SeriesPipeline
 
@@ -165,6 +171,33 @@ Replace the samples of the groups' variants with their derived rows.
 ids of each channel (see `apply_pushdowns`).  Only channels shipping a
 variant of the groups are processed.
 
+## FinishLevel
+
+```python
+class FinishLevel()
+```
+
+One level of the finishing pass.
+
+**Attributes**:
+
+- `links` (`Mapping[int, Pushdown]`): By variant id, the link whose ``CONTAINER`` hooks run at this level.
+- `steps` (`Mapping[int, tuple of Pushdown]`): By variant id, the links whose row-local steps then run on the finished rows, in
+  order.
+
+#### finish\_levels
+
+```python
+def finish_levels(plan: PushdownPlan) -> list[FinishLevel]
+```
+
+The levels of the plan's finishing pass, from the first.
+
+A variant that finishes runs the ``CONTAINER`` hooks of its pass head
+(`pass_head`) at the first level.  Above it, a link's
+``ROW`` phase is a step on the finished rows of the current level and its
+``CONTAINER`` phase runs at the next level.
+
 #### finishing\_rules
 
 ```python
@@ -172,7 +205,10 @@ def finishing_rules(
         plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pushdown]]]
 ```
 
-The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants.
+The rules of the first level of the finishing pass, with their links by variant id.
+
+Those are the pass heads (`pass_head`) of the variants with a
+``CONTAINER`` phase; empty when no variant finishes.
 
 #### series\_order
 
@@ -198,9 +234,14 @@ rows of one variant in a container) in order (`series_order`), through a
 `RowsContext`, and decides which rows are shipped and what
 they hold.  Rows of other variants pass unchanged; all columns of *df* are kept.
 
+The pass runs in levels (`finish_levels`): links above a chain's first link
+with a ``CONTAINER`` phase see the rows the level below shipped, and row-local steps
+run on a level's finished rows.
+
 The window is partitioned by container, channel and variant: called on rows
 already partitioned by container, it adds one sort, no shuffle, and leaves the
-rows sorted by container, channel and variant.
+rows sorted by container, channel and variant.  Every level reuses its sort keys,
+and levels only drop rows, so the order holds for all of them.
 
 **Arguments**:
 

@@ -135,10 +135,12 @@ DefaultSolver(spark, config=None, is_raw_data=False, drop_implausible_data=False
   A `channels.filters` entry on `is_plausible` with `is_raw_data=True` is rejected at construction; use
   `drop_implausible_data` instead.
 - `enable_pushdown=True` computes supported expression subtrees (`channel.resample(rate)`,
-  comparisons with a number such as `rpm > 4000`, arithmetic with a number such as `rpm * 60`)
+  comparisons with a number such as `rpm > 4000`, arithmetic with a number such as `rpm * 60`,
+  `debounce` / `merge_intervals` / `filter` of comparisons)
   natively in Spark before the pandas UDF, so fewer rows are shipped to it; the ad-hoc equivalent of `query_engine.enable_pushdown` (see
   `impulse-config`). A channel is pushed down only when every use of it in the solve is. When every
-  selection is such a comparison, `solve()` runs without the pandas UDF. Results are the same either
+  selection is such a comparison, also debounced, merged or filtered, `solve()` runs without the
+  pandas UDF. Results are the same either
   way.
 - `config` takes a `SolverConfig` for column-name remapping / project scoping — the same object
   described under `solver_config` in `impulse-config`.

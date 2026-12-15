@@ -15,10 +15,13 @@ down](query_solvers.md#spark-pushdown-opt-in)); otherwise it runs in pandas as b
 | [`resample`](#resample) | `channel.resample(sample_rate)` | `SampleSeries` | As a calculated channel |
 | [`condition`](#condition) | `channel > k`, also `>=`, `<`, `<=`, `==`, `!=` | `Intervals` | Yes |
 | [`map`](#map) | `channel * k`, also `+`, `-`, `/` | `SampleSeries` | As a calculated channel |
+| [`debounce`](#debounce-merge_intervals-filter) | `(channel > k).debounce(d)` | `Intervals` | Yes |
+| [`merge_intervals`](#debounce-merge_intervals-filter) | `(channel > k).merge_intervals(d)` | `Intervals` | Yes |
+| [`filter`](#debounce-merge_intervals-filter) | `(channel > k).filter(d)` | `Intervals` | Yes |
 
 All apply to continuous `channel()` and `channel_with_alias()` selections, and their subtree can
 sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
-`(rpm > 4000).debounce(1e6)`. Rules also compose on one channel
+`(rpm > 4000).expand(1e6)`. Rules also compose on one channel
 ([Compositions](#compositions)), e.g. `rpm.resample(1e6) > 4000` or `(rpm * 60 / 1000) > 5`.
 
 A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
@@ -78,6 +81,25 @@ see [map](#map).
   are planned apart and can ship the channel's rows twice.
 - **API:** [`MapPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/map.md)
 
+## debounce, merge_intervals, filter
+
+- **Match** `debounce(d)`, `merge_intervals(d)` and `filter(d)` on the intervals of a
+  pushed-down comparison, e.g. `(rpm > 4000).debounce(5e5)`, and on each other's result, e.g.
+  `(rpm > 4000).debounce(5e5).merge_intervals(2e6)`. `d` is a regular Python or numpy integer or
+  float; a negative `d` runs in pandas, which raises as without pushdown.
+- **Compute** the intervals of the pandas evaluation:
+  - `merge_intervals(d)`: each run of intervals that start less than `d` after the previous
+    interval's end becomes one interval;
+  - `debounce(d)`: of the same runs, those with an interval lasting at least `d` become one
+    interval from the start of that interval to the end of the run; the others are dropped;
+  - `filter(d)`: the intervals lasting at least `d`.
+
+  Comparisons follow numpy: a NaN gap or duration is never less than `d` nor at least `d`.
+- **Without the UDF:** solves whose selections are all comparisons, also debounced, merged or
+  filtered ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)).
+- **API:** [`DebouncePushdownRule`, `MergeIntervalsPushdownRule`,
+  `FilterPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/intervals.md)
+
 ## Compositions
 
 A rule can compute on the result of another pushed-down subtree on the same channel: in
@@ -91,6 +113,7 @@ without additional reads or shuffles of the channel data.
 | Comparison of a mapped channel | `(rpm * 60 / 1000) > 5`, also of a resample | Yes |
 | Map of a resampled channel | `rpm.resample(1e6) * 60` | As a calculated channel |
 | Maps of maps | `veh_spd * 3.6 - 10` | As a calculated channel |
+| Interval operations on a comparison | `(rpm > 4000).debounce(5e5).merge_intervals(2e6)`, also of a resample or a map | Yes |
 
 Compositions on the same pushed-down subtree share its computation: with
 `rpm.resample(1e6) > 4000` and `rpm.resample(1e6) <= 900` in one solve, the resample is computed
@@ -118,8 +141,10 @@ and the contracts alone decide whether rules compose:
 A composition is pushed down when each rule reads the shape the rule below it emits, the rules
 below a chunk-local phase keep the series order, and Spark runs their phases in this order: a
 first rule reading the channel (row-local or ordered per channel), row-local rules on its rows,
-then at most one chunk-local phase and one phase ordered per container. Values reach the pandas
-UDF as double.
+then at most one chunk-local phase and one phase ordered per container. Rules on the finished
+rows may follow: row-local ones, and further phases ordered per container, each a window over
+the rows the one below ships, with no additional sort or shuffle. Values reach the pandas UDF as
+double.
 
 How a result leaves Spark depends only on the shape a rule emits, so a rule does not implement
 decoding:
@@ -147,5 +172,5 @@ interpreted (`test_generated_methods_stay_below_the_jit_limit` checks the built-
 - **`where` on the same channel**, e.g. `veh_spd.where(veh_spd > 0)`.
 - **Compositions across channels**, e.g. `eng_rpm.where(veh_spd > 0)` or
   `eng_rpm * eng_torque.resample(5)`.
-- **Interval operations**: `debounce`, `merge_intervals`, `&`, `|`, `~`.
+- **Interval operations**: `&`, `|`, `~`, `expand`, `shrink`.
 - **Per-series aggregates**: statistics and histograms in Spark.

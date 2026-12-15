@@ -29,10 +29,18 @@ from .pushdown import (
     PushdownContext,
     PushdownRule,
     SeriesInput,
+    intervals_input,
     series_input,
 )
 from .query_optimizer import QueryOptimizer, default_rules
-from .rules import ConditionPushdownRule, MapPushdownRule, ResamplePushdownRule
+from .rules import (
+    ConditionPushdownRule,
+    DebouncePushdownRule,
+    FilterPushdownRule,
+    MapPushdownRule,
+    MergeIntervalsPushdownRule,
+    ResamplePushdownRule,
+)
 from .traversal import Classifier
 
 __all__ = [
@@ -45,8 +53,11 @@ __all__ = [
     "VARIANTS_COL",
     "Classifier",
     "ConditionPushdownRule",
+    "DebouncePushdownRule",
+    "FilterPushdownRule",
     "LinkContract",
     "MapPushdownRule",
+    "MergeIntervalsPushdownRule",
     "Operand",
     "Phase",
     "ProducerGroup",
@@ -72,6 +83,7 @@ __all__ = [
     "default_rules",
     "finish_rows",
     "finishing_rules",
+    "intervals_input",
     "producer_groups",
     "series_input",
     "series_order",

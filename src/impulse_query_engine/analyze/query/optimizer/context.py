@@ -492,14 +492,15 @@ class RowsContext:
 
     The finishing pass (:func:`~.pipeline.finish_rows`) sees all derived rows of a
     series (one channel's rows of one variant in a container), ordered like the
-    UDF's cache orders them: by ``tstart``, then ``tend``, NaN and null last.
+    UDF's cache orders them: by ``tstart``, then ``tend``, NaN and null last.  Above
+    its first level, the rows are those the level below shipped, in the same order.
 
     Parameters
     ----------
     rule : PushdownRule
         The rule the hooks belong to.
     variants : Mapping[int, Pushdown]
-        The rule's variants in this solve.
+        The links the rule computes at this level of the finishing pass, by variant id.
     series : WindowSpec
         Window over the row's series in order.
     """

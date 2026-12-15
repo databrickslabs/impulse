@@ -30,6 +30,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     ResamplePushdownRule,
     SeriesPipeline,
     apply_pushdowns,
+    default_rules,
     finish_rows,
     producer_groups,
 )
@@ -353,24 +354,31 @@ def _normalized_plan(df) -> str:
     return text
 
 
-#: The series a limit compares, by shape; ``maps`` are two maps per channel, no limits.
+#: The series a limit compares, by shape; ``maps`` are two maps per channel, no limits,
+#: ``debounced`` limits debounced, merged and filtered, with thresholds per channel.
 _SHAPES = {
     "channel": lambda x: x,
     "resampled": lambda x: x.resample(2),
     "mapped": lambda x: x * 1.8 + 32,
     "mapped_resampled": lambda x: x.resample(2) * 1.8 + 32,
     "maps": None,
+    "debounced": None,
 }
 
 
 def _limits(spark, channels: int, shape: str):
     """The shipped rows of a high and a low limit per channel, on a series of *shape*."""
-    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule(), MapPushdownRule()])
+    classify = Classifier(default_rules())
     pushdowns, series = {}, {}
     for ch in range(channels):
         x = TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}")
         if shape == "maps":
             exprs = (x * (1.5 + ch), (x - 1.0 - ch) / 3)
+        elif shape == "debounced":
+            exprs = (
+                (x > 1.0 + ch).debounce(0.5 + ch).merge_intervals(2.0 + ch),
+                (x <= -1.0 - ch).filter(1.0 + ch),
+            )
         else:
             s = _SHAPES[shape](x)
             exprs = (s > 1.0 + ch, s <= -1.0 - ch)

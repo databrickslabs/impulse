@@ -229,11 +229,12 @@ Configuration for the query engine solver.
 - `measurement_db` (`str, default="MeasurementDB"`): Registered name of the MeasurementDB implementation to use.
 - `measurement_db_config` (`dict, optional`): Keyword arguments for that implementation's config class,
   merged with the ``source`` tables.
-- `enable_pushdown` (`bool, default=False`): Compute supported expression subtrees (currently
-  ``channel.resample(rate)`` on a physical channel) natively in Spark
-  before the pandas UDF, so fewer rows are shipped to it.  A channel is
-  only pushed down when every use of it in a solve batch is.  Meant for
-  downsampling.
+- `enable_pushdown` (`bool, default=False`): Compute supported expression subtrees (``channel.resample(rate)``,
+  comparisons and arithmetic with a number, and ``debounce``,
+  ``merge_intervals`` and ``filter`` of comparisons) natively in Spark before
+  the pandas UDF, so fewer rows are shipped to it; a solve batch of only
+  such comparisons runs without the UDF.  A channel is only pushed down
+  when every use of it in a solve batch is.  Results are unchanged.
 - `pushdown_chunk_rows` (`int, default=500000`): Average number of rows per chunk of a pushed-down channel (a sample
   counts once per pushed-down expression reading it).  A chunk is processed
   as one group: larger chunks need more memory per group.  Must be

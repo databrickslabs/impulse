@@ -235,8 +235,8 @@ class TestAcceptance:
         assert on_source.contract.phases == (Phase.CHANNEL,)
         assert not _accepted(_X.resample(1), on_source, _LONG)
 
-    def test_nothing_runs_after_the_finishing_pass(self):
-        # A step above a comparison would run before the comparison's finishing pass.
+    def test_a_comparison_of_intervals_is_rejected(self):
+        # The comparison reads samples; the one below it emits intervals.
         condition = Classifier(_RULES)(_X > 1)
         above = Pushdown(
             rule=ConditionPushdownRule(),

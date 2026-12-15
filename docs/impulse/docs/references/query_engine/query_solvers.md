@@ -171,7 +171,8 @@ rule-based optimizer finds expression subtrees that Spark can compute natively, 
 **before** the UDF, and ships their (smaller) result instead of the raw rows.
 
 [Pushdown Rules](pushdown_rules.md) lists the subtrees Spark computes today (`resample`,
-comparisons with a number and arithmetic with a number), their limits and the planned rules. The subtree can sit anywhere in
+comparisons and arithmetic with a number, and `debounce`, `merge_intervals` and `filter` of
+comparisons), their limits and the planned rules. The subtree can sit anywhere in
 an expression, inside a `CalculatedChannel`, an aggregation, or an event condition; only the
 pushed-down part runs in Spark.
 
@@ -195,7 +196,8 @@ no rows to what a selection ships to the pandas UDF, e.g. not for `rpm * 2` next
 When every selection of a `solve()` call (in a report: of a solve batch) is a pushed-down
 expression as a whole **and** Spark can produce its result, the result is computed entirely in
 Spark and no pandas UDF runs. Spark produces the results of comparisons (lists of intervals),
-also of resampled and mapped channels; this is the case for lightweight outlier detection, e.g.
+also of resampled and mapped channels and also debounced, merged or filtered; this is the case
+for lightweight outlier detection and limit detection, e.g.
 
 ```python
 rpm = q.channel(channel_name="eng_rpm")
@@ -204,6 +206,7 @@ q.select(
     (rpm < 300).alias("rpm_low"),
     (rpm.resample(1e6) > 4000).alias("rpm_high_1s"),
     ((rpm * 60 / 1000) > 300).alias("rpm_high_k"),
+    (rpm > 5000).debounce(5e5).merge_intervals(2e6).alias("rpm_limit"),
 ).solve(spark, solver=solver)
 ```
 
@@ -212,7 +215,7 @@ or a report whose events are all such comparisons. A selection that is a series,
 `SampleSeries` objects, which only the UDF produces; use a calculated channel (below) to get
 resampled rows without the UDF.
 
-If any selection of the call needs the UDF, e.g. `(rpm > 5000).debounce(1e6)`, `speed.max()` or
+If any selection of the call needs the UDF, e.g. `(rpm > 5000).expand(1e6)`, `speed.max()` or
 `rpm.resample(1e6)`, all of them are evaluated in the UDF as usual; their pushed-down parts still
 run in Spark. Either way the result is identical, including one row per container whose channels
 have data, with an empty list of intervals where a comparison never holds.
