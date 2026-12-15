@@ -109,6 +109,9 @@ def test_channel_search_uses_descriptions(monkeypatch, saved):
     assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Fu_pRailSet"]
     assert found["matches"][0]["description"] == "Rail pressure setpoint out of 2-D table"
 
+    found = tools.search_channels(CTX, tools.SearchArgs(query="prail setpoint"))
+    assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Fu_pRailSet"]
+
     found = tools.search_channels(CTX, tools.SearchArgs(query="pressure"))
     assert [m["channel"]["channel_name"] for m in found["matches"]] == ["Rail_pressure_raw", "Fu_pRailSet", "MAP_Ems"]
     assert found["matches"][0]["description"] == ""

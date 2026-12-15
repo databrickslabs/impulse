@@ -427,8 +427,9 @@ def search_channels(ctx: Context, args: SearchArgs) -> dict:
 
     matches = rows
     if alternatives:
-        # Name matches first, then description-only matches; sorted() is stable.
-        matches = sorted((r for r in rows if found(r["label"]) or found(r["description"])), key=lambda r: not found(r["label"]))
+        # Words may come from the name and the description; name matches first (sorted() is stable).
+        hits = (r for r in rows if found(f"{r['label']} {r['description']}"))
+        matches = sorted(hits, key=lambda r: not found(r["label"]))
     if not matches and alternatives:
         labels = [r["label"] for r in rows]
         close = difflib.get_close_matches(args.query, labels, n=8, cutoff=0.3)

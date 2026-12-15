@@ -1,5 +1,6 @@
 import html
 import io
+import json
 import re
 import threading
 import time
@@ -19,16 +20,15 @@ from server.user import User
 CACHE_SECONDS = 60
 MAX_CHANNELS = 5000
 MAX_DESCRIPTION = 300
+# Distinct descriptions per channel that are compared; recordings usually share one.
+DESCRIPTION_CANDIDATES = 5
 REQUIRED = ("container_metrics", "channel_metrics", "channels")
-# MDF4 comment text: <TX>…</TX> or an empty <TX/>, optionally namespaced (<mdf:TX>). Python and SQL (channels_query)
-# share the pattern, so it uses no backslashes or quotes.
-TX_PATTERN = "<(?:[A-Za-z_]+:)?TX(?:[^>A-Za-z0-9_:/][^>/]*)?(?:/>|>(.*?)</(?:[A-Za-z_]+:)?TX>)"
-_TX = re.compile(TX_PATTERN, re.DOTALL | re.IGNORECASE)
-_MDF_COMMENT = re.compile(r"<(?:[A-Za-z_]+:)?CNcomment\b")
-_XML_START = re.compile(r"\s*<[A-Za-z]")
+# Descriptions are normally plain text. MDF4 XML comments (<CNcomment><TX>…</TX>) are an exception.
+_XML_START = re.compile(r"\s*<[A-Za-z?!]")
+_CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
+_TX = re.compile(r"<(?:\w+:)?TX\b[^>]*?(?:/>|>(.*?)(?:</(?:\w+:)?TX>|\Z))", re.DOTALL | re.IGNORECASE)
+_MDF_COMMENT = re.compile(r"<(?:\w+:)?CNcomment\b", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]*>")
-# Per channel, the recording whose description has the longest TX text, then the longest raw text.
-_DESCRIPTION = f"MAX_BY(x.d, STRUCT(LENGTH(TRIM(REGEXP_EXTRACT(x.d, '(?is){TX_PATTERN}', 1))), LENGTH(x.d), x.d)) AS description"
 
 
 SOLVER_CONFIG_EXAMPLE = """solver_config:
@@ -129,7 +129,7 @@ class DataModel(BaseModel):
     description_key: str | None = Field(
         "description",
         description="Tag key or channel_metrics column holding a channel's description. Shown in the channel list and searched by "
-        "the assistant; MDF4 XML comments are reduced to their text. null: no descriptions.",
+        "the assistant. Normally plain text; MDF4 XML comments are also read. null: no descriptions.",
     )
     time_unit: Literal["ns", "us", "ms", "s"] = Field(
         "us",
@@ -447,7 +447,7 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
         (key, alias, aggregate)
         for key, alias, aggregate in (
             (model.unit_key, "u", "FIRST(x.u, true) AS unit"),
-            (model.description_key, "d", _DESCRIPTION),
+            (model.description_key, "d", f"TO_JSON(SLICE(COLLECT_SET(x.d), 1, {DESCRIPTION_CANDIDATES})) AS descriptions"),
         )
         if key and key not in identity and (tags or key in metric_columns)
     ]
@@ -502,21 +502,27 @@ def shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def description_text(raw: str | None) -> str:
-    """Readable text of a channel description: the TX text of an MDF4 comment (empty for <TX/> or a comment without TX),
-    other XML without its tags, or the raw text."""
-    if not raw:
-        return ""
+def _xml_text(raw: str) -> str:
+    """Text of an XML description: the TX text of an MDF4 comment, else the XML without its tags."""
+    raw = _CDATA.sub(lambda m: html.escape(m.group(1)), raw)
     found = _TX.search(raw)
     if found:
-        text = found.group(1) or ""
-    elif _MDF_COMMENT.search(raw):
-        text = ""
-    elif _XML_START.match(raw):
-        text = _TAG.sub(" ", raw)
-    else:
-        text = raw
-    return shorten(" ".join(html.unescape(text).split()), MAX_DESCRIPTION)
+        return _TAG.sub(" ", found.group(1) or "")
+    return "" if _MDF_COMMENT.search(raw) else _TAG.sub(" ", raw)
+
+
+def description_text(raw: str | None) -> str:
+    """Readable text of a channel description: plain text (the normal case) as is, XML such as an MDF4 comment as its text."""
+    if not raw:
+        return ""
+    text = html.unescape(_xml_text(raw)) if _XML_START.match(raw) else raw
+    return shorten(" ".join(text.split()), MAX_DESCRIPTION)
+
+
+def best_description(candidates: str | None) -> str:
+    """The longest readable text among a channel's distinct raw descriptions (a JSON array from channels_query)."""
+    texts = [description_text(c) for c in json.loads(candidates)] if candidates else []
+    return max(texts, key=lambda t: (len(t), t), default="")
 
 
 def _number(value: str | None) -> float | None:
@@ -534,7 +540,7 @@ def channels(user: User, model: DataModel, source: Source, uuts: list[str], wind
         {
             "channel": {k: r[f"i{i}"] for i, k in enumerate(model.channel_identity)},
             "unit": r.get("unit") or "",
-            "description": description_text(r.get("description")),
+            "description": best_description(r.get("descriptions")),
             "containers": int(r["containers"]),
             "min": _number(r.get("min")),
             "max": _number(r.get("max")),
