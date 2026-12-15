@@ -172,3 +172,28 @@ def test_only_aliased_scenarios_get_the_alias_tables():
     assert "source" not in br.scenario_config("serverless", "limits_pushdown", "cat.sch.")
     assert br.scenario_config("cluster", "limits_aliased", "cat.sch.")["source"]
     assert br.PUSHDOWN_PAIRS["limits_aliased_pushdown"] == "limits_aliased"
+
+
+def test_mapped_limits_with_and_without_pushdown(
+    spark: SparkSession, mapping, mock_workspace_client
+):
+    db, _ = _db(spark, mapping, mock_workspace_client)
+    q = db.query
+    threshold = 2000 / 1e3 * br.MAP_SCALE + br.MAP_OFFSET
+    results = []
+    for pushdown in (False, True):
+        signal = q.channel_with_alias(channel_alias="pwrl_total") * br.MAP_SCALE + br.MAP_OFFSET
+        rows = q.select((signal > threshold).alias("high")).solve(
+            spark, solver=_solver(spark, pushdown)
+        )
+        results.append({r["container_id"]: [list(i) for i in r["high"]] for r in rows.collect()})
+    assert results[0] == results[1]
+    assert results[1] == {1: [[1.0, 2.0], [3.0, 4.0]], 2: [[1.0, 2.0], [3.0, 4.0]]}
+
+
+def test_mapped_scenarios_are_aliased_pushdown_pairs():
+    assert br.LIMITS_SCENARIOS["limits_mapped_pushdown"] == {"aliased": True, "mapped": True}
+    assert br.PUSHDOWN_PAIRS["limits_mapped_pushdown"] == "limits_mapped"
+    assert {"limits_mapped", "limits_mapped_pushdown"} <= br.ALIASED_SCENARIOS
+    assert {"limits_mapped", "limits_mapped_pushdown"} <= br.FRESH_GOLD_SCENARIOS
+    assert br.scenario_config("cluster", "limits_mapped_pushdown", "cat.sch.")["source"]

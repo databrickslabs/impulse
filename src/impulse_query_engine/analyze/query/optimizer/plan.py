@@ -26,13 +26,16 @@ class PushedNode:
     Pickled with the selections, so :attr:`node` and :attr:`selectors` (the selectors
     the rule computes from) are the objects inside them; the UDF finds the node by
     identity.  :attr:`shape` is what the variant's rows are; its codec decodes them
-    (:func:`~.codecs.codec_for`).
+    (:func:`~.codecs.codec_for`).  :attr:`converted` tells whether their values are unit
+    converted already (:attr:`~.pushdown.Pushdown.values_converted`), so decoding does not
+    convert them again.
     """
 
     node: TimeSeriesExpression
     variant: int
     shape: Shape
     selectors: tuple[TimeSeriesSelector, ...]
+    converted: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -154,7 +157,13 @@ class PushdownPlan:
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
                 pushed_nodes.append(
-                    PushedNode(node, variant, pushdown.contract.emits, (pushdown.selector,))
+                    PushedNode(
+                        node,
+                        variant,
+                        pushdown.contract.emits,
+                        (pushdown.selector,),
+                        converted=pushdown.values_converted,
+                    )
                 )
         return PushdownPlan(
             variant_ids=variant_ids,
@@ -220,9 +229,11 @@ class PushdownPlan:
         Returns
         -------
         dict or None
-            ``{variant: {selector_id: [(channel_id, uses_alias), ...]}}``: the
+            ``{variant: {selector_id: [(channel_id, converts), ...]}}``: the
             calculated channels (by output ``channel_id``) whose rows are the
-            given variant's rows of the channel resolved for ``selector_id``.
+            given variant's rows of the channel resolved for ``selector_id``;
+            ``converts`` tells whether the rows still need the alias conversion
+            (an aliased selector whose values Spark has not converted).
             ``None`` unless every selection is a ``CalculatedChannel`` whose
             whole expression is a pushdown whose rows are the channel's rows
             (:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
@@ -244,8 +255,9 @@ class PushdownPlan:
                 return None
             pushdown, variant = hit
             by_selector = targets.setdefault(variant, {})
+            converts = pushdown.selector.uses_alias and not pushdown.values_converted
             by_selector.setdefault(pushdown.selector.selector_id, []).append(
-                (selection.channel_id, pushdown.selector.uses_alias)
+                (selection.channel_id, converts)
             )
         return targets
 

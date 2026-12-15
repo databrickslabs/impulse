@@ -167,6 +167,7 @@ class TimeSeriesCache(SeriesCache):
         series_type=None,
         value_type=SeriesValueType.DOUBLE,
         variant: int = RAW_VARIANT,
+        converted: bool = False,
     ):
         """
         Load a time series blob from the DataFrame.
@@ -180,8 +181,8 @@ class TimeSeriesCache(SeriesCache):
 
         When the underlying *pdf* carries a conversion-factor column (the
         column named by ``col_map["conv"]``) **and** the caller evaluates
-        to a SampleSeries, the values are multiplied by that factor.
-        Direct selectors on the same physical channel always receive raw
+        to a SampleSeries, the values are multiplied by that factor, unless
+        the variant's values are *converted* already. Direct selectors on the same physical channel always receive raw
         values; unit conversion is a property of the alias, not of the channel.
 
         Parameters
@@ -202,6 +203,9 @@ class TimeSeriesCache(SeriesCache):
             string value column, otherwise the numeric one.
         variant : int, optional
             Rows to read: raw (``RAW_VARIANT``, default) or a pushdown's derived rows.
+        converted : bool, optional
+            Whether the variant's values are unit converted already (in Spark);
+            defaults to ``False``.
 
         Returns
         -------
@@ -222,7 +226,7 @@ class TimeSeriesCache(SeriesCache):
                 )
             return PointsInTimeSeries(s[self._ts_col], s[value_col], value_type=value_type)
 
-        return self.to_sample_series(s, uses_alias=uses_alias)
+        return self.to_sample_series(s, uses_alias=uses_alias, converted=converted)
 
     def materialized(self, expression):
         """Serve a pushed-down node from its derived rows.
@@ -255,14 +259,16 @@ class TimeSeriesCache(SeriesCache):
         mid, cid = candidates[self._cid_col].iloc[0], candidates[self._ch_col].iloc[0]
         return (mid, cid, variant) in self._ranges
 
-    def to_sample_series(self, rows: pd.DataFrame, uses_alias: bool = False) -> SampleSeries:
+    def to_sample_series(
+        self, rows: pd.DataFrame, uses_alias: bool = False, converted: bool = False
+    ) -> SampleSeries:
         """Build a :class:`SampleSeries` from channel-data *rows* of one channel.
 
-        Applies the per-channel conversion factor when *uses_alias* is ``True``
-        (see :meth:`load_blob`).
+        Applies the per-channel conversion factor when *uses_alias* is ``True`` and
+        the rows are not *converted* already (see :meth:`load_blob`).
         """
         values = rows[self._val_col]
-        if self._has_conversion and len(rows) > 0 and uses_alias:
+        if self._has_conversion and len(rows) > 0 and uses_alias and not converted:
             factor = rows[self._conv_col].iloc[0]
             if pd.notna(factor):
                 values = values * factor
@@ -1374,14 +1380,14 @@ class DefaultSolver(QuerySolver):
             q = self._union_poi_channel_data(query, q)
 
         container_count = channels_df.select(self.config.container_id_col).distinct().count()
-        plan = self._plan_pushdowns(query, q) if container_count > 0 else None
+        native = _native_result(calculated_channels, solve_selections)
+        plan = None
+        if container_count > 0:
+            plan = self._plan_pushdowns(query, q, lambda p: native(p) is not None)
         channel_data = q
         targets = None
         if plan is not None:
-            if calculated_channels is not None:
-                targets = plan.native_targets(calculated_channels)
-            elif solve_selections is not None:
-                targets = plan.native_selections(solve_selections)
+            targets = native(plan)
             # Raw rows are only read by the UDF, for selectors that are not pushed down.
             include_raw = targets is None and bool(plan.raw_selector_ids)
             channel_data = self._apply_pushdowns(q, channels_df, plan, include_raw)
@@ -1392,12 +1398,18 @@ class DefaultSolver(QuerySolver):
         )
         return q, joined_df, container_count, plan, targets
 
-    def _plan_pushdowns(self, query, channels_q: DataFrame) -> PushdownPlan | None:
-        """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies."""
+    def _plan_pushdowns(self, query, channels_q: DataFrame, native=None) -> PushdownPlan | None:
+        """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies.
+
+        *native* tells whether a plan solves the call without the pandas UDF
+        (:meth:`QueryOptimizer.optimize`).
+        """
         if self.optimizer is None:
             return None
         plan = self.optimizer.optimize(
-            query.selections, PushdownContext.from_schema(channels_q.schema, self.config)
+            query.selections,
+            PushdownContext.from_schema(channels_q.schema, self.config),
+            native=native,
         )
         if plan.is_empty:
             return None
@@ -1419,7 +1431,8 @@ class DefaultSolver(QuerySolver):
         variants of its selectors, computed by their rules (see
         :func:`~impulse_query_engine.analyze.query.optimizer.apply_pushdowns`).
         The result carries a :data:`VARIANT_COL` column and keeps the
-        channel-data columns and types; raw rows are kept only if *include_raw*.
+        channel-data columns and types, except a numeric value column, which ships as
+        double; raw rows are kept only if *include_raw*.
         """
         key = [self.config.container_id_col, self.config.channel_id_col]
         conv = self.config.conversion_factor_col
@@ -1826,3 +1839,12 @@ class DefaultSolver(QuerySolver):
                 "Calculated channels need an integer or long channel_id column, got "
                 f"{dtype.simpleString()}."
             )
+
+
+def _native_result(calculated_channels, solve_selections):
+    """The call's result of a plan computed without the pandas UDF, ``None`` if it needs it."""
+    if calculated_channels is not None:
+        return lambda plan: plan.native_targets(calculated_channels)
+    if solve_selections is not None:
+        return lambda plan: plan.native_selections(solve_selections)
+    return lambda _: None

@@ -24,6 +24,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     VARIANT_COL,
     Classifier,
     LinkContract,
+    MapPushdownRule,
     Phase,
     PushdownContext,
     PushdownPlan,
@@ -394,6 +395,43 @@ class TestIdenticalResults:
         assert {variant for _, variant in rows_on} == {1}
 
 
+class TestRowRule:
+    """A selector never ships rows to the pandas UDF that it ships anyway."""
+
+    @pytest.mark.parametrize(
+        ("make", "variants"),
+        [
+            # One map alone ships the raw row count, computed in Spark.
+            (lambda rpm: [(rpm * 60).alias("rpm_k")], {1}),
+            # The map next to a resample would ship raw count plus more: raw rows, no plan.
+            (lambda rpm: [(rpm * 60).alias("rpm_k"), rpm.resample(RATE).alias("rpm")], {None}),
+            # A map of the shipped resample would ship its rows twice: only the resample.
+            (
+                lambda rpm: [
+                    (rpm.resample(RATE) * 60).alias("rpm_k"),
+                    rpm.resample(RATE).alias("rpm"),
+                ],
+                {1},
+            ),
+            # Under a comparison the map ships the intervals (and presence rows) only.
+            (
+                lambda rpm: [((rpm * 60) > 90_000).alias("high"), rpm.resample(RATE).alias("rpm")],
+                {PRESENCE_VARIANT, 1, 2},
+            ),
+        ],
+    )
+    def test_rows_reaching_the_udf(self, spark, key_value_store_db, udf_rows, make, variants):
+        def selections(q):
+            return make(q.channel(channel_name="Engine RPM"))
+
+        off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
+        _assert_same(on, off)
+        _, rows_on = udf_rows
+        assert {variant for _, variant in rows_on} == variants
+        raw = sum(udf_rows[0].values())
+        assert 0 < sum(rows_on.values()) <= raw
+
+
 class TestCalculatedChannels:
     def test_calculated_channel_with_resample(
         self, spark: SparkSession, key_value_store_db, udf_rows
@@ -402,7 +440,9 @@ class TestCalculatedChannels:
         for enable_pushdown in (False, True):
             q = key_value_store_db.query
             rpm = q.channel(channel_name="Engine RPM")
-            channel = CalculatedChannel(rpm.resample(RATE) * 2, {"channel_name": "rpm_x2"})
+            # A TSAL UDF stays in pandas: the UDF reads the resampled rows.
+            expr = rpm.resample(RATE).apply(lambda series: series * 2)
+            channel = CalculatedChannel(expr, {"channel_name": "rpm_x2"})
             solver = DefaultSolver(spark, config=_kvs_config(), enable_pushdown=enable_pushdown)
             df = q.select(channel).solve_calculated_channels(spark, solver=solver)
             results.append(
@@ -530,6 +570,7 @@ class TestTimeSeriesCacheVariants:
         assert [type(r) for r in QueryOptimizer().rules] == [
             ResamplePushdownRule,
             ConditionPushdownRule,
+            MapPushdownRule,
         ]
 
 

@@ -25,6 +25,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     VARIANTS_COL,
     Classifier,
     ConditionPushdownRule,
+    MapPushdownRule,
     Pushdown,
     ResamplePushdownRule,
     SeriesPipeline,
@@ -352,14 +353,28 @@ def _normalized_plan(df) -> str:
     return text
 
 
-def _limits(spark, channels: int, resampled: bool):
-    """The shipped rows of a high and a low limit per channel, on the channel or its resample."""
-    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule()])
+#: The series a limit compares, by shape; ``maps`` are two maps per channel, no limits.
+_SHAPES = {
+    "channel": lambda x: x,
+    "resampled": lambda x: x.resample(2),
+    "mapped": lambda x: x * 1.8 + 32,
+    "mapped_resampled": lambda x: x.resample(2) * 1.8 + 32,
+    "maps": None,
+}
+
+
+def _limits(spark, channels: int, shape: str):
+    """The shipped rows of a high and a low limit per channel, on a series of *shape*."""
+    classify = Classifier([ResamplePushdownRule(), ConditionPushdownRule(), MapPushdownRule()])
     pushdowns, series = {}, {}
     for ch in range(channels):
         x = TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}")
-        s = x.resample(2) if resampled else x
-        for k, expr in enumerate((s > 1.0 + ch, s <= -1.0 - ch)):
+        if shape == "maps":
+            exprs = (x * (1.5 + ch), (x - 1.0 - ch) / 3)
+        else:
+            s = _SHAPES[shape](x)
+            exprs = (s > 1.0 + ch, s <= -1.0 - ch)
+        for k, expr in enumerate(exprs):
             pushdowns[2 * ch + k + 1] = classify(expr)
             series[(1, ch, 2 * ch + k + 1)] = ([0, 1, 2], [1, 2, 3], [0.0, 1.0, 2.0])
     df, variants = channel_rows(spark, series)
@@ -369,11 +384,11 @@ def _limits(spark, channels: int, resampled: bool):
     )
 
 
-@pytest.mark.parametrize("resampled", [False, True])
-def test_expressions_do_not_grow_with_the_channels(spark, resampled):
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_expressions_do_not_grow_with_the_channels(spark, shape):
     # The pass builds its expressions per template and looks parameters up by id: only
     # literal lists grow with the channels, so the generated code does not.
-    small, large = (_normalized_plan(_limits(spark, n, resampled)) for n in (2, 24))
+    small, large = (_normalized_plan(_limits(spark, n, shape)) for n in (2, 24))
     assert small == large
 
 
@@ -383,12 +398,12 @@ _JIT_LIMIT = 8000
 
 
 @pytest.mark.parametrize("channels", [2, 24])
-@pytest.mark.parametrize("resampled", [False, True])
-def test_generated_methods_stay_below_the_jit_limit(spark, resampled, channels):
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_generated_methods_stay_below_the_jit_limit(spark, shape, channels):
     # Every stage of the pass compiles to methods the JVM JIT-compiles, for any number of
     # channels.  Sizes are read from the plan without adaptive execution, whose plan only
     # shows its stages once it has run.
-    df = _limits(spark, channels, resampled)
+    df = _limits(spark, channels, shape)
     adaptive = spark.conf.get("spark.sql.adaptive.enabled")
     spark.conf.set("spark.sql.adaptive.enabled", "false")
     out = io.StringIO()

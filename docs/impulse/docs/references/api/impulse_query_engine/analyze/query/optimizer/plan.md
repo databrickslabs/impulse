@@ -16,7 +16,9 @@ A pushed-down node as the UDF receives it.
 Pickled with the selections, so `node` and `selectors` (the selectors
 the rule computes from) are the objects inside them; the UDF finds the node by
 identity.  `shape` is what the variant's rows are; its codec decodes them
-(`codec_for`).
+(`codec_for`).  `converted` tells whether their values are unit
+converted already (`values_converted`), so decoding does not
+convert them again.
 
 ## ProducerGroup
 
@@ -168,9 +170,11 @@ Sources of calculated channels that are pushed down as a whole.
 
 **Returns**:
 
-`dict or None`: ``{variant: {selector_id: [(channel_id, uses_alias), ...]}}``: the
+`dict or None`: ``{variant: {selector_id: [(channel_id, converts), ...]}}``: the
 calculated channels (by output ``channel_id``) whose rows are the
-given variant's rows of the channel resolved for ``selector_id``.
+given variant's rows of the channel resolved for ``selector_id``;
+``converts`` tells whether the rows still need the alias conversion
+(an aliased selector whose values Spark has not converted).
 ``None`` unless every selection is a ``CalculatedChannel`` whose
 whole expression is a pushdown whose rows are the channel's rows
 (`channel_rows`) without the finishing pass

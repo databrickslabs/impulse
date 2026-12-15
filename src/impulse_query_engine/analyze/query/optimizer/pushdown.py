@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from pyspark.sql import Column
 
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
+    TimeSeriesOp,
     TimeSeriesSelector,
 )
 
@@ -75,6 +77,38 @@ def real_scalar(value: Any) -> float | None:
         return None
 
 
+def series_and_scalar(
+    node: TimeSeriesExpression, op_names: Mapping[Callable, str]
+) -> tuple[TimeSeriesExpression, str, float, bool] | None:
+    """``(series, op, scalar, scalar_first)`` if *node* applies an operation of *op_names*
+    (operator function to name) to one series and a real scalar (:func:`real_scalar`).
+
+    NaN scalars are one NaN object, so equal operations have equal variant keys.
+    """
+    if (
+        type(node) is not TimeSeriesOp
+        or node.optype != "builtin"
+        or node.kwargs
+        or len(node.args) != 2
+        or not callable(node.operation)
+    ):
+        return None
+    op = op_names.get(node.operation)
+    if op is None:
+        return None
+    first, second = node.args
+    if isinstance(first, TimeSeriesExpression) and not isinstance(second, TimeSeriesExpression):
+        series, other, scalar_first = first, second, False
+    elif isinstance(second, TimeSeriesExpression) and not isinstance(first, TimeSeriesExpression):
+        series, other, scalar_first = second, first, True
+    else:
+        return None
+    scalar = real_scalar(other)
+    if scalar is None:
+        return None
+    return series, op, math.nan if math.isnan(scalar) else scalar, scalar_first
+
+
 def check_name(kind: str, name: str) -> str:
     """Return *name* if it is a valid rule, rule column or run name, else raise.
 
@@ -119,6 +153,11 @@ class PushdownContext:
     def numeric_times(self) -> bool:
         """Whether both time columns have a type of :data:`TIME_TYPES`."""
         return all(isinstance(t, TIME_TYPES) for t in (self.tstart_type, self.tend_type))
+
+    @property
+    def numeric(self) -> bool:
+        """Whether the times and the value have types rules compute on (:data:`VALUE_TYPES`)."""
+        return self.numeric_times and isinstance(self.value_type, VALUE_TYPES)
 
 
 @dataclass(frozen=True, eq=False)
@@ -165,10 +204,39 @@ class Pushdown:
         """Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase)."""
         return Phase.CONTAINER in self.contract.phases
 
+    @cached_property
+    def on_converted_values(self) -> bool:
+        """Whether it computes on converted values: its contract says so, its selector is aliased."""
+        return self.contract.converted and bool(self.selector.uses_alias)
+
+    @cached_property
+    def values_converted(self) -> bool:
+        """Whether its rows carry unit-converted values: it or a link below it converts."""
+        return self.on_converted_values or any(s.values_converted for s in self.sources)
+
+    @cached_property
+    def converts(self) -> bool:
+        """Whether this link applies the conversion factor: no link below it converts."""
+        return self.on_converted_values and not any(s.values_converted for s in self.sources)
+
+    @cached_property
+    def row_source(self) -> Pushdown | None:
+        """The link whose rows it ships, the topmost one not keeping the row count; ``None``
+        when every link keeps it: as many rows as the raw channel."""
+        for link in reversed(self.chain or (self,)):
+            if not link.contract.keeps_row_count:
+                return link
+        return None
+
     @property
     def variant_key(self) -> tuple:
-        """Identity of the derived series, independent of the input channel."""
+        """Identity of the derived series, independent of the input channel.
+
+        A link that converts its values is a series of its own: its key says so.
+        """
         key = (self.rule.name, self.params)
+        if self.on_converted_values:
+            key = (*key, "converted")
         if not self.sources:
             return key
         return (*key, tuple(source.variant_key for source in self.sources))
@@ -184,6 +252,9 @@ class Pushdown:
         data = self.rule.data_params(self)
         structure = tuple((name, value) for name, value in self.params if name not in data)
         key = (self.rule.name, tuple(sorted(data)), structure)
+        # Like the variant key: a link that converts its values builds other expressions.
+        if self.on_converted_values:
+            key = (*key, "converted")
         if not self.sources:
             return key
         return (*key, tuple(source.template for source in self.sources))
@@ -318,15 +389,6 @@ class PushdownRule(abc.ABC):
         """Whether *pushdown* can run on channel data described by *context*."""
         return True
 
-    def needs_factor(self, pushdown: Pushdown) -> bool:
-        """Whether *pushdown* computes on unit-converted values in Spark.
-
-        The pipeline then provides the channel's conversion factor, and
-        :attr:`SeriesContext.converted_value` applies it like the UDF's cache does.
-        Rules returning ``False`` see raw values; the UDF's cache converts.
-        """
-        return False
-
     def data_params(self, pushdown: Pushdown) -> frozenset[str]:
         """Parameters of *pushdown* that its hooks may receive as columns of the row's value.
 
@@ -388,9 +450,9 @@ class PushdownRule(abc.ABC):
         pushdown : Pushdown
             A pushdown with a ``ROW`` phase on a source.
         row : Sample
-            The row's times and value as double.  The value is as the producer emits
-            it, before the alias conversion, which :meth:`StepContext.converted`
-            applies.
+            The row's times and value as double.  The value is as the source emits
+            it; :meth:`StepContext.converted` converts it where this link converts
+            (:attr:`Pushdown.converts`).
         ctx : StepContext
             The conversion factor of the row's channel.
         """
