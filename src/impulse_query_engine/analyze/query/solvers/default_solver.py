@@ -167,6 +167,7 @@ class TimeSeriesCache(SeriesCache):
         series_type=None,
         value_type=SeriesValueType.DOUBLE,
         variant: int = RAW_VARIANT,
+        converted: bool = False,
     ):
         """
         Load a time series blob from the DataFrame.
@@ -180,8 +181,8 @@ class TimeSeriesCache(SeriesCache):
 
         When the underlying *pdf* carries a conversion-factor column (the
         column named by ``col_map["conv"]``) **and** the caller evaluates
-        to a SampleSeries, the values are multiplied by that factor.
-        Direct selectors on the same physical channel always receive raw
+        to a SampleSeries, the values are multiplied by that factor, unless
+        the variant's values are *converted* already. Direct selectors on the same physical channel always receive raw
         values; unit conversion is a property of the alias, not of the channel.
 
         Parameters
@@ -202,6 +203,9 @@ class TimeSeriesCache(SeriesCache):
             string value column, otherwise the numeric one.
         variant : int, optional
             Rows to read: raw (``RAW_VARIANT``, default) or a pushdown's derived rows.
+        converted : bool, optional
+            Whether the variant's values are unit converted already (in Spark);
+            defaults to ``False``.
 
         Returns
         -------
@@ -222,7 +226,7 @@ class TimeSeriesCache(SeriesCache):
                 )
             return PointsInTimeSeries(s[self._ts_col], s[value_col], value_type=value_type)
 
-        return self.to_sample_series(s, uses_alias=uses_alias)
+        return self.to_sample_series(s, uses_alias=uses_alias, converted=converted)
 
     def materialized(self, expression):
         """Serve a pushed-down node from its derived rows.
@@ -255,14 +259,16 @@ class TimeSeriesCache(SeriesCache):
         mid, cid = candidates[self._cid_col].iloc[0], candidates[self._ch_col].iloc[0]
         return (mid, cid, variant) in self._ranges
 
-    def to_sample_series(self, rows: pd.DataFrame, uses_alias: bool = False) -> SampleSeries:
+    def to_sample_series(
+        self, rows: pd.DataFrame, uses_alias: bool = False, converted: bool = False
+    ) -> SampleSeries:
         """Build a :class:`SampleSeries` from channel-data *rows* of one channel.
 
-        Applies the per-channel conversion factor when *uses_alias* is ``True``
-        (see :meth:`load_blob`).
+        Applies the per-channel conversion factor when *uses_alias* is ``True`` and
+        the rows are not *converted* already (see :meth:`load_blob`).
         """
         values = rows[self._val_col]
-        if self._has_conversion and len(rows) > 0 and uses_alias:
+        if self._has_conversion and len(rows) > 0 and uses_alias and not converted:
             factor = rows[self._conv_col].iloc[0]
             if pd.notna(factor):
                 values = values * factor

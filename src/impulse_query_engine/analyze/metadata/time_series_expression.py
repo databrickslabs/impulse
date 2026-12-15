@@ -864,8 +864,8 @@ class TimeSeriesSelector(TimeSeriesExpression, RequiresDeserialization):
             Pushdown variant to load instead of the raw rows (``None``); only
             caches serving pushdowns accept it.
         converted : bool, optional
-            Whether the variant's values are unit converted already, so an aliased
-            selector does not convert them again.
+            Whether the variant's values are unit converted already; passed with
+            *variant*.
 
         Returns
         -------
@@ -884,10 +884,10 @@ class TimeSeriesSelector(TimeSeriesExpression, RequiresDeserialization):
         return cache.load_blob(
             mid,
             cid,
-            uses_alias=self.uses_alias and not converted,
+            uses_alias=self.uses_alias,
             series_type=self._series_type,
             value_type=self._value_type,
-            **({} if variant is None else {"variant": variant}),
+            **({} if variant is None else {"variant": variant, "converted": converted}),
         )
 
     def get_required_tag_exprs(self) -> set[TagExpression]:

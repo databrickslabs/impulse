@@ -111,8 +111,8 @@ string-only op is rejected before Spark runs.
 - `cache` (`SeriesCache`): Cache containing time series data.
 - `variant` (`int, optional`): Pushdown variant to load instead of the raw rows (``None``); only
   caches serving pushdowns accept it.
-- `converted` (`bool, optional`): Whether the variant's values are unit converted already, so an aliased
-  selector does not convert them again.
+- `converted` (`bool, optional`): Whether the variant's values are unit converted already; passed with
+  *variant*.
 
 **Returns**:
 
