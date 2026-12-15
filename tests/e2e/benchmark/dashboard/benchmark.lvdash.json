@@ -1992,6 +1992,12 @@
                       },
                       {
                         "value": "limits_resampled_10hz_pushdown"
+                      },
+                      {
+                        "value": "limits_mapped"
+                      },
+                      {
+                        "value": "limits_mapped_pushdown"
                       }
                     ]
                   }
@@ -2125,6 +2131,14 @@
                       {
                         "value": "limits_resampled_10hz_pushdown",
                         "color": "#F6A6B2"
+                      },
+                      {
+                        "value": "limits_mapped",
+                        "color": "#D45087"
+                      },
+                      {
+                        "value": "limits_mapped_pushdown",
+                        "color": "#2F4B7C"
                       }
                     ]
                   },
@@ -2263,6 +2277,14 @@
                       {
                         "value": "limits_resampled_10hz_pushdown",
                         "color": "#F6A6B2"
+                      },
+                      {
+                        "value": "limits_mapped",
+                        "color": "#D45087"
+                      },
+                      {
+                        "value": "limits_mapped_pushdown",
+                        "color": "#2F4B7C"
                       }
                     ]
                   },
@@ -2401,6 +2423,14 @@
                       {
                         "value": "limits_resampled_10hz_pushdown",
                         "color": "#F6A6B2"
+                      },
+                      {
+                        "value": "limits_mapped",
+                        "color": "#D45087"
+                      },
+                      {
+                        "value": "limits_mapped_pushdown",
+                        "color": "#2F4B7C"
                       }
                     ]
                   },

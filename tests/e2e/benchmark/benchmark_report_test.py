@@ -11,7 +11,13 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 import benchmark_report as br  # noqa: E402
 
-REFERENCES = {"limits_debounced", "limits_resampled", "limits_aliased", "limits_resampled_10hz"}
+REFERENCES = {
+    "limits_debounced",
+    "limits_resampled",
+    "limits_aliased",
+    "limits_resampled_10hz",
+    "limits_mapped",
+}
 
 
 def test_references_are_pushdown_pairs_and_not_gated():

@@ -110,8 +110,10 @@ reads `veh_spd` raw, and that keeps ① in pandas too (condition 3).
 
 ### Available rules
 
-Today Spark computes `resample(...)` and comparisons with a number such as `veh_spd > 0`; until a
-rule covers a subtree, it is evaluated in stage 5 as before. [Pushdown Rules](pushdown_rules.md)
+Today Spark computes `resample(...)`, comparisons with a number such as `veh_spd > 0`, and
+arithmetic with a number such as `veh_spd * 3.6`; until a rule covers a subtree, it is evaluated in
+stage 5 as before. A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
+e.g. not `veh_spd * 3.6` next to `veh_spd > 0`. [Pushdown Rules](pushdown_rules.md)
 describes each rule, its limits and the planned rules.
 
 ## 5. Evaluate per container (pandas UDF)

@@ -60,6 +60,9 @@ hooks chunk by chunk, ``CONTAINER`` the finishing hooks.
 - `keeps_order` (`bool`): Whether its rows keep the series order, chunk by chunk.
 - `may_emit_nothing` (`bool`): Whether a series with samples may emit no rows; its channel then ships a
   presence row.
+- `keeps_row_count` (`bool`): Whether it emits exactly one row per row it reads (e.g. a scalar map).
+- `converted` (`bool`): Whether it computes on unit-converted values, as an aliased selector loads them; a
+  direct selector's values are its raw values.
 
 #### letters
 

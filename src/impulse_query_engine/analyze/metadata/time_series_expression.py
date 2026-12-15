@@ -841,7 +841,7 @@ class TimeSeriesSelector(TimeSeriesExpression, RequiresDeserialization):
         return SampleSeries.deserialize(d)
 
     def build(
-        self, cache: SeriesCache, variant: int | None = None
+        self, cache: SeriesCache, variant: int | None = None, converted: bool = False
     ) -> SampleSeries | PointsInTimeSeries:
         """
         Instantiate the selected series from cache data.
@@ -863,6 +863,9 @@ class TimeSeriesSelector(TimeSeriesExpression, RequiresDeserialization):
         variant : int, optional
             Pushdown variant to load instead of the raw rows (``None``); only
             caches serving pushdowns accept it.
+        converted : bool, optional
+            Whether the variant's values are unit converted already; passed with
+            *variant*.
 
         Returns
         -------
@@ -884,7 +887,7 @@ class TimeSeriesSelector(TimeSeriesExpression, RequiresDeserialization):
             uses_alias=self.uses_alias,
             series_type=self._series_type,
             value_type=self._value_type,
-            **({} if variant is None else {"variant": variant}),
+            **({} if variant is None else {"variant": variant, "converted": converted}),
         )
 
     def get_required_tag_exprs(self) -> set[TagExpression]:

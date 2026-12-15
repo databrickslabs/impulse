@@ -99,9 +99,9 @@ resources:
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
-        # The pandas references of the debounced, resampled and aliased limits, only when needed
-        # (`references`; usually nothing), after all other run tasks: alongside them they would
-        # change the capacity those share.
+        # The pandas references of the debounced, resampled, aliased and mapped limits, only when
+        # needed (`references`; usually nothing), after all other run tasks: alongside them they
+        # would change the capacity those share.
         - task_key: run_references
           environment_key: bench_env_references
           disable_auto_optimization: true

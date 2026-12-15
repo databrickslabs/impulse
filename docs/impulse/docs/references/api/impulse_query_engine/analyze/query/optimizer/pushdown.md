@@ -47,6 +47,19 @@ def real_scalar(value: Any) -> float | None
 Accepts integers and floats (Python or numpy, up to double precision); booleans are not
 numbers here.
 
+#### series\_and\_scalar
+
+```python
+def series_and_scalar(
+    node: TimeSeriesExpression, op_names: Mapping[Callable, str]
+) -> tuple[TimeSeriesExpression, str, float, bool] | None
+```
+
+``(series, op, scalar, scalar_first)`` if *node* applies an operation of *op_names*
+(operator function to name) to one series and a real scalar (`real_scalar`).
+
+NaN scalars are one NaN object, so equal operations have equal variant keys.
+
 #### check\_name
 
 ```python
@@ -87,6 +100,14 @@ def numeric_times() -> bool
 ```
 
 Whether both time columns have a type of `TIME_TYPES`.
+
+#### numeric
+
+```python
+def numeric() -> bool
+```
+
+Whether the times and the value have types rules compute on (`VALUE_TYPES`).
 
 ## Pushdown
 
@@ -130,6 +151,39 @@ def finishes() -> bool
 
 Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase).
 
+#### on\_converted\_values
+
+```python
+def on_converted_values() -> bool
+```
+
+Whether it computes on converted values: its contract says so, its selector is aliased.
+
+#### values\_converted
+
+```python
+def values_converted() -> bool
+```
+
+Whether its rows carry unit-converted values: it or a link below it converts.
+
+#### converts
+
+```python
+def converts() -> bool
+```
+
+Whether this link applies the conversion factor: no link below it converts.
+
+#### row\_source
+
+```python
+def row_source() -> Pushdown | None
+```
+
+The link whose rows it ships, the topmost one not keeping the row count; ``None``
+when every link keeps it: as many rows as the raw channel.
+
 #### variant\_key
 
 ```python
@@ -137,6 +191,8 @@ def variant_key() -> tuple
 ```
 
 Identity of the derived series, independent of the input channel.
+
+A link that converts its values is a series of its own: its key says so.
 
 #### template
 
@@ -285,18 +341,6 @@ def supports(pushdown: Pushdown, context: PushdownContext) -> bool
 
 Whether *pushdown* can run on channel data described by *context*.
 
-#### needs\_factor
-
-```python
-def needs_factor(pushdown: Pushdown) -> bool
-```
-
-Whether *pushdown* computes on unit-converted values in Spark.
-
-The pipeline then provides the channel's conversion factor, and
-`SeriesContext.converted_value` applies it like the UDF's cache does.
-Rules returning ``False`` see raw values; the UDF's cache converts.
-
 #### data\_params
 
 ```python
@@ -389,9 +433,9 @@ Whether the step of *pushdown* keeps a derived *row* of its source.
 **Arguments**:
 
 - `pushdown` (`Pushdown`): A pushdown with a ``ROW`` phase on a source.
-- `row` (`Sample`): The row's times and value as double.  The value is as the producer emits
-  it, before the alias conversion, which `StepContext.converted`
-  applies.
+- `row` (`Sample`): The row's times and value as double.  The value is as the source emits
+  it; `StepContext.converted` converts it where this link converts
+  (`Pushdown.converts`).
 - `ctx` (`StepContext`): The conversion factor of the row's channel.
 
 #### step\_row

@@ -259,17 +259,32 @@ def oracle_histogram(spark, source, containers, name, bins):
     )
 
 
-def limit_conditions(signals, aliases=None):
-    """(event name, channel, op, threshold, factor) of `build_limits_report`'s raw limits; with
-    `aliases` (`signal_aliases`), in the target units: the channel's values times `factor`."""
+def limit_conditions(signals, aliases=None, mapped=False):
+    """(event name, channel, op, threshold, factor, scale, offset) of `build_limits_report`'s raw
+    limits; with `aliases` (`signal_aliases`), in the target units: the channel's values times
+    `factor`; if `mapped`, then times `scale` plus `offset` (`MAP_SCALE`, `MAP_OFFSET`)."""
+    scale, offset = (
+        (benchmark_report.MAP_SCALE, benchmark_report.MAP_OFFSET) if mapped else (None, None)
+    )
     conditions = []
     for i, s in enumerate(limit_signals(signals)):
         factor = aliases[s["name"]][1] if aliases else None
         for side, op, threshold in [("high", ">", s["p90"]), ("low", "<", s["p10"])]:
-            threshold = benchmark_report._round(
-                threshold if factor is None else threshold * factor
+            if factor is not None:
+                threshold = threshold * factor
+            if mapped:
+                threshold = threshold * scale + offset
+            conditions.append(
+                (
+                    f"limit_{i:02d}_{side}",
+                    s["name"],
+                    op,
+                    benchmark_report._round(threshold),
+                    factor,
+                    None if scale is None else float(scale),
+                    None if offset is None else float(offset),
+                )
             )
-            conditions.append((f"limit_{i:02d}_{side}", s["name"], op, threshold, factor))
     return conditions
 
 
@@ -278,7 +293,8 @@ def oracle_intervals(spark, source, containers, conditions):
     overlap, without empty intervals."""
     conds = spark.createDataFrame(
         conditions,
-        "event_name string, channel_name string, op string, threshold double, factor double",
+        "event_name string, channel_name string, op string, threshold double, factor double, "
+        "scale double, offset double",
     )
     names = sorted({c[1] for c in conditions})
     holds = F.when(F.col("op") == ">", F.col("value") > F.col("threshold")).otherwise(
@@ -288,10 +304,15 @@ def oracle_intervals(spark, source, containers, conditions):
     converted = F.when(F.col("factor").isNull(), F.col("value")).otherwise(
         F.col("value") * F.col("factor")
     )
+    # Then mapped like `build_limits_report(mapped=True)`, in the same order of operations.
+    mapped = F.when(F.col("scale").isNull(), F.col("value")).otherwise(
+        F.col("value") * F.col("scale") + F.col("offset")
+    )
     selected = (
         raw_rows(spark, source, containers, names)
         .join(conds, "channel_name")
         .withColumn("value", converted)
+        .withColumn("value", mapped)
         .where(_valid() & holds)
     )
     series = Window.partitionBy("container_id", "event_name").orderBy("tstart", "tend")

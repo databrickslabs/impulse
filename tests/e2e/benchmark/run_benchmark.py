@@ -10,11 +10,11 @@
 # MAGIC - `run_pushdown`: `full_pushdown`, the `full` report with Spark pushdown.
 # MAGIC - `run_limits`: `limits`, limit detection without pushdown.
 # MAGIC - `run_limits_pushdown`: `limits_pushdown`, `limits_debounced_pushdown`,
-# MAGIC   `limits_resampled_pushdown`, `limits_aliased_pushdown` and
-# MAGIC   `limits_resampled_10hz_pushdown`, with pushdown.
-# MAGIC - `run_references`: `limits_debounced`, `limits_resampled`, `limits_aliased` and
-# MAGIC   `limits_resampled_10hz`, the pandas references of those, only when needed
-# MAGIC   (`references_to_run`, job parameter `references`).
+# MAGIC   `limits_resampled_pushdown`, `limits_aliased_pushdown`, `limits_resampled_10hz_pushdown`
+# MAGIC   and `limits_mapped_pushdown`, with pushdown.
+# MAGIC - `run_references`: `limits_debounced`, `limits_resampled`, `limits_aliased`,
+# MAGIC   `limits_resampled_10hz` and `limits_mapped`, the pandas references of those, only when
+# MAGIC   needed (`references_to_run`, job parameter `references`).
 # MAGIC
 # MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
 # MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.

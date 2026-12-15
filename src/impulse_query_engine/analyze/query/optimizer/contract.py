@@ -53,6 +53,11 @@ class LinkContract:
     may_emit_nothing : bool
         Whether a series with samples may emit no rows; its channel then ships a
         presence row.
+    keeps_row_count : bool
+        Whether it emits exactly one row per row it reads (e.g. a scalar map).
+    converted : bool
+        Whether it computes on unit-converted values, as an aliased selector loads them; a
+        direct selector's values are its raw values.
     """
 
     phases: tuple[Phase, ...]
@@ -60,6 +65,8 @@ class LinkContract:
     emits: Shape = Shape.SAMPLES
     keeps_order: bool = False
     may_emit_nothing: bool = False
+    keeps_row_count: bool = False
+    converted: bool = False
 
     def __post_init__(self):
         ranks = [_ORDER[phase] for phase in self.phases]
@@ -71,6 +78,8 @@ class LinkContract:
                 raise ValueError("a link runs its sample hooks in one of CHANNEL and CHUNK")
             if Phase.CONTAINER not in self.phases:
                 raise ValueError("a link with a CHUNK phase needs a CONTAINER phase")
+        if self.keeps_row_count and (self.may_emit_nothing or self.emits is not self.reads):
+            raise ValueError("a link that keeps the row count emits one row of its shape per row")
 
     @property
     def letters(self) -> str:
