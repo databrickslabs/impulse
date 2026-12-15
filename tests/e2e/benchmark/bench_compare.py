@@ -8,7 +8,8 @@
 # MAGIC above the baseline, whichever is larger, is noise, not a regression. Warns when gold
 # MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
-# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression. Reports the plan
+# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression of both; a pair
+# MAGIC whose other half failed or didn't run doesn't join a baseline either. Reports the plan
 # MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
 # MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
 # MAGIC facts that differ from the baseline's.
@@ -204,9 +205,12 @@ if full and delta and full.fingerprint is not None and delta.fingerprint is not 
 for name, reference in PUSHDOWN_PAIRS.items():
     pushdown, plain = current.get(name), current.get(reference)
     if not (plain and pushdown and plain.status == "success" and pushdown.status == "success"):
+        # Unverified gold tables: neither half joins a baseline.
+        regressed.update({name, reference})
         continue
+    failure = None
     if plain.fingerprint is None or pushdown.fingerprint is None:
-        regress(name, f"{name}: no fingerprint to compare with {reference}'s")
+        failure = f"{name}: no fingerprint to compare with {reference}'s"
     else:
         diff = fingerprint_diff(
             pushdown.fingerprint, plain.fingerprint, rtol=PUSHDOWN_RTOL, exact_hashes=True
@@ -215,15 +219,19 @@ for name, reference in PUSHDOWN_PAIRS.items():
             k.removesuffix(".rows_hash") for k in plain.fingerprint if k.endswith(".rows_hash")
         )
         if diff:
-            regress(name, f"{name}: gold tables differ from {reference}'s: {diff[:10]}")
+            failure = f"{name}: gold tables differ from {reference}'s: {diff[:10]}"
         elif not hashed:
-            regress(name, f"{name}: no rows_hash to compare with {reference}'s")
+            failure = f"{name}: no rows_hash to compare with {reference}'s"
         else:
             lines += [
                 "",
                 f"✅ `{name}`: gold tables bit-identical to `{reference}`'s "
                 f"({', '.join(hashed)}); the others' sums within {PUSHDOWN_RTOL:g}.",
             ]
+    if failure:
+        # Either half may be wrong.
+        regress(name, failure)
+        regressed.add(reference)
     changes = [
         f"`{m}` {(pushdown[m] - plain[m]) / plain[m]:+.1%}"
         for m in GATED
