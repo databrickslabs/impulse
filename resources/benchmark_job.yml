@@ -26,10 +26,15 @@ resources:
         # "true" writes the raw plans behind the plan facts to the volume
         # <catalog>.<bench_results_schema>.plan_captures, for inspection.
         - {name: plan_capture, default: "false"}
+        # When the pandas references of `run_references` run: "auto" only without a stored one (of
+        # the latest verified run on baseline_ref, same version and compute), "always" every run.
+        - {name: references, default: auto}
 
       # A fixed-size cluster, so that runs are comparable: no autoscaling, on-demand nodes only (no
-      # spot losses during a measurement), no Photon. Each run task has its own identical cluster,
-      # so parallel tasks don't disturb each other; the other tasks share the first.
+      # spot losses during a measurement), no Photon. The run tasks run in 4 lanes, one per
+      # identical cluster, so that parallel tasks don't disturb each other: no more clusters than
+      # that (the workspace's subnet runs out of addresses). Each half of a pushdown pair runs on a
+      # cluster that ran a task before. The other tasks share the first cluster.
       job_clusters:
         - job_cluster_key: bench_cluster
           new_cluster: &bench_cluster
@@ -103,20 +108,27 @@ resources:
           depends_on: [{task_key: setup}]
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
-        # limits, limits_debounced, limits_resampled, limits_aliased: limit detection without and
-        # with Spark pushdown. Each on the cluster of a shorter task, after it: no more clusters than tasks
-        # in parallel (the workspace's subnet runs out of addresses), and all pairs' halves on a
-        # cluster that ran one task before. Also after that task failed, so that the limits are
-        # measured.
+        # The tasks below each follow a shorter task on its cluster, also after it failed.
+        # limits: limit detection without pushdown.
         - task_key: run_limits
-          job_cluster_key: bench_cluster_udfs
-          depends_on: [{task_key: run_udfs}]
+          job_cluster_key: bench_cluster
+          depends_on: [{task_key: run}]
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
+        # limits, limits_debounced, limits_resampled, limits_aliased, limits_resampled_10hz with
+        # Spark pushdown.
         - task_key: run_limits_pushdown
           job_cluster_key: bench_cluster_pushdown
           depends_on: [{task_key: run_pushdown}]
+          run_if: ALL_DONE
+          notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
+
+        # The pandas references of the debounced, resampled and aliased limits, only when needed
+        # (`references`); usually nothing.
+        - task_key: run_references
+          job_cluster_key: bench_cluster_udfs
+          depends_on: [{task_key: run_udfs}]
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
@@ -130,6 +142,7 @@ resources:
             - {task_key: run_pushdown}
             - {task_key: run_limits}
             - {task_key: run_limits_pushdown}
+            - {task_key: run_references}
           # Also reports a failed run.
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/bench_compare.py, base_parameters: *params}

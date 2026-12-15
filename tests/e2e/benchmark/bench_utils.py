@@ -6,12 +6,17 @@ import sys
 from importlib.metadata import version
 
 from databricks.sdk.runtime import dbutils
+from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
 # The e2e helpers are one folder up.
 sys.path.append(os.path.abspath(".."))
 from benchmark_metrics import METRICS, cluster_spec, is_serverless  # noqa: E402
-from benchmark_report import BENCHMARK_VERSION, MEASUREMENT_DIMENSIONS  # noqa: E402
+from benchmark_report import (  # noqa: E402
+    BENCHMARK_VERSION,
+    MEASUREMENT_DIMENSIONS,
+    REFERENCE_MODES,
+)
 from e2e_utils import config, spark  # noqa: E402
 
 import fingerprints  # noqa: E402
@@ -37,6 +42,7 @@ PARAMS = [
     "task_key",
     "scenarios",
     "plan_capture",
+    "references",
 ]
 
 RESULTS_SCHEMA = T.StructType(
@@ -88,6 +94,10 @@ class Params:
         # Writes the raw plans of the plan facts to `plan_captures`, for inspection.
         self.plan_capture = self.plan_capture.strip().lower() == "true"
         self.plan_captures = f"/Volumes/{self.catalog}/{self.results_schema}/plan_captures"
+        # When the pandas references run (`references_to_run`).
+        self.references = self.references.strip().lower() or "auto"
+        if self.references not in REFERENCE_MODES:
+            raise ValueError(f"references must be one of {sorted(REFERENCE_MODES)}")
 
     def selected(self, scenarios):
         """`scenarios` without those the `scenarios` parameter leaves out."""
@@ -150,6 +160,23 @@ def run_info(p):
         "compute": compute(p),
         "config_overrides": json.dumps(p.overrides, sort_keys=True),
     }
+
+
+def verified_rows(p, info, exclude_job_run_id=None):
+    """Verified `baseline_ref` rows of `info`'s version and compute, newest first."""
+    results = spark.read.table(p.results)
+    rows = results.where(
+        (F.col("status") == "success")
+        # Rows from before `regressed`: their run's verdict.
+        & ~F.coalesce(F.col("regressed"), ~F.col("gate_passed"))
+        & (F.col("git_ref") == p.baseline_ref)
+        & (F.col("benchmark_version") == info["benchmark_version"])
+        & (F.col("compute") == info["compute"])
+        & (F.col("config_overrides") == "{}")
+    )
+    if exclude_job_run_id is not None:
+        rows = rows.where(F.col("job_run_id") != exclude_job_run_id)
+    return rows.orderBy(F.col("ts").desc())
 
 
 def fingerprint(p):

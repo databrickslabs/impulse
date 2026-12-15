@@ -8,11 +8,13 @@
 # MAGIC - `run_wide`: `wide_report`, the wide report.
 # MAGIC - `run_udfs`: `python_udfs`, the report of Python extensions.
 # MAGIC - `run_pushdown`: `full_pushdown`, the `full` report with Spark pushdown.
-# MAGIC - `run_limits`: `limits`, `limits_debounced`, `limits_resampled`, `limits_aliased` and
-# MAGIC   `limits_resampled_10hz`, limit detection without pushdown.
+# MAGIC - `run_limits`: `limits`, limit detection without pushdown.
 # MAGIC - `run_limits_pushdown`: `limits_pushdown`, `limits_debounced_pushdown`,
 # MAGIC   `limits_resampled_pushdown`, `limits_aliased_pushdown` and
 # MAGIC   `limits_resampled_10hz_pushdown`, with pushdown.
+# MAGIC - `run_references`: `limits_debounced`, `limits_resampled`, `limits_aliased` and
+# MAGIC   `limits_resampled_10hz`, the pandas references of those, only when needed
+# MAGIC   (`references_to_run`, job parameter `references`).
 # MAGIC
 # MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
 # MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.
@@ -35,7 +37,16 @@ import functools
 import json
 
 import benchmark_udfs
-from bench_utils import RESULTS_SCHEMA, fingerprint, params, report_config, run_info, spark
+import pyspark.sql.functions as F
+from bench_utils import (
+    RESULTS_SCHEMA,
+    fingerprint,
+    params,
+    report_config,
+    run_info,
+    spark,
+    verified_rows,
+)
 from benchmark_metrics import Measurement, PlanOptions, compute_kind
 from benchmark_report import (
     DELTA_CONTAINERS,
@@ -44,6 +55,7 @@ from benchmark_report import (
     LIMITS_SCENARIOS,
     PLAN_SCENARIOS,
     PUSHDOWN_PAIRS,
+    REFERENCE_SCENARIOS,
     broken_invariants,
     SCENARIO_FILTERS,
     TASKS,
@@ -51,6 +63,7 @@ from benchmark_report import (
     build_report,
     build_udf_report,
     build_wide_report,
+    references_to_run,
     scenario_config as scenario_settings,
     signal_aliases,
     wide_signal_stats,
@@ -67,6 +80,19 @@ p = params()
 task_run_id = dbutils.widgets.get("task_run_id")
 suffix, scenarios = TASKS[p.task_key]
 scenarios = p.selected(scenarios)
+# Pandas references only when needed; `compare` uses their stored rows otherwise.
+if references := set(scenarios) & REFERENCE_SCENARIOS:
+    stored = {
+        r.scenario
+        for r in verified_rows(p, run_info(p))
+        .where(F.col("scenario").isin(*references))
+        .select("scenario")
+        .distinct()
+        .collect()
+    }
+    selected = references_to_run(p.references, p.scenarios, stored, bool(p.overrides))
+    print(f"references: {sorted(selected)} run, {sorted(references - selected)} stored")
+    scenarios = [s for s in scenarios if s not in REFERENCE_SCENARIOS or s in selected]
 p.schema += suffix
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {p.catalog}.{p.schema}")
 scenario_filters = SCENARIO_FILTERS[compute_kind()]
