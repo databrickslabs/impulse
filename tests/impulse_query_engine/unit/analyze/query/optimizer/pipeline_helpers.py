@@ -1,5 +1,6 @@
 """Helpers for pushdown pipeline tests: a runner and test-only rules."""
 
+import operator
 from collections.abc import Callable
 
 import numpy as np
@@ -20,7 +21,11 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownPlan,
     PushdownRule,
     SeriesContext,
+    StepContext,
+    LinkContract,
+    Phase,
     apply_pushdowns,
+    series_input,
 )
 from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 from impulse_query_engine.model.series.sample_series import SampleSeries
@@ -28,11 +33,14 @@ from impulse_query_engine.model.series.sample_series import SampleSeries
 CONFIG = SolverConfig()
 
 
-def channel_rows(spark, series_by_key, time_type=T.LongType()) -> tuple[DataFrame, DataFrame]:
+def channel_rows(
+    spark, series_by_key, time_type=T.LongType(), value_type=T.DoubleType()
+) -> tuple[DataFrame, DataFrame]:
     """Channel data and the variants of each channel, as ``apply_pushdowns`` takes them.
 
     *series_by_key* maps ``(cid, ch, variant)`` to ``(tstarts, tends, values)``; all
-    variants of a channel have the same samples, as in a solve.
+    variants of a channel have the same samples, as in a solve.  Times and values keep
+    their exact Python values for integral column types.
     """
     by_channel: dict[tuple, tuple] = {}
     for (cid, ch, vid), samples in series_by_key.items():
@@ -45,16 +53,17 @@ def channel_rows(spark, series_by_key, time_type=T.LongType()) -> tuple[DataFram
             T.StructField("channel_id", T.LongType()),
             T.StructField("tstart", time_type),
             T.StructField("tend", time_type),
-            T.StructField("value", T.DoubleType()),
+            T.StructField("value", value_type),
         ]
     )
-    cast = int if isinstance(time_type, T.IntegralType) else float
 
-    def to_time(t):
-        return None if t is None else cast(t)
+    def typed(x, spark_type):
+        if x is None:
+            return None
+        return int(x) if isinstance(spark_type, T.IntegralType) else float(x)
 
     rows = [
-        (cid, ch, to_time(ts), to_time(te), None if v is None else float(v))
+        (cid, ch, typed(ts, time_type), typed(te, time_type), typed(v, value_type))
         for (cid, ch), ((tstarts, tends, values), _) in by_channel.items()
         for ts, te, v in zip(tstarts, tends, values, strict=True)
     ]
@@ -146,14 +155,13 @@ def _selector_op(node, operand, operation: str) -> TimeSeriesSelector | None:
 
 
 class _SampleRows:
-    """Test-only rules' results: the derived rows of their one selector, as samples."""
+    """Test-only rules' contract: samples to samples, in series order."""
 
-    def decode(self, pushed, cache):
-        (selector,) = pushed.selectors
-        return selector.build(cache, variant=pushed.variant)
+    #: The phases of the rule's pushdowns.
+    phases: tuple[Phase, ...] = (Phase.CHANNEL,)
 
-    def emits_result_rows(self, pushdown):
-        return True
+    def contract(self, pushdown):
+        return LinkContract(self.phases, keeps_order=True)
 
 
 class DiffRule(_SampleRows, PushdownRule):
@@ -178,13 +186,87 @@ class OffsetRule(_SampleRows, PushdownRule):
     """Test-only per-sample rule adding its ``offset`` parameter to every value."""
 
     name = "offset"
-    ordered = False
+    phases = (Phase.ROW,)
 
     def match(self, node, operand):
         return None
 
     def emit(self, ctx: SeriesContext) -> Column:
         return F.array(ctx.element(value=ctx.value + ctx.param("offset")))
+
+
+class ScaleRule(_SampleRows, PushdownRule):
+    """Test-only row-local ``x * factor`` on a pushed ``x`` whose rows are its samples.
+
+    Only a step (:meth:`PushdownRule.step_row`): it never reads a channel's samples itself.
+    """
+
+    name = "scale"
+    phases = (Phase.ROW,)
+
+    def match(self, node, operand):
+        if (
+            type(node) is not TimeSeriesOp
+            or node.optype != "builtin"
+            or node.operation is not operator.mul
+            or len(node.args) != 2
+            or node.kwargs
+        ):
+            return None
+        series, factor = node.args
+        source = series_input(operand(series))
+        # A step only: it computes on a source's rows, never on a channel's samples.
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+            return None
+        if source is None or not source.sources:
+            return None
+        return self.pushdown(source.sources[0], float(factor))
+
+    def step_row(self, pushdown, row, ctx: StepContext) -> Column:
+        # Times left out keep the row's own.
+        return ctx.element(value=row.value * F.lit(dict(pushdown.params)["factor"]))
+
+    def emit(self, ctx: SeriesContext) -> Column:
+        raise AssertionError("scale only runs as a step")
+
+    def pushdown(self, source: Pushdown, factor: float) -> Pushdown:
+        return Pushdown(
+            rule=self,
+            selector=source.selector,
+            params=(("factor", factor),),
+            consumed=source.consumed,
+            sources=(source,),
+        )
+
+
+class StepRule(_SampleRows, PushdownRule):
+    """Test-only step with the given hooks: ``keep(row)`` and ``row(row, ctx)``."""
+
+    match = OffsetRule.match
+    phases = (Phase.ROW,)
+
+    def __init__(self, name: str, keep=None, row=None):
+        self.name = name
+        self._keep = keep
+        self._row = row
+
+    def step_keep(self, pushdown, row, ctx: StepContext) -> Column:
+        return F.lit(True) if self._keep is None else self._keep(row)
+
+    def step_row(self, pushdown, row, ctx: StepContext) -> Column:
+        return ctx.element(value=row.value) if self._row is None else self._row(row, ctx)
+
+    def emit(self, ctx: SeriesContext) -> Column:
+        raise AssertionError(f"{self.name} only runs as a step")
+
+    def pushdown(self, source: Pushdown) -> Pushdown:
+        return Pushdown(
+            rule=self,
+            selector=source.selector,
+            params=(),
+            consumed=source.consumed,
+            sources=(source,),
+        )
 
 
 class ProbeRule(_SampleRows, PushdownRule):

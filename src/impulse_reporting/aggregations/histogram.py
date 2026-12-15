@@ -482,6 +482,12 @@ class HistogramCustomWeights(Histogram):
 
 
 class HistogramDistance(HistogramCustomWeights):
+    """Class representing a histogram weighted by distance in a report.
+
+    The weights are the differences of consecutive ``weights_expr`` values (the ``diff``
+    math function), typically representing distance.
+    """
+
     def __init__(
         self,
         name,
@@ -495,6 +501,32 @@ class HistogramDistance(HistogramCustomWeights):
         values_unit=None,
         bins_unit=None,
     ):
+        """
+        Initialize a HistogramDistance object.
+
+        Parameters
+        ----------
+        name : str
+            Name of the distance histogram aggregation.
+        base_expr : TimeSeriesExpression
+            Base time series expression to compute the histogram from.
+        weights_expr : TimeSeriesExpression
+            Time series expression whose consecutive differences are the weights.
+        bins : list of float
+            List of bin edges for the histogram.
+        event : Event, optional
+            Optional event to filter the base expression.
+        desc : str, optional
+            Description of the histogram.
+        channel_name : str, optional
+            Name of the signal associated with the histogram.
+        weights_channel_name : str, optional
+            Name of the weights signal associated with the histogram.
+        values_unit : str, optional
+            Unit of the histogram values.
+        bins_unit : str, optional
+            Unit of the histogram bins.
+        """
         agg_type = "histogram_distance"
         math_fct_for_weights = "diff"
         channel_interp_kind = "previous"

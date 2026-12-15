@@ -9,7 +9,7 @@ router = APIRouter(prefix="/api/reports/{name}")
 
 def _generated(user: User, name: str):
     spec = store.get(user, name)
-    model = datamodel.load(user)
+    model = datamodel.load()
     source = datamodel.resolve(user, model, spec.source.catalog, spec.source.schema_)
     return spec, codegen.generate(spec, source, model)
 
@@ -53,4 +53,4 @@ def cancel(name: ReportName, run_id: int, user: User = Depends(current_user)) ->
 
 @router.get("/results")
 def report_results(name: ReportName, user: User = Depends(current_user)) -> dict:
-    return results.results(user, store.get(user, name), datamodel.load(user))
+    return results.results(user, store.get(user, name), datamodel.load())

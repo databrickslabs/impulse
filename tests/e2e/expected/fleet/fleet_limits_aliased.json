@@ -1,0 +1,15 @@
+{
+ "channel_mapping_resolution_dimension.count": 480.0,
+ "channel_mapping_resolution_dimension.priority": 480.0,
+ "channel_mapping_resolution_dimension.rows_hash": 293444172046950.0,
+ "event_dimension.count": 120.0,
+ "event_dimension.rows_hash": 700527261398153.0,
+ "event_instance_fact.count": 56582.0,
+ "event_instance_fact.end_ts": 1.003769714704312e+20,
+ "event_instance_fact.rows_hash": 4437738609700262.0,
+ "event_instance_fact.start_ts": 1.0037697131346385e+20,
+ "measurement_dimension.count": 8.0,
+ "measurement_dimension.rows_hash": 2242800896196827.0,
+ "measurement_dimension.start_ts": 1.4192064e+16,
+ "measurement_dimension.stop_ts": 1.4192071075779996e+16
+}

@@ -35,6 +35,8 @@ CHANNEL_METRICS_TABLE = "channel_metrics"
 CHANNEL_TAGS_TABLE = "channel_tags"
 CONTAINER_METRICS_TABLE = "container_metrics"
 CONTAINER_TAGS_TABLE = "container_tags"
+CHANNEL_MAPPING_TABLE = "channel_mapping"
+UNIT_CONVERSION_TABLE = "unit_conversion"
 
 SILVER_TABLES = (
     CHANNELS_TABLE,
@@ -44,9 +46,12 @@ SILVER_TABLES = (
     CONTAINER_TAGS_TABLE,
 )
 
+# Dataset-level silver tables, rewritten as a whole by every run (no containers).
+MAPPING_TABLES = (CHANNEL_MAPPING_TABLE, UNIT_CONVERSION_TABLE)
+
 # Tables owned by this bundle; only these are dropped on reset (never the schema,
 # which also holds the raw-data volume).
-OWNED_TABLES = (STATUS_TABLE, *SILVER_TABLES)
+OWNED_TABLES = (STATUS_TABLE, *SILVER_TABLES, *MAPPING_TABLES)
 
 ROLLBACK_TABLES = SILVER_TABLES
 

@@ -33,7 +33,7 @@ def list_reports(user: User = Depends(current_user)) -> dict:
 
 @router.post("")
 def create_report(body: NewReport, user: User = Depends(current_user)) -> dict:
-    model = datamodel.load(user)
+    model = datamodel.load()
     spec = ReportSpec(
         name=body.name,
         description=body.description,
@@ -69,5 +69,5 @@ def delete_report(name: ReportName, user: User = Depends(current_user)) -> dict:
 
 @router.post("/{name}/check")
 def check_report(name: ReportName, spec: ReportSpec, user: User = Depends(current_user)) -> dict:
-    model = datamodel.load(user)
+    model = datamodel.load()
     return {"issues": [i.model_dump() for i in codegen.issues(spec, _source(user, model, spec), model)]}

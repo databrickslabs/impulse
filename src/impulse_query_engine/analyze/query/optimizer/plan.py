@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +14,8 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesSelector,
 )
 
+from .codecs import codec_for
+from .contract import Shape
 from .pushdown import RAW_VARIANT, Pushdown, PushdownRule
 
 
@@ -23,13 +25,67 @@ class PushedNode:
 
     Pickled with the selections, so :attr:`node` and :attr:`selectors` (the selectors
     the rule computes from) are the objects inside them; the UDF finds the node by
-    identity.  :attr:`rule` names a built-in rule (:func:`~.query_optimizer.builtin_rules`).
+    identity.  :attr:`shape` is what the variant's rows are; its codec decodes them
+    (:func:`~.codecs.codec_for`).  :attr:`converted` tells whether their values are unit
+    converted already (:attr:`~.pushdown.Pushdown.values_converted`), so decoding does not
+    convert them again.
     """
 
     node: TimeSeriesExpression
     variant: int
-    rule: str
+    shape: Shape
     selectors: tuple[TimeSeriesSelector, ...]
+    converted: bool = False
+
+
+@dataclass(frozen=True, eq=False)
+class ProducerGroup:
+    """The variants computed from one producer, in one pass over a copy of its samples.
+
+    Chains with the same producer (the first link, by :attr:`Pushdown.variant_key`)
+    differ only in the row-local steps above it: e.g. ``rpm.resample(1e6)``,
+    ``rpm.resample(1e6) > 4000`` and ``rpm.resample(1e6) <= 900``.
+
+    Attributes
+    ----------
+    id : int
+        Tags the group's copy of the samples during the pass: the smallest of its
+        variant ids.
+    producer : Pushdown
+        The first link of the variants' chains; the pass runs its rule's hooks.
+    variants : Mapping[int, Pushdown]
+        The chains on the producer, by variant id.
+    """
+
+    id: int
+    producer: Pushdown
+    variants: Mapping[int, Pushdown]
+
+    @property
+    def rule(self) -> PushdownRule:
+        """The producer's rule."""
+        return self.producer.rule
+
+
+def producer_groups(pushdowns: Mapping[int, Pushdown]) -> list[ProducerGroup]:
+    """The variants *pushdowns* grouped by their producer, in variant order.
+
+    Raises
+    ------
+    ValueError
+        If two different rules share a name: their producers would be mistaken for
+        one, and their pipeline columns would collide.
+    """
+    groups: dict[tuple, tuple[Pushdown, dict[int, Pushdown]]] = {}
+    rules: dict[str, PushdownRule] = {}
+    for variant, pushdown in sorted(pushdowns.items()):
+        producer = pushdown.chain[0]
+        if rules.setdefault(producer.rule.name, producer.rule) is not producer.rule:
+            raise ValueError(f"two different pushdown rules are named {producer.rule.name!r}")
+        groups.setdefault(producer.variant_key, (producer, {}))[1][variant] = pushdown
+    return [
+        ProducerGroup(min(variants), producer, variants) for producer, variants in groups.values()
+    ]
 
 
 @dataclass(frozen=True, eq=False)
@@ -79,8 +135,8 @@ class PushdownPlan:
         Raises
         ------
         ValueError
-            If a pushdown computes on another pushdown's result (``source``),
-            which the pipeline cannot compute.
+            If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
+            cannot compute a pushdown with several sources.
         """
         variant_ids: dict[tuple, int] = {}
         pushdowns_by_variant: dict[int, Pushdown] = {}
@@ -88,8 +144,8 @@ class PushdownPlan:
         by_node: dict[int, tuple[Pushdown, int]] = {}
         pushed_nodes: list[PushedNode] = []
         for node, pushdown in nodes:
-            if pushdown.source is not None:
-                raise ValueError(f"pushdown {pushdown.describe()} has a source")
+            if pushdown.chain is None:
+                raise ValueError(f"pushdown {pushdown.describe()} has several sources")
             key = pushdown.variant_key
             if key not in variant_ids:
                 variant_ids[key] = len(variant_ids) + 1
@@ -101,7 +157,13 @@ class PushdownPlan:
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
                 pushed_nodes.append(
-                    PushedNode(node, variant, pushdown.rule.name, (pushdown.selector,))
+                    PushedNode(
+                        node,
+                        variant,
+                        pushdown.contract.emits,
+                        (pushdown.selector,),
+                        converted=pushdown.values_converted,
+                    )
                 )
         return PushdownPlan(
             variant_ids=variant_ids,
@@ -123,7 +185,7 @@ class PushdownPlan:
         return frozenset(self.variants_by_selector)
 
     def variants_by_rule(self) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-        """Group the variants by the rule that computes them.
+        """Group the variants by the rule that computes their result (a chain's last link).
 
         Raises
         ------
@@ -131,14 +193,21 @@ class PushdownPlan:
             If two different rules share a name: their pipeline columns would
             collide.
         """
-        groups: dict[str, tuple[PushdownRule, dict[int, Pushdown]]] = {}
-        for variant, pushdown in self.pushdowns_by_variant.items():
-            rule = pushdown.rule
-            group = groups.setdefault(rule.name, (rule, {}))
-            if group[0] is not rule:
-                raise ValueError(f"two different pushdown rules are named {rule.name!r}")
-            group[1][variant] = pushdown
-        return list(groups.values())
+        return _grouped(self.pushdowns_by_variant, lambda pushdown: pushdown.rule)
+
+    def producer_groups(self) -> list[ProducerGroup]:
+        """Group the variants by their producer (a chain's first link).
+
+        The pipeline runs each producer once, on one copy of a channel's samples,
+        for all variants of its group (:func:`producer_groups`).
+
+        Raises
+        ------
+        ValueError
+            If two different rules share a name: their pipeline columns would
+            collide.
+        """
+        return producer_groups(self.pushdowns_by_variant)
 
     def variant_of(self, node: TimeSeriesExpression) -> tuple[Pushdown, int] | None:
         """``(pushdown, variant)`` if the node object *node* is pushed down, else ``None``.
@@ -160,11 +229,15 @@ class PushdownPlan:
         Returns
         -------
         dict or None
-            ``{variant: {selector_id: [(channel_id, uses_alias), ...]}}``: the
+            ``{variant: {selector_id: [(channel_id, converts), ...]}}``: the
             calculated channels (by output ``channel_id``) whose rows are the
-            given variant's rows of the channel resolved for ``selector_id``.
+            given variant's rows of the channel resolved for ``selector_id``;
+            ``converts`` tells whether the rows still need the alias conversion
+            (an aliased selector whose values Spark has not converted).
             ``None`` unless every selection is a ``CalculatedChannel`` whose
-            whole expression is a pushdown emitting its result rows.
+            whole expression is a pushdown whose rows are the channel's rows
+            (:attr:`~.codecs.ShapeCodec.channel_rows`) without the finishing pass
+            (:attr:`Pushdown.finishes`).
         """
         from impulse_query_engine.analyze.query.channels.calculated_channel import (
             CalculatedChannel,
@@ -178,14 +251,36 @@ class PushdownPlan:
             if not isinstance(selection, CalculatedChannel):
                 return None
             hit = self.variant_of(selection.expr)
-            if hit is None or not hit[0].rule.emits_result_rows(hit[0]):
+            if hit is None or not _has_channel_rows(hit[0]):
                 return None
             pushdown, variant = hit
             by_selector = targets.setdefault(variant, {})
+            converts = pushdown.selector.uses_alias and not pushdown.values_converted
             by_selector.setdefault(pushdown.selector.selector_id, []).append(
-                (selection.channel_id, pushdown.selector.uses_alias)
+                (selection.channel_id, converts)
             )
         return targets
+
+    def native_selections(self, selections: Iterable[Any]) -> list[tuple[Pushdown, int]] | None:
+        """The pushdowns computing the selections of a ``solve`` call, if Spark can produce them.
+
+        Parameters
+        ----------
+        selections : Iterable
+            The selections of a ``solve`` call.
+
+        Returns
+        -------
+        list or None
+            ``(pushdown, variant)`` per selection, in order: each selection is a
+            pushed-down node as a whole whose shape has a native value
+            (:attr:`~.codecs.ShapeCodec.native_value`).  ``None`` unless every selection
+            is such a node.
+        """
+        hits = [self.variant_of(selection) for selection in selections]
+        if not hits or any(h is None or not _has_native_value(h[0]) for h in hits):
+            return None
+        return hits
 
     def channel_variants(self, selector_ids: Column) -> Column:
         """Variant ids a matched channel ships, given its ``selector_ids`` array.
@@ -242,3 +337,30 @@ class PushdownPlan:
             f"variants [{variants}]; pushed selectors {sorted(self.pushed_selector_ids)}; "
             f"raw selectors {sorted(self.raw_selector_ids)}"
         )
+
+
+def _has_channel_rows(pushdown: Pushdown) -> bool:
+    """Whether *pushdown*'s rows are a calculated channel's rows as the pass ships them."""
+    codec = codec_for(pushdown.contract.emits)
+    # The native calculated-channel rows skip the finishing pass.
+    return codec is not None and codec.channel_rows and not pushdown.finishes
+
+
+def _has_native_value(pushdown: Pushdown) -> bool:
+    """Whether Spark builds the ``solve()`` value of *pushdown*'s shape."""
+    codec = codec_for(pushdown.contract.emits)
+    return codec is not None and codec.native_value is not None
+
+
+def _grouped(
+    pushdowns: Mapping[int, Pushdown], rule_of: Callable[[Pushdown], PushdownRule]
+) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
+    """The variants of *pushdowns* grouped by ``rule_of(pushdown)``, in variant order."""
+    groups: dict[str, tuple[PushdownRule, dict[int, Pushdown]]] = {}
+    for variant, pushdown in pushdowns.items():
+        rule = rule_of(pushdown)
+        group = groups.setdefault(rule.name, (rule, {}))
+        if group[0] is not rule:
+            raise ValueError(f"two different pushdown rules are named {rule.name!r}")
+        group[1][variant] = pushdown
+    return list(groups.values())

@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import math
-import numbers
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pyspark.sql.functions as F
 import pyspark.sql.types as T
@@ -18,19 +17,15 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesSelector,
 )
 
-from impulse_query_engine.model.series.sample_series import SampleSeries
-
-from .context import SeriesContext
-from .pushdown import Operand, Pushdown, PushdownContext, PushdownRule
-
-if TYPE_CHECKING:
-    from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
-
-    from .plan import PushedNode
+from ..context import SeriesContext
+from ..contract import LinkContract, Phase
+from ..pushdown import Operand, Pushdown, PushdownContext, PushdownRule, real_scalar
 
 _RATE = "sample_rate"
 _DEFAULT_RATE = 1.0
-_TIME_TYPES = (T.ByteType, T.ShortType, T.IntegerType, T.LongType, T.DoubleType)
+#: A kept sample emits its bucket's grid points, which follow the previous bucket's;
+#: unless intervals overlap, where the resample is not exact anyway.
+_CONTRACT = LinkContract((Phase.CHANNEL,), keeps_order=True)
 
 
 class ResamplePushdownRule(PushdownRule):
@@ -52,6 +47,11 @@ class ResamplePushdownRule(PushdownRule):
     numpy builds that fuse this into a multiply-add can differ by one ulp for
     fractional grids (e.g. seconds-as-double with a rate of ``0.1``); integral
     grids are exact.
+
+    The derived rows are the resampled samples.  A bare resample selection has no
+    native ``solve()`` value: ``solve()`` returns a series as a serialized
+    ``SampleSeries``, which only the UDF produces.  Calculated channels that are a
+    resample are emitted from Spark.
     """
 
     name = "resample"
@@ -77,10 +77,17 @@ class ResamplePushdownRule(PushdownRule):
             rule=self, selector=selector, params=((_RATE, rate),), consumed=(selector,)
         )
 
+    def contract(self, pushdown: Pushdown) -> LinkContract:
+        return _CONTRACT
+
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        # The hooks read the rate per row (ctx.param).
+        return frozenset({_RATE})
+
     def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
-        time_types = (context.tstart_type, context.tend_type)
-        if not all(isinstance(t, _TIME_TYPES) for t in time_types):
+        if not context.numeric_times:
             return False
+        time_types = (context.tstart_type, context.tend_type)
         # Integral time columns receive the grid cast back from double; an integral
         # rate keeps every grid point integral, so that cast is exact.
         rate = dict(pushdown.params)[_RATE]
@@ -90,6 +97,7 @@ class ResamplePushdownRule(PushdownRule):
         grid = _Grid(ctx)
         resampled = ctx.col("resampled")
         return {
+            **_Grid.columns(ctx),
             # A single sample is returned as it is.
             "resampled": ctx.n >= 2,
             **grid.first_index("c", ctx.tstart, F.lit(False), resampled),
@@ -134,16 +142,6 @@ class ResamplePushdownRule(PushdownRule):
             c_stop > c, points
         )
 
-    def decode(self, pushed: PushedNode, cache: TimeSeriesCache) -> SampleSeries:
-        # One channel: the selector the rule matched. Its derived rows are the resampled
-        # samples.
-        (selector,) = pushed.selectors
-        return selector.build(cache, variant=pushed.variant)
-
-    def emits_result_rows(self, pushdown: Pushdown) -> bool:
-        # The derived rows are the resampled samples, as decode loads them.
-        return True
-
 
 def _next_in_block(ctx: SeriesContext) -> Column:
     """The next sample exists and continues the block."""
@@ -155,20 +153,33 @@ class _Grid:
 
     ``numpy.arange(t_min, t_max + rate, rate)`` has length
     ``ceil(((t_max + rate) - t_min) / rate)`` and is filled as ``t_min``,
-    ``t_min + rate``, then ``t_min + k * ((t_min + rate) - t_min)``.
+    ``t_min + rate``, then ``t_min + k * ((t_min + rate) - t_min)``.  The rate, the
+    second point and the step are rule columns (:meth:`columns`), computed once per
+    sample: inlined into every grid point, they would make the generated code too large
+    to be JIT-compiled.
     """
 
     def __init__(self, ctx: SeriesContext):
         self.ctx = ctx
-        self.rate = ctx.param(_RATE)
+        self.rate = ctx.col("rate")
         self.t_min = ctx.block.start
-        self.delta = (self.t_min + self.rate) - self.t_min
+        self.delta = ctx.col("delta")
+
+    @staticmethod
+    def columns(ctx: SeriesContext) -> dict[str, Column]:
+        """The rule columns of the grid: the rate, the second grid point and the step."""
+        t_min = ctx.block.start
+        return {
+            "rate": ctx.param(_RATE),
+            "t1": t_min + ctx.col("rate"),
+            "delta": ctx.col("t1") - t_min,
+        }
 
     def point(self, k: Column) -> Column:
-        return (
-            F.when(k == 0, self.t_min)
-            .when(k == 1, self.t_min + self.rate)
-            .otherwise(self.t_min + k.cast("double") * self.delta)
+        # For k = 0, t_min - 0.0 is t_min, -0.0 included; otherwise the subtraction of
+        # -k * delta equals t_min + k * delta exactly.  The step is finite (first_index).
+        return F.when(k == 1, self.ctx.col("t1")).otherwise(
+            self.t_min - (-k).cast("double") * self.delta
         )
 
     def first_index(
@@ -190,7 +201,7 @@ class _Grid:
             f"{name}_estimate": F.when(
                 active,
                 F.when(
-                    self.delta > 0,
+                    (self.delta > 0) & (self.delta < F.lit(math.inf)),
                     F.greatest(F.ceil((x - self.t_min) / self.delta), F.lit(0)),
                 ).otherwise(
                     F.raise_error(
@@ -211,8 +222,5 @@ def _sample_rate(args: tuple, kwargs: dict[str, Any]) -> float | None:
     """The resample rate of a ``resample(...)`` call, or ``None`` if unsupported."""
     if len(args) > 1 or set(kwargs) - {_RATE} or (args and kwargs):
         return None
-    rate = args[0] if args else kwargs.get(_RATE, _DEFAULT_RATE)
-    if isinstance(rate, bool) or not isinstance(rate, numbers.Real):
-        return None
-    rate = float(rate)
-    return rate if math.isfinite(rate) and rate > 0 else None
+    rate = real_scalar(args[0] if args else kwargs.get(_RATE, _DEFAULT_RATE))
+    return rate if rate is not None and math.isfinite(rate) and rate > 0 else None

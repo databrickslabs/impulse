@@ -5,7 +5,6 @@ title: impulse_query_engine.analyze.query.aggregations.statistic_type
 
 StatisticType enum for defining supported statistics types.
 
-
 ## StatisticType
 
 ```python
@@ -14,7 +13,7 @@ class StatisticType(Enum)
 
 Enumeration of supported statistic types for aggregations.
 
-**Arguments**:
+**Attributes**:
 
 - `MIN` (`str`): Minimum value statistic.
 - `MAX` (`str`): Maximum value statistic.

@@ -84,6 +84,8 @@ warm_and_fast = BasicEvent(
 )
 ```
 
+→ API: [`BasicEvent`](../api/impulse_reporting/events/basic_event.md)
+
 ---
 
 ## ContainerEvent
@@ -115,6 +117,8 @@ container_event = ContainerEvent(
 1. The solver reads `start_ts` and `stop_ts` from the `container_metrics` table.
 2. Each container contributes exactly one event instance covering its full time span.
 3. Event instances and metadata are written to the same fact and dimension tables as `BasicEvent`.
+
+→ API: [`ContainerEvent`](../api/impulse_reporting/events/container_event.md), base class [`ContainerBoundaryEvent`](../api/impulse_reporting/events/container_boundary_event.md)
 
 ---
 
@@ -162,6 +166,9 @@ idle_to_drive = SequenceOfEvents(
 3. If `max_overlap` is set, candidate sequences whose overlap exceeds the threshold are discarded.
 4. Each resulting interval is materialized as one event instance in the `event_instance_fact` table.
 
+→ API: [`SequenceOfEvents`](../api/impulse_reporting/events/sequence_of_events.md), expression
+[`SequenceOfEventsExpression`](../api/impulse_query_engine/analyze/query/events/sequence_of_events_expression.md)
+
 ---
 
 ## PointsInTimeEvent
@@ -193,6 +200,8 @@ The expression **must** evaluate to a `PointsInTime`; otherwise construction rai
 (use [`BasicEvent`](#basicevent) for an `Intervals` condition). Point instances share
 `event_instance_fact` with interval events — distinguish them by joining `event_dimension` on
 `event_id` and filtering `event_type == "POINTS_IN_TIME_EVENT"`, or by the `start_ts == end_ts` property.
+
+→ API: [`PointsInTimeEvent`](../api/impulse_reporting/events/points_in_time_event.md)
 
 ---
 
@@ -288,6 +297,9 @@ aggregations use the same window function, so the rounding is the same on both s
 unit (e.g. `0.2` or `1.7` over timestamps in seconds), or not a multiple of 256 ns for nanosecond
 epochs, rounding can add a final window only a few ulps long.
 :::
+
+→ API: [`TimeWindowEvent`](../api/impulse_reporting/events/time_window_event.md), base class [`ContainerBoundaryEvent`](../api/impulse_reporting/events/container_boundary_event.md), expression
+[`TimeWindowExpression`](../api/impulse_query_engine/analyze/query/events/time_window_expression.md)
 
 ## Event output schema
 

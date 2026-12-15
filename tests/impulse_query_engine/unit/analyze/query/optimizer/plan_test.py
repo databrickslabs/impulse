@@ -9,10 +9,16 @@ from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
 from impulse_query_engine.analyze.query.optimizer import (
+    Classifier,
+    ConditionPushdownRule,
+    LinkContract,
+    Phase,
+    Pushdown,
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
     ResamplePushdownRule,
+    producer_groups,
 )
 from tests.conftest import spark
 
@@ -101,23 +107,49 @@ class TestNativeTargets:
     def test_needs_every_selection_to_be_a_whole_pushdown(self, selectors):
         rpm, spd = selectors["pushed"], selectors["pushed_2"]
         native = _cc(rpm.resample(1e6), "rpm_1s")
-        for other in (_cc(spd.resample(1e6) * 2, "spd_x2"), spd.resample(1e6)):
+        # A TSAL UDF stays in pandas.
+        for other in (_cc(spd.resample(1e6).apply(lambda s: s * 2), "spd_x2"), spd.resample(1e6)):
             selections = [native, other]
             plan = QueryOptimizer().optimize(selections, _LONG)
             assert not plan.is_empty
             assert plan.native_targets(selections) is None
         assert QueryOptimizer().optimize([native], _LONG).native_targets([]) is None
 
-    def test_rule_whose_rows_are_not_the_result_is_not_native(self, selectors):
-        class _DecodesItsRows(ResamplePushdownRule):
-            def decode(self, pushed, cache):
-                return super().decode(pushed, cache)
+    def test_maps_convert_in_spark_once(self, selectors):
+        rpm = selectors["pushed"]
+        aliased = _channel("vehicle_speed", uses_alias=True)
+        channels = [
+            _cc(rpm * 60, "rpm_per_min"),
+            _cc(aliased * 3.6, "vehicle_speed_kmh"),
+            _cc(aliased.resample(1e6) * 3.6, "vehicle_speed_kmh_1s"),
+        ]
+        plan = QueryOptimizer().optimize(
+            channels, _LONG, native=lambda p: p.native_targets(channels) is not None
+        )
+        targets = plan.native_targets(channels)
+        assert targets is not None
+        # The maps of the aliased channel convert in Spark: the rows are not converted again.
+        flags = [
+            flag for by_selector in targets.values() for t in by_selector.values() for _, flag in t
+        ]
+        assert flags == [False, False, False]
+        assert [node.converted for node in plan.pushed_nodes] == [False, True, True]
 
-            def emits_result_rows(self, pushdown):
-                return False
+    def test_pushdown_whose_rows_are_not_samples_is_not_native(self, selectors):
+        # Intervals are not the rows of a channel.
+        channels = [_cc(selectors["pushed"] > 1, "rpm_high")]
+        plan = QueryOptimizer().optimize(channels, _LONG)
+        assert not plan.is_empty
+        assert plan.native_targets(channels) is None
+
+    def test_pushdown_that_finishes_is_not_native(self, selectors):
+        # The native rows skip the finishing pass.
+        class _Finishing(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL, Phase.CONTAINER))
 
         channels = [_cc(selectors["pushed"].resample(1e6), "rpm_1s")]
-        plan = QueryOptimizer([_DecodesItsRows()]).optimize(channels, _LONG)
+        plan = QueryOptimizer([_Finishing()]).optimize(channels, _LONG)
         assert not plan.is_empty
         assert plan.native_targets(channels) is None
 
@@ -126,3 +158,57 @@ class TestNativeTargets:
         plan = QueryOptimizer().optimize(channels, _LONG)
         assert plan.native_targets(channels) is not None
         assert plan.native_targets([_cc(selectors["pushed"].resample(1e6), "rpm_1s")]) is None
+
+
+def test_a_link_that_converts_is_a_variant_of_its_own():
+    # A rule computing on converted values by the selector alone, not by a param.
+    class _AliasBlind(ResamplePushdownRule):
+        def contract(self, pushdown):
+            return LinkContract((Phase.ROW,), converted=pushdown.selector.uses_alias)
+
+    rule = _AliasBlind()
+    direct, aliased = _channel("x"), _channel("x", uses_alias=True)
+    nodes = [
+        (s, Pushdown(rule=rule, selector=s, params=(), consumed=(s,))) for s in (direct, aliased)
+    ]
+    plan = PushdownPlan.build(nodes, [direct.selector_id])
+    assert len(plan.variant_ids) == 2
+    assert [node.converted for node in plan.pushed_nodes] == [False, True]
+
+
+class TestProducerGroups:
+    def test_chains_on_one_producer_share_a_group(self):
+        x = _channel("x")
+        selections = [
+            x.resample(2),
+            x.resample(2) > 1,
+            x.resample(2) <= 1,
+            x.resample(3) > 1,
+            x > 1,
+        ]
+        plan = QueryOptimizer().optimize(
+            [s.alias(f"s{i}") for i, s in enumerate(selections)], _LONG
+        )
+        groups = plan.producer_groups()
+        # A group's id is its smallest variant.
+        assert [(g.id, g.rule.name, sorted(g.variants)) for g in groups] == [
+            (1, "resample", [1, 2, 3]),
+            (4, "resample", [4]),
+            (5, "condition", [5]),
+        ]
+        shipped, unshipped, plain = groups
+        # The producer is the chains' first link, whether it is shipped itself or not.
+        assert shipped.producer is plan.pushdowns_by_variant[1]
+        assert unshipped.producer is plan.pushdowns_by_variant[4].chain[0]
+        assert unshipped.producer.describe() == "resample(sample_rate=3.0)"
+        assert plain.producer is plan.pushdowns_by_variant[5]
+
+    def test_two_rules_sharing_a_name_are_rejected(self):
+        x = _channel("x")
+        first, second = ResamplePushdownRule(), ResamplePushdownRule()
+        pushdowns = {
+            1: Classifier([first])(x.resample(2)),
+            2: Classifier([second, ConditionPushdownRule()])(x.resample(2) > 1),
+        }
+        with pytest.raises(ValueError, match="two different pushdown rules"):
+            producer_groups(pushdowns)

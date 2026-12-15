@@ -32,12 +32,30 @@
                 },
                 {
                   "items": [
+                    "references/api/impulse_query_engine/analyze/query/events/sequence_of_events_expression",
+                    "references/api/impulse_query_engine/analyze/query/events/time_window_expression"
+                  ],
+                  "label": "impulse_query_engine.analyze.query.events",
+                  "type": "category"
+                },
+                {
+                  "items": [
+                    {
+                      "items": [
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/condition",
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/map",
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/resample"
+                      ],
+                      "label": "impulse_query_engine.analyze.query.optimizer.rules",
+                      "type": "category"
+                    },
+                    "references/api/impulse_query_engine/analyze/query/optimizer/codecs",
                     "references/api/impulse_query_engine/analyze/query/optimizer/context",
+                    "references/api/impulse_query_engine/analyze/query/optimizer/contract",
                     "references/api/impulse_query_engine/analyze/query/optimizer/pipeline",
                     "references/api/impulse_query_engine/analyze/query/optimizer/plan",
                     "references/api/impulse_query_engine/analyze/query/optimizer/pushdown",
-                    "references/api/impulse_query_engine/analyze/query/optimizer/query_optimizer",
-                    "references/api/impulse_query_engine/analyze/query/optimizer/resample_rule"
+                    "references/api/impulse_query_engine/analyze/query/optimizer/query_optimizer"
                   ],
                   "label": "impulse_query_engine.analyze.query.optimizer",
                   "type": "category"
@@ -86,6 +104,7 @@
           "items": [
             "references/api/impulse_reporting/aggregations/histogram",
             "references/api/impulse_reporting/aggregations/histogram2d",
+            "references/api/impulse_reporting/aggregations/point_value_aggregator",
             "references/api/impulse_reporting/aggregations/stats_aggregator"
           ],
           "label": "impulse_reporting.aggregations",
@@ -117,7 +136,9 @@
         {
           "items": [
             "references/api/impulse_reporting/events/basic_event",
+            "references/api/impulse_reporting/events/container_boundary_event",
             "references/api/impulse_reporting/events/container_event",
+            "references/api/impulse_reporting/events/points_in_time_event",
             "references/api/impulse_reporting/events/sequence_of_events",
             "references/api/impulse_reporting/events/time_window_event"
           ],

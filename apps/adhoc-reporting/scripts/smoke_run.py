@@ -53,6 +53,9 @@ def main() -> None:
         language=Language.PYTHON,
         overwrite=True,
     )
+    wheel = lock["wheel"].rsplit("/", 1)[1]
+    with open(ROOT / "wheels" / wheel, "rb") as content:
+        w.workspace.upload(f"{folder}/{wheel}", content, format=ImportFormat.AUTO, overwrite=True)
 
     job = w.jobs.create(
         name=f"impulse-app smoke {args.name}",
@@ -66,7 +69,7 @@ def main() -> None:
         environments=[
             JobEnvironment(
                 environment_key="impulse",
-                spec=Environment(environment_version=lock["environment_version"], dependencies=[lock.get("wheel_override") or lock["wheel"]]),
+                spec=Environment(environment_version=lock["environment_version"], dependencies=[f"/Workspace{folder}/{wheel}"]),
             )
         ],
         tags={"impulse_app": "impulse-app", "impulse_version": lock["version"]},

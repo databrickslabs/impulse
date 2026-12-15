@@ -706,94 +706,95 @@ def build_measurement_db_config(
 
 class ImpulseConfig(BaseModel):
     """
-     Main configuration model.
+    Main configuration model.
 
-     Attributes
-     ----------
-     source : Source
-         Configuration for input data sources.
-     unity_sink : UnitySink
-         Configuration for output data location.
-     container_filters : ContainerFilters, optional
-         Optional container-level filters (tag-based and/or metric-based).
-     query_engine : QueryEngine, optional
-         Optional query engine configuration. Defaults to Solvers.DEFAULT_SOLVER.
-     incremental : IncrementalConfig, optional
-         Optional incremental processing configuration. Defaults to IncrementalConfig().
-     calculated_channels : CalculatedChannels, optional
-         Optional calculated-channel output configuration (e.g. opting in to the
-         ``calculated_channel_metrics`` table). Defaults to CalculatedChannels().
-     full_recalculation : FullRecalculation, optional
-         Optional scoped full-recalculation request naming aggregations / events /
-         calculated channels to fully recompute on the next incremental run
-         regardless of definition-hash changes. Defaults to None (no override).
-     measurement_dimensions : list of str, optional
-         Column names to surface from ``container_metrics`` into the
-         gold-layer ``measurement_dimension`` table. Names are matched
-         **after** ``query_engine.solver_config.container_metrics.column_name_mapping``
-         has been applied — i.e. these are the internal (post-mapping)
-         column names, not the physical silver column names. If a silver
-         table uses a physical name like ``my_measurement_id`` mapped to
-         ``container_id``, list ``"container_id"`` here. Each listed name
-         lands in the gold table verbatim, so the configured name is also
-         the gold column name. Defaults to
-         ``["container_id", "start_ts", "stop_ts"]``. The framework does not
-         inject any column the user omits — keeping ``container_id`` in the
-         list is recommended because it is the upsert key for incremental
-         processing and the join key to event-fact tables, but the choice
-         is the user's.
-     Examples
-     --------
+    Attributes
+    ----------
+    source : Source
+        Configuration for input data sources.
+    unity_sink : UnitySink
+        Configuration for output data location.
+    container_filters : ContainerFilters, optional
+        Optional container-level filters (tag-based and/or metric-based).
+    query_engine : QueryEngine, optional
+        Optional query engine configuration. Defaults to Solvers.DEFAULT_SOLVER.
+    incremental : IncrementalConfig, optional
+        Optional incremental processing configuration. Defaults to IncrementalConfig().
+    calculated_channels : CalculatedChannels, optional
+        Optional calculated-channel output configuration (e.g. opting in to the
+        ``calculated_channel_metrics`` table). Defaults to CalculatedChannels().
+    full_recalculation : FullRecalculation, optional
+        Optional scoped full-recalculation request naming aggregations / events /
+        calculated channels to fully recompute on the next incremental run
+        regardless of definition-hash changes. Defaults to None (no override).
+    measurement_dimensions : list of str, optional
+        Column names to surface from ``container_metrics`` into the
+        gold-layer ``measurement_dimension`` table. Names are matched
+        **after** ``query_engine.solver_config.container_metrics.column_name_mapping``
+        has been applied — i.e. these are the internal (post-mapping)
+        column names, not the physical silver column names. If a silver
+        table uses a physical name like ``my_measurement_id`` mapped to
+        ``container_id``, list ``"container_id"`` here. Each listed name
+        lands in the gold table verbatim, so the configured name is also
+        the gold column name. Defaults to
+        ``["container_id", "start_ts", "stop_ts"]``. The framework does not
+        inject any column the user omits — keeping ``container_id`` in the
+        list is recommended because it is the upsert key for incremental
+        processing and the join key to event-fact tables, but the choice
+        is the user's.
+
+    Examples
+    --------
     >>> config_data = {
-     ...     "source": {
-     ...         "container_metrics_table": "impulse_demo.silver.container_metric",
-     ...         "channel_metrics_table": "impulse_demo.silver.channel_metric",
-     ...         "channels_uri": "impulse_demo.silver.channel_data",
-     ...         "channel_mapping_table": "impulse_demo.data_model.channel_mapping"
-     ...     },
-     ...     "unity_sink": {
-     ...         "catalog": "impulse_demo",
-     ...         "schema": "silver_refactored",
-     ...         "table_prefix": "evaluation"
-     ...     },
-     ...     "container_filters": {
-     ...         "tag_filters": [
-     ...             [
-     ...                 {"tag_name": "uut_id", "comparator": "==", "value": "AA080518", "cast_type": "string"}
-     ...             ]
-     ...         ],
-     ...         "metric_filters": [
-     ...             [
-     ...                 {"column_name": "uut_id", "comparator": "==", "value": "AA080518"},
-     ...                 {"column_name": "start_ts", "comparator": ">=", "value": "2025-04-27T05:20:54.000Z"}
-     ...             ]
-     ...         ]
-     ...     },
-     ...     "query_engine": {
-     ...         "solver": "DefaultSolver",
-     ...         "solver_config": {
-     ...             "project_id": "my_project",
-     ...             "container_tags": {
-     ...                 "column_name_mapping": {"entity_id": "container_id"},
-     ...                 "filters": {"parent_id": "my_parent_id"}
-     ...             },
-     ...             "container_metrics": {
-     ...                 "column_name_mapping": {}
-     ...             },
-     ...             "channel_metrics": {
-     ...                 "column_name_mapping": {}
-     ...             },
-     ...             "channel_mapping": {
-     ...                 "column_name_mapping": {},
-     ...                 "filters": {"toolbox_id": "my_toolbox"}
-     ...             },
-     ...             "channels": {
-     ...                 "column_name_mapping": {}
-     ...             }
-     ...         }
-     ...     }
-     ... }
-     >>> config = ImpulseConfig.model_validate(config_data)
+    ...     "source": {
+    ...         "container_metrics_table": "impulse_demo.silver.container_metric",
+    ...         "channel_metrics_table": "impulse_demo.silver.channel_metric",
+    ...         "channels_uri": "impulse_demo.silver.channel_data",
+    ...         "channel_mapping_table": "impulse_demo.data_model.channel_mapping"
+    ...     },
+    ...     "unity_sink": {
+    ...         "catalog": "impulse_demo",
+    ...         "schema": "silver_refactored",
+    ...         "table_prefix": "evaluation"
+    ...     },
+    ...     "container_filters": {
+    ...         "tag_filters": [
+    ...             [
+    ...                 {"tag_name": "uut_id", "comparator": "==", "value": "AA080518", "cast_type": "string"}
+    ...             ]
+    ...         ],
+    ...         "metric_filters": [
+    ...             [
+    ...                 {"column_name": "uut_id", "comparator": "==", "value": "AA080518"},
+    ...                 {"column_name": "start_ts", "comparator": ">=", "value": "2025-04-27T05:20:54.000Z"}
+    ...             ]
+    ...         ]
+    ...     },
+    ...     "query_engine": {
+    ...         "solver": "DefaultSolver",
+    ...         "solver_config": {
+    ...             "project_id": "my_project",
+    ...             "container_tags": {
+    ...                 "column_name_mapping": {"entity_id": "container_id"},
+    ...                 "filters": {"parent_id": "my_parent_id"}
+    ...             },
+    ...             "container_metrics": {
+    ...                 "column_name_mapping": {}
+    ...             },
+    ...             "channel_metrics": {
+    ...                 "column_name_mapping": {}
+    ...             },
+    ...             "channel_mapping": {
+    ...                 "column_name_mapping": {},
+    ...                 "filters": {"toolbox_id": "my_toolbox"}
+    ...             },
+    ...             "channels": {
+    ...                 "column_name_mapping": {}
+    ...             }
+    ...         }
+    ...     }
+    ... }
+    >>> config = ImpulseConfig.model_validate(config_data)
     """
 
     source: Source

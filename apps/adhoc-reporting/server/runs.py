@@ -25,7 +25,7 @@ from databricks.sdk.service.workspace import (
 
 from server import sql
 from server.errors import ApiError
-from server.settings import settings
+from server.settings import ROOT, settings
 from server.user import User
 
 ACTIVE = {RunLifeCycleState.QUEUED, RunLifeCycleState.PENDING, RunLifeCycleState.RUNNING, RunLifeCycleState.TERMINATING, RunLifeCycleState.BLOCKED}
@@ -144,6 +144,17 @@ def find_job(email: str, report: str) -> int | None:
     return None
 
 
+@lru_cache(maxsize=1)
+def framework_wheel() -> str:
+    name = settings.framework["wheel"].rsplit("/", 1)[1]
+    folder = f"/Users/{runner_identity()[0]}/Impulse/wheels"
+    w = runner()
+    w.workspace.mkdirs(folder)
+    with open(ROOT / "wheels" / name, "rb") as wheel:
+        w.workspace.upload(f"{folder}/{name}", wheel, format=ImportFormat.AUTO, overwrite=True)
+    return f"/Workspace{folder}/{name}"
+
+
 def _job_settings(email: str, report: str, notebook: str) -> JobSettings:
     lock = settings.framework
     return JobSettings(
@@ -160,7 +171,7 @@ def _job_settings(email: str, report: str, notebook: str) -> JobSettings:
         environments=[
             JobEnvironment(
                 environment_key="impulse",
-                spec=Environment(environment_version=lock["environment_version"], dependencies=[lock.get("wheel_override") or lock["wheel"]]),
+                spec=Environment(environment_version=lock["environment_version"], dependencies=[framework_wheel()]),
             )
         ],
     )

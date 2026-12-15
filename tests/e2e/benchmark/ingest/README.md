@@ -11,12 +11,13 @@ How the dataset maps to the silver tables:
 - **One trip is one container.** The container id is the trip's `session_id`.
 - **`channels`** holds RLE intervals `[tstart, tend)` in **epoch microseconds**. Every trip starts at `2026-03-20 12:00:00` UTC.
 - **`channel_metrics` / `channel_tags`, `container_metrics` / `container_tags`** are built from the `channels` table and the dataset's `dim_*` tables.
+- **`channel_mapping` / `unit_conversion`** give every signal an alias and a target unit (`modules/utils/units.py`). They are dataset-level, so every run rewrites them, also when no trip is left to ingest.
 - **`status`** tracks the trips: `unprocessed`, `in_progress`, `succeeded`, `failed`.
 
 How the ingest behaves on reruns and failures:
 - Each write replaces the batch's containers, so reruns are idempotent.
 - A failed batch is rolled back from all five tables and retried by the next run.
-- `--params reset=True` drops `status` and the silver tables. It keeps the schema and the volume.
+- `--params reset=True` drops `status` and the silver tables, including the two above. It keeps the schema and the volume.
 
 Workspace host and auth come from the environment or a CLI profile (`-p`). The bundle variables `catalog`, `schema` and `raw_volume` choose where the data goes. The defaults match the benchmark job's `source_catalog` / `bench_source_schema`.
 

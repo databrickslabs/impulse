@@ -19,17 +19,22 @@ from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
 from impulse_query_engine.analyze.query.optimizer import (
+    PRESENCE_VARIANT,
     RAW_VARIANT,
     VARIANT_COL,
     Classifier,
+    LinkContract,
+    MapPushdownRule,
+    Phase,
     PushdownContext,
     PushdownPlan,
     PushdownRule,
     PushedNode,
     QueryOptimizer,
+    ConditionPushdownRule,
     ResamplePushdownRule,
+    Shape,
 )
-from impulse_query_engine.analyze.query.solvers import default_solver
 from impulse_query_engine.analyze.query.solvers.default_solver import (
     DefaultSolver,
     TimeSeriesCache,
@@ -43,6 +48,7 @@ from impulse_query_engine.measurement_db import MeasurementDB, MeasurementDBConf
 from impulse_query_engine.model.series.intervals import Intervals
 from impulse_query_engine.model.series.sample_series import SampleSeries
 from tests.conftest import spark
+from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import DiffRule
 
 RATE = 1e7  # 10 s; the fixture channels are sampled roughly every 0.9 s
 _LONG_TIMES = PushdownContext(T.LongType(), T.LongType())
@@ -305,7 +311,9 @@ class TestIdenticalResults:
         _assert_same(on, off)
         assert any(len(intervals) > 0 for intervals in on["rpm_high"])
         _, rows_on = udf_rows
-        assert set(rows_on) == {(5, 1), (5, 2)}
+        # Resamples at both rates, and the comparison on the second one: its intervals
+        # and the channel's presence row.
+        assert set(rows_on) == {(5, 1), (5, 2), (5, 3), (5, PRESENCE_VARIANT)}
 
     def test_aliased_selector_with_unit_conversion(
         self, spark: SparkSession, key_value_store_unit_conversion_db, udf_rows
@@ -387,6 +395,43 @@ class TestIdenticalResults:
         assert {variant for _, variant in rows_on} == {1}
 
 
+class TestRowRule:
+    """A selector never ships rows to the pandas UDF that it ships anyway."""
+
+    @pytest.mark.parametrize(
+        ("make", "variants"),
+        [
+            # One map alone ships the raw row count, computed in Spark.
+            (lambda rpm: [(rpm * 60).alias("rpm_k")], {1}),
+            # The map next to a resample would ship raw count plus more: raw rows, no plan.
+            (lambda rpm: [(rpm * 60).alias("rpm_k"), rpm.resample(RATE).alias("rpm")], {None}),
+            # A map of the shipped resample would ship its rows twice: only the resample.
+            (
+                lambda rpm: [
+                    (rpm.resample(RATE) * 60).alias("rpm_k"),
+                    rpm.resample(RATE).alias("rpm"),
+                ],
+                {1},
+            ),
+            # Under a comparison the map ships the intervals (and presence rows) only.
+            (
+                lambda rpm: [((rpm * 60) > 90_000).alias("high"), rpm.resample(RATE).alias("rpm")],
+                {PRESENCE_VARIANT, 1, 2},
+            ),
+        ],
+    )
+    def test_rows_reaching_the_udf(self, spark, key_value_store_db, udf_rows, make, variants):
+        def selections(q):
+            return make(q.channel(channel_name="Engine RPM"))
+
+        off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
+        _assert_same(on, off)
+        _, rows_on = udf_rows
+        assert {variant for _, variant in rows_on} == variants
+        raw = sum(udf_rows[0].values())
+        assert 0 < sum(rows_on.values()) <= raw
+
+
 class TestCalculatedChannels:
     def test_calculated_channel_with_resample(
         self, spark: SparkSession, key_value_store_db, udf_rows
@@ -395,7 +440,9 @@ class TestCalculatedChannels:
         for enable_pushdown in (False, True):
             q = key_value_store_db.query
             rpm = q.channel(channel_name="Engine RPM")
-            channel = CalculatedChannel(rpm.resample(RATE) * 2, {"channel_name": "rpm_x2"})
+            # A TSAL UDF stays in pandas: the UDF reads the resampled rows.
+            expr = rpm.resample(RATE).apply(lambda series: series * 2)
+            channel = CalculatedChannel(expr, {"channel_name": "rpm_x2"})
             solver = DefaultSolver(spark, config=_kvs_config(), enable_pushdown=enable_pushdown)
             df = q.select(channel).solve_calculated_channels(spark, solver=solver)
             results.append(
@@ -414,15 +461,9 @@ class TestCalculatedChannels:
 class TestTimeSeriesCacheVariants:
     """Channel 5 carries raw rows (variant 0) and ``resample(10)`` rows (variant 1)."""
 
-    @pytest.fixture(autouse=True)
-    def _monkeypatch(self, monkeypatch):
-        self.monkeypatch = monkeypatch
-
     def _cache(
         self, rule, node, derived_rows: bool = True, matched: bool = True
     ) -> TimeSeriesCache:
-        # The cache decodes with the built-in rules; let *rule* be the built-in one.
-        self.monkeypatch.setattr(default_solver, "builtin_rules", lambda: {rule.name: rule})
         pushdown = Classifier([rule])(node)
         sid = pushdown.selector.selector_id
         plan = PushdownPlan.build([(node, pushdown)], [sid])
@@ -496,23 +537,19 @@ class TestTimeSeriesCacheVariants:
         result = node.build(cache)
         assert isinstance(result, SampleSeries) and len(result) == 0
 
-    def test_unknown_rule_name_raises(self):
-        node = _rpm().resample(10)
-        cache = self._cache(ResamplePushdownRule(), node)
-        self.monkeypatch.setattr(default_solver, "builtin_rules", dict)
-        with pytest.raises(KeyError, match="no pushdown rule named 'resample'"):
-            cache.materialized(node)
-
-    def test_rule_decides_the_result_type(self):
+    def test_shape_decides_the_result_type(self):
+        # Any rule's rows are decoded by the codec of the shape its pushdown emits.
         class _IntervalsRule(ResamplePushdownRule):
-            def decode(self, pushed, cache):
-                rows = pushed.selectors[0].build(cache, variant=pushed.variant)
-                return Intervals(rows.tstarts, rows.tends)
+            name = "not_built_in"
+
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL,), emits=Shape.INTERVALS)
 
         node = _rpm().resample(10)
         result = self._cache(_IntervalsRule(), node).materialized(node)
         assert isinstance(result, Intervals)
         nptest.assert_array_equal(result.tstarts, [0, 10])
+        nptest.assert_array_equal(result.tends, [10, 20])
 
     def test_the_udf_does_not_classify(self):
         matched = []
@@ -530,7 +567,11 @@ class TestTimeSeriesCacheVariants:
         nptest.assert_array_equal(integral.tstarts, [0, 10])
 
     def test_optimizer_default_rules(self):
-        assert [type(r) for r in QueryOptimizer().rules] == [ResamplePushdownRule]
+        assert [type(r) for r in QueryOptimizer().rules] == [
+            ResamplePushdownRule,
+            ConditionPushdownRule,
+            MapPushdownRule,
+        ]
 
 
 def _rpm(uses_alias: bool = False) -> TimeSeriesSelector:
@@ -565,7 +606,9 @@ def test_the_udf_gets_the_pushed_nodes_not_the_plan(spark: SparkSession):
     )
     assert not _contains(list(udf.keywords.values()), (PushdownPlan, PushdownRule))
     # The check looks inside the entries: a shipped rule object would be found.
-    assert _contains([PushedNode(resampled, 1, ResamplePushdownRule(), ())], PushdownRule)
+    assert _contains(
+        [PushedNode(resampled, ResamplePushdownRule(), Shape.SAMPLES, ())], PushdownRule
+    )
 
     serializer = CloudPickleSerializer()
     loaded, _ = serializer.loads(serializer.dumps((udf, None)))
@@ -573,19 +616,29 @@ def test_the_udf_gets_the_pushed_nodes_not_the_plan(spark: SparkSession):
     distance, rpm_10 = loaded.keywords["selections"]
     assert entry.node is distance.args[0] and entry.node is rpm_10
     assert entry.selectors[0] is rpm_10.args[0]
-    assert (entry.variant, entry.rule) == (1, "resample")
+    assert (entry.variant, entry.shape) == (1, Shape.SAMPLES)
 
 
-def test_rules_the_udf_cannot_decode_fail_on_the_driver(spark: SparkSession, key_value_store_db):
-    class _Custom(ResamplePushdownRule):
-        pass
+def test_the_udf_decodes_rules_that_are_not_built_in(
+    spark: SparkSession, key_value_store_db, udf_rows
+):
+    def solve(optimizer):
+        solver = DefaultSolver(
+            spark, config=_kvs_config(), enable_pushdown=True, pushdown_chunk_rows=SMALL_CHUNKS
+        )
+        solver.optimizer = optimizer
+        q = key_value_store_db.query
+        selection = q.channel(channel_name="Engine RPM").diff().alias("rpm_diff")
+        pdf = q.select(selection).toPandas(spark, solver=solver)
+        return pdf.sort_values("container_id").reset_index(drop=True)
 
-    solver = DefaultSolver(spark, config=_kvs_config(), enable_pushdown=True)
-    solver.optimizer = QueryOptimizer([_Custom()])
-    q = key_value_store_db.query
-    selection = q.channel(channel_name="Engine RPM").resample(RATE).alias("rpm")
-    with pytest.raises(ValueError, match="not a built-in rule"):
-        q.select(selection).solve(spark, solver=solver)
+    in_pandas = solve(None)
+    pushed = solve(QueryOptimizer([DiffRule()]))
+    # The UDF got the derived rows only and decoded them by their shape.
+    assert udf_rows[0] and all(variant is None for _, variant in udf_rows[0])
+    assert udf_rows[1] and all(variant == 1 for _, variant in udf_rows[1])
+    _assert_same(pushed, in_pandas)
+    assert any(np.any(series.values != 0) for series in pushed["rpm_diff"])
 
 
 def test_pushdown_chunk_rows_must_be_positive(spark: SparkSession):
@@ -627,15 +680,12 @@ class _CompleteRule(PushdownRule):
     def emit(self, ctx):
         return None
 
-    def decode(self, pushed, cache):
-        return None
-
-    def emits_result_rows(self, pushdown):
-        return True
+    def contract(self, pushdown):
+        return LinkContract((Phase.CHANNEL,))
 
 
-@pytest.mark.parametrize("missing", ["decode", "emits_result_rows"])
-def test_every_rule_must_implement_decode_and_emits_result_rows(missing):
+@pytest.mark.parametrize("missing", ["match", "emit", "contract"])
+def test_every_rule_must_implement_match_emit_and_contract(missing):
     _CompleteRule()
     members = {
         k: v for k, v in vars(_CompleteRule).items() if k != missing and not k.startswith("__")

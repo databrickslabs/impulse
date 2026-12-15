@@ -11,7 +11,6 @@ class Settings:
     host: str
     warehouse_id: str
     app_name: str
-    shared_root: str
     framework: dict
 
 
@@ -23,7 +22,6 @@ def load() -> Settings:
         host=host,
         warehouse_id=os.environ.get("DATABRICKS_WAREHOUSE_ID", ""),
         app_name=os.environ.get("DATABRICKS_APP_NAME", ""),
-        shared_root=os.environ.get("IMPULSE_SHARED_ROOT", "/Workspace/Shared/Impulse"),
         framework=tomllib.loads((ROOT / "impulse.lock").read_text()),
     )
 

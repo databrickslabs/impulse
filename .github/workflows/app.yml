@@ -91,6 +91,9 @@ jobs:
       - name: Framework skills match the pinned release
         run: make check-skills
 
+      - name: The bundled wheel matches the pinned release
+        run: make check-wheel
+
       - name: Contract tests (framework at this commit)
         run: make test FRAMEWORK=../..
 

@@ -5,7 +5,6 @@ title: impulse_reporting.events.time_window_event
 
 TimeWindowEvent — splits each container into consecutive fixed-duration windows.
 
-
 ## TimeWindowEvent
 
 ```python
@@ -21,11 +20,10 @@ container end.
 
 The event fact is computed from ``container_metrics`` alone (in a ``mapInArrow``), so
 every filtered container gets windows regardless of its channel data.  Aggregations
-scoped to this event evaluate the :class:`TimeWindowExpression` in the solve.  Both use
+scoped to this event evaluate the `TimeWindowExpression` in the solve.  Both use
 the same window function (``tile_windows``), so they produce identical windows, and the
 timestamp-based ``event_instance_id`` (like for other interval events) matches on both
 sides.
-
 
 #### \_\_init\_\_
 
@@ -44,21 +42,21 @@ Initialize a TimeWindowEvent object.
 
 - `name` (`str`): Name of the event.
 - `window_length` (`float`): Fixed window length, in the same time unit as the underlying timestamps
-(e.g. milliseconds-since-epoch). Must be strictly positive and finite.
-- `desc` (`str`): Description of the event.
-- `required_channels` (`list of str`): List of required channels for the event. Informational; stored in the event
-dimension table.
-- `attributes` (`Mapping[str, str]`): Key-value metadata for the event. ``window_length`` is surfaced here
-automatically (without overriding a user-supplied key).
-- `max_windows_per_container` (`int`): Maximum number of windows per container (default 1,000,000). A container
-exceeding it fails the report with an error naming the limit, which usually
-means ``window_length`` is in the wrong unit for the boundaries. Not part of
-the definition hash.
+  (e.g. milliseconds-since-epoch). Must be strictly positive and finite.
+- `desc` (`str, optional`): Description of the event.
+- `required_channels` (`list of str, optional`): List of required channels for the event. Informational; stored in the event
+  dimension table.
+- `attributes` (`Mapping[str, str], optional`): Key-value metadata for the event. ``window_length`` is surfaced here
+  automatically (without overriding a user-supplied key).
+- `max_windows_per_container` (`int, optional`): Maximum number of windows per container (default 1,000,000). A container
+  exceeding it fails the report with an error naming the limit, which usually
+  means ``window_length`` is in the wrong unit for the boundaries. Not part of
+  the definition hash.
 
 **Raises**:
 
 - `ValueError`: If ``window_length`` is not strictly positive and finite, or
-``max_windows_per_container`` is not a positive integer.
+  ``max_windows_per_container`` is not a positive integer.
 
 #### set\_channel\_time
 
@@ -77,8 +75,8 @@ aggregations scoped to it.
 **Arguments**:
 
 - `unit` (`str or None`): The report's ``solver_config.channel_time_unit``.
-- `origin` (`str`): The report's ``solver_config.channel_time_origin`` (default ``"epoch"``).
-- `container_unit` (`str or None`): The report's ``solver_config.container_time_unit``.
+- `origin` (`str, optional`): The report's ``solver_config.channel_time_origin`` (default ``"epoch"``).
+- `container_unit` (`str or None, optional`): The report's ``solver_config.container_time_unit``.
 
 #### get\_expression
 
@@ -148,16 +146,16 @@ containers' ``start_ts`` / ``stop_ts`` in the channel time frame
 gets windows.
 Each window becomes one event instance (``start_ts < end_ts``) whose
 ``event_instance_id`` hashes its boundaries. The solve uses the same window function
-for scoped aggregations (see :func:`tile_windows`), so the ids match.
+for scoped aggregations (see `tile_windows`), so the ids match.
 
 **Arguments**:
 
 - `spark` (`SparkSession`): Spark session for data processing.
 - `events` (`list of TimeWindowEvent`): List of TimeWindowEvent objects to process.
-- `solved_df` (`DataFrame`): Not used by TimeWindowEvent (kept for interface compatibility).
-- `query` (`QueryBuilder`): Query builder with filters applied.
-- `solver` (`QuerySolver`): Solver whose filter pipeline is used for container resolution.
-- `pre_filtered_containers_df` (`DataFrame`): Pre-filtered containers for incremental processing.
+- `solved_df` (`DataFrame, optional`): Not used by TimeWindowEvent (kept for interface compatibility).
+- `query` (`QueryBuilder, optional`): Query builder with filters applied.
+- `solver` (`QuerySolver, optional`): Solver whose filter pipeline is used for container resolution.
+- `pre_filtered_containers_df` (`DataFrame, optional`): Pre-filtered containers for incremental processing.
 
 **Returns**:
 

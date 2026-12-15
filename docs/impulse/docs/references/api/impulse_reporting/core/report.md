@@ -11,7 +11,6 @@ class Report()
 
 Represents a report containing pages, events, and configurations for data processing and persistence.
 
-
 #### \_\_init\_\_
 
 ```python
@@ -29,8 +28,8 @@ Initialize the Report object.
 - `name` (`str`): Name of the report.
 - `spark` (`SparkSession`): Spark session to be used for data processing.
 - `workspace_client` (`WorkspaceClient`): Authenticated Databricks workspace client used for telemetry attribution.
-- `config` (`Optional[dict[str, Any]]`): Dictionary containing configuration parameters.
-- `config_path` (`Optional[str]`): Path to the JSON configuration file.
+- `config` (`Optional[dict[str, Any]], optional`): Dictionary containing configuration parameters.
+- `config_path` (`Optional[str], optional`): Path to the JSON configuration file.
 
 **Raises**:
 
@@ -148,14 +147,14 @@ supports tag and metric filters, but tag filters require the narrow
 - `db` (`AbstractMeasurementDB`): The measurement database instance.
 - `config` (`ImpulseConfig`): The Impulse configuration.
 
-**Raises**:
-
-- `ValueError`: If tag filters are configured but ``source.container_tags_table``
-is not set.
-
 **Returns**:
 
 `QueryBuilder`: The query builder instance with applied filters.
+
+**Raises**:
+
+- `ValueError`: If tag filters are configured but ``source.container_tags_table``
+  is not set.
 
 #### create\_sink
 
@@ -186,13 +185,13 @@ Create a query solver based on the provided configuration.
 - `spark` (`SparkSession`): The Spark session to use for the solver.
 - `config` (`ImpulseConfig`): The configuration
 
-**Raises**:
-
-- `ValueError`: If the solver type is unknown.
-
 **Returns**:
 
 `QuerySolver`: An instance of the appropriate query solver based on the configuration.
+
+**Raises**:
+
+- `ValueError`: If the solver type is unknown.
 
 #### get\_sink\_config
 
@@ -202,13 +201,13 @@ def get_sink_config() -> SinkConfig
 
 Get the current sink configuration.
 
-**Raises**:
-
-- `ValueError`: If no sink is configured (sinkless mode).
-
 **Returns**:
 
 `SinkConfig`: The sink configuration associated with this report.
+
+**Raises**:
+
+- `ValueError`: If no sink is configured (sinkless mode).
 
 #### add\_page
 
@@ -224,7 +223,7 @@ Add a page to the report.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### add\_event
 
@@ -238,16 +237,16 @@ Add an event to the report.
 
 - `event` (`Event`): The event to add.
 
+**Returns**:
+
+`None`
+
 **Raises**:
 
 - `ValueError`: If the event is a ContainerEvent and a ContainerEvent already exists in the report,
-or if an event with the same name, ignoring case, has already been added (event
-names identify events in the fact and dimension tables and name the event's
-column in the solved data, which Spark resolves case-insensitively).
-
-**Returns**:
-
-`None`: 
+  or if an event with the same name, ignoring case, has already been added (event
+  names identify events in the fact and dimension tables and name the event's
+  column in the solved data, which Spark resolves case-insensitively).
 
 #### get\_events
 
@@ -287,7 +286,7 @@ Add a calculated channel to the report.
 
 **Returns**:
 
-`None`: 
+`None`
 
 #### get\_calculated\_channels
 
@@ -307,14 +306,14 @@ Get the list of calculated channels associated with the report.
 def persist_results(cleanup_temp_tables: bool | None = None)
 ```
 
-Deprecated: use :meth:`run`, which determines and persists in one call.
+Deprecated: use `run`, which determines and persists in one call.
 
-Persists the results of a prior :meth:`determine_report` call. Unlike :meth:`run`,
+Persists the results of a prior `determine_report` call. Unlike `run`,
 it does not drain capped incremental batches.
 
 **Arguments**:
 
-- `cleanup_temp_tables` (`bool | None`): Same as the :meth:`run` argument.
+- `cleanup_temp_tables` (`bool | None, optional`): Same as the `run` argument.
 
 #### run
 
@@ -350,19 +349,27 @@ cap (or in full mode) it is a single determine+persist pass.
 
 **Arguments**:
 
-- `is_incremental` (`bool`): Hint for processing mode. Overwritten by config when incremental
-config is provided.
-- True: Request incremental processing (if gold layer exists)
-- False: Force full processing
-- None: Use config value (default: full processing)
-- `persist_results` (`bool`): When True (default), persist after determining and drain the batches. When
-False, determine once without persisting (no iteration — nothing commits, so
-the batch cannot advance).
-- `cleanup_temp_tables` (`bool | None`): Whether to drop the batch-solving ``__impulse_temp_*`` tables from the
-sink schema after persistence completes successfully.
-- True/False: use this value, overriding the config flag.
-- None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
-  (which itself defaults to False).
+- `is_incremental` (`bool, optional`): Hint for processing mode. Overwritten by config when incremental
+  config is provided.
+  - True: Request incremental processing (if gold layer exists)
+  - False: Force full processing
+  - None: Use config value (default: full processing)
+- `persist_results` (`bool, optional`): When True (default), persist after determining and drain the batches. When
+  False, determine once without persisting (no iteration — nothing commits, so
+  the batch cannot advance).
+- `cleanup_temp_tables` (`bool | None, optional`): Whether to drop the batch-solving ``__impulse_temp_*`` tables from the
+  sink schema after persistence completes successfully.
+  - True/False: use this value, overriding the config flag.
+  - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
+    (which itself defaults to False).
+
+**Notes**:
+
+If a batch is detected again unchanged after being persisted (no forward
+progress, e.g. a misconfigured ``gold_last_modified_column`` or containers
+excluded by ``container_filters`` that never yield a gold row), the loop would
+otherwise spin forever. ``run()`` detects the repeated batch, logs a warning
+naming the stuck containers, and stops (partial completion) rather than hanging.
 
 #### determine\_report
 
@@ -370,12 +377,12 @@ sink schema after persistence completes successfully.
 def determine_report(is_incremental: bool = None)
 ```
 
-Deprecated: use :meth:`run`, or ``run(persist_results=False)`` to compute only.
+Deprecated: use `run`, or ``run(persist_results=False)`` to compute only.
 
 Computes the report without persisting; results are accessible in the report's
 attributes.
 
 **Arguments**:
 
-- `is_incremental` (`bool`): Same as the :meth:`run` argument.
+- `is_incremental` (`bool, optional`): Same as the `run` argument.
 

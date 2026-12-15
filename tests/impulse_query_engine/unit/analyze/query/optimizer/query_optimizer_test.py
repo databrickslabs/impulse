@@ -22,14 +22,16 @@ from impulse_query_engine.analyze.query.events.sequence_of_events_expression imp
     SequenceOfEventsExpression,
 )
 from impulse_query_engine.analyze.query.optimizer import (
+    LinkContract,
+    Phase,
     Pushdown,
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
     ResamplePushdownRule,
+    Shape,
 )
 from impulse_query_engine.analyze.query.optimizer.traversal import Classifier, discover
-from impulse_query_engine.model.series.intervals import Intervals
 
 _LONG = PushdownContext(T.LongType(), T.LongType())
 _DOUBLE = PushdownContext(T.DoubleType(), T.DoubleType())
@@ -93,7 +95,7 @@ class TestPolicy:
         assert plan.pushed_selector_ids == {rpm.selector_id}
         # Recorded once for the UDF, however often the node object occurs.
         (entry,) = plan.pushed_nodes
-        assert entry.node is resampled and (entry.variant, entry.rule) == (1, "resample")
+        assert entry.node is resampled and (entry.variant, entry.shape) == (1, Shape.SAMPLES)
         # The selector the rule computes from, as the very object in the tree.
         assert len(entry.selectors) == 1 and entry.selectors[0] is rpm
         assert plan.variant_of(resampled)[1] == 1
@@ -108,6 +110,78 @@ class TestPolicy:
         assert _plan(rpm.resample(1e6), object()).is_empty
 
 
+class TestRowRule:
+    """A map adds no rows to what a selector ships to the pandas UDF."""
+
+    def test_map_alone_is_pushed(self, rpm):
+        plan = _plan((rpm * 2).max())
+        assert [p.describe() for p in plan.pushdowns_by_variant.values()] == [
+            "map(op=mul, scalar=2.0, scalar_first=False, alias=False)"
+        ]
+
+    def test_equal_maps_are_one_variant(self, rpm):
+        # The same node twice, and both operand orders of a commutative operation.
+        node = rpm * 2
+        plan = _plan(node.max(), node.min(), (2 * rpm).mean())
+        assert len(plan.variant_ids) == 1
+        assert plan.pushed_selector_ids == {rpm.selector_id}
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            lambda c: c * 3,
+            lambda c: c * 5 > 8000,
+            lambda c: c > 1,
+            lambda c: c.resample(1e6),
+            lambda c: (c * 2) + 1,
+        ],
+    )
+    def test_map_next_to_another_pushdown_of_its_channel_ships_raw_rows(self, rpm, spd, other):
+        plan = _plan((rpm * 2).max(), other(rpm), spd.resample(1e6))
+        assert plan.pushed_selector_ids == {spd.selector_id}
+        assert rpm.selector_id in plan.raw_selector_ids
+
+    def test_pushdowns_that_reduce_rows_are_combined(self, rpm):
+        selections = [rpm.resample(1e6).mean(), rpm.resample(5e5) > 4000, rpm * 5 > 8000]
+        plan = _plan(*selections)
+        assert len(plan.variant_ids) == 3
+        assert plan.pushed_selector_ids == {rpm.selector_id}
+
+    def test_map_of_a_resample_alone_is_pushed(self, rpm):
+        plan = _plan((rpm.resample(1e6) * 2).max(), rpm.resample(1e6) > 4000)
+        chains = [[link.rule.name for link in p.chain] for p in plan.pushdowns_by_variant.values()]
+        assert chains == [["resample", "map"], ["resample", "condition"]]
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            lambda c: c.resample(1e6).mean(),
+            lambda c: (c.resample(1e6) * 3).max(),
+            lambda c: ((c.resample(1e6) * 2) + 1).min(),
+        ],
+    )
+    def test_map_of_a_resample_shipped_anyway_runs_in_pandas(self, rpm, other):
+        # Both would ship the resampled rows: the resample alone is pushed.
+        plan = _plan((rpm.resample(1e6) * 2).max(), other(rpm))
+        assert [p.describe() for p in plan.pushdowns_by_variant.values()] == [
+            "resample(sample_rate=1000000.0)"
+        ]
+
+    def test_solve_without_the_udf_keeps_every_pushdown(self, rpm):
+        channels = [
+            CalculatedChannel(rpm * 2, {"channel_name": "rpm_x2"}),
+            CalculatedChannel(rpm * 3, {"channel_name": "rpm_x3"}),
+        ]
+
+        def native(plan):
+            return plan.native_targets(channels) is not None
+
+        plan = QueryOptimizer().optimize(channels, _LONG, native=native)
+        assert len(plan.variant_ids) == 2 and native(plan)
+        # In a solve with the UDF, the channel ships its raw rows once instead.
+        assert QueryOptimizer().optimize(channels, _LONG).is_empty
+
+
 class TestDiscovery:
     def test_inside_udf_argument(self, rpm):
         # TimeSeriesUDF stores its first operand in ``optype`` too.
@@ -115,7 +189,8 @@ class TestDiscovery:
         assert plan.pushed_selector_ids == {rpm.selector_id}
 
     def test_inside_calculated_channel(self, rpm):
-        plan = _plan(CalculatedChannel(rpm.resample(1e6) * 2, {"channel_name": "rpm_1hz"}))
+        expr = rpm.resample(1e6).apply(lambda s: s * 2)
+        plan = _plan(CalculatedChannel(expr, {"channel_name": "rpm_1hz"}))
         assert plan.pushed_selector_ids == {rpm.selector_id}
 
     def test_inside_stats_aggregator_and_event(self, rpm, spd):
@@ -206,7 +281,7 @@ class _OnPushedOperand(ResamplePushdownRule):
             selector=inner.selector,
             params=(("inner", inner.variant_key),),
             consumed=inner.consumed,
-            source=inner if self.chained else None,
+            sources=(inner,) if self.chained else (),
         )
 
     def supports(self, pushdown, context):
@@ -231,7 +306,7 @@ class TestBottomUpClassification:
         assert pushed.describe() == _RESAMPLE
         assert evaluated_in_pandas is None
 
-    def test_chained_pushdown_is_not_planned_but_its_operand_is(self, rpm):
+    def test_channel_phase_on_a_pushed_operand_is_not_planned_but_its_operand_is(self, rpm):
         expr = rpm.resample(1e6).cumtrapz()
         plan = _plan(expr, rules=[_OnPushedOperand(chained=True), ResamplePushdownRule()])
         assert _described(plan) == [_RESAMPLE]
@@ -243,7 +318,7 @@ class TestBottomUpClassification:
         expr = rpm.resample(1e6).cumtrapz()
         plan = _plan(expr, rules=[_OnPushedOperand(), ResamplePushdownRule()])
         (pushdown,) = plan.pushdowns_by_variant.values()
-        assert pushdown.rule.name == "on_pushed" and pushdown.source is None
+        assert pushdown.rule.name == "on_pushed" and not pushdown.sources
         assert pushdown.consumed == (rpm,)
         hit, variant = plan.variant_of(expr)
         assert hit.variant_key == pushdown.variant_key and variant == 1
@@ -283,16 +358,30 @@ class TestBottomUpClassification:
         assert len(matched) == len({id(node) for node in matched}) == 3
         assert plan.pushed_selector_ids == {rpm.selector_id}
 
-    def test_chained_pushdowns_are_their_own_variant_and_cannot_be_planned(self, rpm):
+    def test_chained_pushdowns_are_their_own_variant(self, rpm):
         inner = Classifier([ResamplePushdownRule()])(rpm.resample(1e6))
         chained = Pushdown(
-            rule=inner.rule, selector=rpm, params=inner.params, consumed=(rpm,), source=inner
+            rule=inner.rule, selector=rpm, params=inner.params, consumed=(rpm,), sources=(inner,)
         )
         assert inner.variant_key == ("resample", (("sample_rate", 1e6),))
         assert chained.variant_key != inner.variant_key
         assert chained.describe() == f"{_RESAMPLE} on {_RESAMPLE}"
-        with pytest.raises(ValueError, match="has a source"):
-            PushdownPlan.build([(rpm.resample(1e6), chained)], [rpm.selector_id])
+        assert chained.chain == (inner, chained) and inner.chain == (inner,)
+
+    def test_pushdowns_with_several_sources_cannot_be_planned(self, rpm, spd):
+        rpm_1s = Classifier([ResamplePushdownRule()])(rpm.resample(1e6))
+        spd_1s = Classifier([ResamplePushdownRule()])(spd.resample(1e6))
+        combined = Pushdown(
+            rule=rpm_1s.rule,
+            selector=rpm,
+            params=(),
+            consumed=(rpm, spd),
+            sources=(rpm_1s, spd_1s),
+        )
+        assert combined.chain is None
+        assert combined.describe() == f"resample() on ({_RESAMPLE}, {_RESAMPLE})"
+        with pytest.raises(ValueError, match="several sources"):
+            PushdownPlan.build([(rpm.resample(1e6), combined)], [rpm.selector_id])
 
 
 class TestRuleNames:
@@ -384,11 +473,45 @@ class TestResampleRule:
         assert _plan(rpm.resample(1e6), context=PushdownContext(time_type, time_type)).is_empty
 
 
+class TestContract:
+    @pytest.mark.parametrize(
+        "contract",
+        [
+            LinkContract((Phase.ROW, Phase.CONTAINER)),
+            LinkContract((Phase.ROW,), may_emit_nothing=True),
+        ],
+    )
+    def test_per_sample_producers_can_neither_emit_nothing_nor_finish(self, rpm, contract):
+        # Presence rows and the finishing pass only exist in the ordered pass.
+        class _PerSample(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return contract
+
+        with pytest.raises(ValueError, match="need an ordered producer"):
+            _plan(rpm.resample(1e6), rules=[_PerSample()])
+
+    @pytest.mark.parametrize("shape", [Shape.POINTS, Shape.SCALAR])
+    def test_shape_without_a_codec_is_dropped(self, rpm, shape):
+        class _Emits(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL,), emits=shape)
+
+        assert _plan(rpm.resample(1e6), rules=[_Emits()]).is_empty
+
+    def test_phase_no_pass_runs_is_dropped(self, rpm):
+        class _Aggregates(ResamplePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL, Phase.AGGREGATE))
+
+        assert _plan(rpm.resample(1e6), rules=[_Aggregates()]).is_empty
+
+
 class TestResultTypeCheck:
-    def test_misdeclared_result_type_is_dropped(self, rpm):
+    def test_misdeclared_shape_is_dropped(self, rpm):
+        # The node evaluates to a SampleSeries, not to what intervals decode into.
         class _IntervalsResample(ResamplePushdownRule):
-            def result_type(self, pushdown):
-                return Intervals
+            def contract(self, pushdown):
+                return LinkContract((Phase.CHANNEL,), emits=Shape.INTERVALS)
 
         assert _plan(rpm.resample(1e6), rules=[_IntervalsResample()]).is_empty
 

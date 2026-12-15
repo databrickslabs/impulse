@@ -20,6 +20,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 )
 from impulse_query_engine.analyze.query.optimizer import (
     CHUNK_ROWS,
+    FACTOR_COL,
     RAW_VARIANT,
     VARIANT_COL,
     VARIANTS_COL,
@@ -28,12 +29,15 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushedNode,
     QueryOptimizer,
     apply_pushdowns,
-    builtin_rules,
+    codec_for,
+    finish_rows,
+    finishing_rules,
 )
 from impulse_query_engine.model.series.points_in_time_series import PointsInTimeSeries
 from impulse_query_engine.model.series.sample_series import SampleSeries
 
 from .native_calculated_channels import attach_identity, native_calculated_channel_rows
+from .native_solve import native_solve_rows
 from .query_solver import QuerySolver
 from .series_cache import SeriesCache
 from .solver_config import RawEncoder, SolverConfig
@@ -88,7 +92,9 @@ class TimeSeriesCache(SeriesCache):
         pushed : Iterable of PushedNode, optional
             Pushed-down nodes whose derived rows *pdf* carries, unpickled with the
             expressions built on this cache; :meth:`materialized` serves them by
-            identity.
+            identity.  Presence rows (``PRESENCE_VARIANT``) give a channel whose
+            pushdowns emitted no rows its metadata entry; no node reads them, so such
+            a node is evaluated normally, on the channel's empty raw rows.
         """
         self._cid_col = col_map["cid"]
         self._ch_col = col_map["ch"]
@@ -161,6 +167,7 @@ class TimeSeriesCache(SeriesCache):
         series_type=None,
         value_type=SeriesValueType.DOUBLE,
         variant: int = RAW_VARIANT,
+        converted: bool = False,
     ):
         """
         Load a time series blob from the DataFrame.
@@ -174,8 +181,8 @@ class TimeSeriesCache(SeriesCache):
 
         When the underlying *pdf* carries a conversion-factor column (the
         column named by ``col_map["conv"]``) **and** the caller evaluates
-        to a SampleSeries, the values are multiplied by that factor.
-        Direct selectors on the same physical channel always receive raw
+        to a SampleSeries, the values are multiplied by that factor, unless
+        the variant's values are *converted* already. Direct selectors on the same physical channel always receive raw
         values; unit conversion is a property of the alias, not of the channel.
 
         Parameters
@@ -196,6 +203,9 @@ class TimeSeriesCache(SeriesCache):
             string value column, otherwise the numeric one.
         variant : int, optional
             Rows to read: raw (``RAW_VARIANT``, default) or a pushdown's derived rows.
+        converted : bool, optional
+            Whether the variant's values are unit converted already (in Spark);
+            defaults to ``False``.
 
         Returns
         -------
@@ -216,7 +226,7 @@ class TimeSeriesCache(SeriesCache):
                 )
             return PointsInTimeSeries(s[self._ts_col], s[value_col], value_type=value_type)
 
-        return self.to_sample_series(s, uses_alias=uses_alias)
+        return self.to_sample_series(s, uses_alias=uses_alias, converted=converted)
 
     def materialized(self, expression):
         """Serve a pushed-down node from its derived rows.
@@ -234,20 +244,12 @@ class TimeSeriesCache(SeriesCache):
         Returns
         -------
         Any or None
-            The rule-decoded result, or ``None``.
-
-        Raises
-        ------
-        KeyError
-            If the node's rule is not a built-in rule.
+            The result decoded by the codec of the rows' shape, or ``None``.
         """
         entry = self._pushed.get(id(expression))
         if entry is None or not all(self._has_rows(s, entry.variant) for s in entry.selectors):
             return None
-        rule = builtin_rules().get(entry.rule)
-        if rule is None:
-            raise KeyError(f"no pushdown rule named {entry.rule!r} to decode {expression}")
-        return rule.decode(entry, self)
+        return codec_for(entry.shape).decode(entry, self)
 
     def _has_rows(self, selector, variant: int) -> bool:
         """Whether *selector*'s channel in this container has rows of *variant*."""
@@ -257,14 +259,16 @@ class TimeSeriesCache(SeriesCache):
         mid, cid = candidates[self._cid_col].iloc[0], candidates[self._ch_col].iloc[0]
         return (mid, cid, variant) in self._ranges
 
-    def to_sample_series(self, rows: pd.DataFrame, uses_alias: bool = False) -> SampleSeries:
+    def to_sample_series(
+        self, rows: pd.DataFrame, uses_alias: bool = False, converted: bool = False
+    ) -> SampleSeries:
         """Build a :class:`SampleSeries` from channel-data *rows* of one channel.
 
-        Applies the per-channel conversion factor when *uses_alias* is ``True``
-        (see :meth:`load_blob`).
+        Applies the per-channel conversion factor when *uses_alias* is ``True`` and
+        the rows are not *converted* already (see :meth:`load_blob`).
         """
         values = rows[self._val_col]
-        if self._has_conversion and len(rows) > 0 and uses_alias:
+        if self._has_conversion and len(rows) > 0 and uses_alias and not converted:
             factor = rows[self._conv_col].iloc[0]
             if pd.notna(factor):
                 values = values * factor
@@ -1245,12 +1249,28 @@ class DefaultSolver(QuerySolver):
         -------
         pyspark.sql.DataFrame
             DataFrame containing results for each container.
+
+        Notes
+        -----
+        When every selection is a pushdown as a whole whose shape has a native value
+        (see :meth:`PushdownPlan.native_selections`), e.g. ``(rpm > 5000)``, the
+        result is computed in Spark from the derived rows and no pandas UDF runs.
         """
         col_map = self.config.col_map
-        q, joined_df, container_count, plan, _ = self._prepare_channels_join(query, channels_df)
-        container_tag_cols, container_metric_cols = self._container_meta_cols(query)
-
+        q, joined_df, container_count, plan, native = self._prepare_channels_join(
+            query, channels_df, solve_selections=selections
+        )
         schema = self._build_solve_output_schema(q, selections, dtypes)
+        if native is not None:
+            # A plan, so container_count > 0.
+            logger.info("Selections solved natively in Spark, without the pandas UDF")
+            rows = joined_df.repartition(container_count, self.config.container_id_col)
+            # Merges the pieces of finishing rules (e.g. condition intervals) per series;
+            # windows within a container, so it adds a sort but no shuffle.
+            rows = finish_rows(rows, plan, self.config)
+            return native_solve_rows(rows, schema, native, selections, self.config)
+
+        container_tag_cols, container_metric_cols = self._container_meta_cols(query)
         solve_udf = F.pandas_udf(
             partial(
                 DefaultSolver._solve_udf,
@@ -1269,11 +1289,12 @@ class DefaultSolver(QuerySolver):
             schema,
             solve_udf,
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
+            plan=plan,
         )
 
     def _prepare_channels_join(
-        self, query, channels_df, native_selections=None
-    ) -> tuple[DataFrame, DataFrame, int, PushdownPlan | None, dict | None]:
+        self, query, channels_df, calculated_channels=None, solve_selections=None
+    ) -> tuple[DataFrame, DataFrame, int, PushdownPlan | None, Any]:
         """Shared prelude for :meth:`solve` and :meth:`solve_calculated_channels`.
 
         Applies optional per-channel unit conversion, reads and column-maps the
@@ -1296,20 +1317,24 @@ class DefaultSolver(QuerySolver):
             Query object containing database and filter information.
         channels_df : pyspark.sql.DataFrame
             Channel-match DataFrame from the filter pipeline.
-        native_selections : list, optional
-            Calculated-channel selections that may be solved without the UDF
-            (see :meth:`PushdownPlan.native_targets`).
+        calculated_channels : list, optional
+            The ``CalculatedChannel`` selections of :meth:`solve_calculated_channels`,
+            solved without the UDF if :meth:`PushdownPlan.native_targets` allows it.
+        solve_selections : list, optional
+            The selections of :meth:`solve`, solved without the UDF if
+            :meth:`PushdownPlan.native_selections` allows it.
 
         Returns
         -------
-        tuple[DataFrame, DataFrame, int, PushdownPlan or None, dict or None]
-            ``(channels_q, joined_df, container_count, plan, native_targets)`` —
+        tuple[DataFrame, DataFrame, int, PushdownPlan or None, Any]
+            ``(channels_q, joined_df, container_count, plan, native)`` —
             the column-mapped channel-data DataFrame (authoritative for output
             ``container_id`` / ``channel_id`` types), the join fed to the
             grouped-map UDF, the number of distinct containers, the pushdown
             plan the UDF must receive (``None`` when nothing is pushed down),
-            and the native targets of *native_selections* (``None`` unless
-            they are solved natively; ``joined_df`` then holds no raw rows).
+            and the result of ``native_targets`` / ``native_selections`` for the
+            given selections (``None`` unless they are solved natively;
+            ``joined_df`` then holds no raw rows).
         """
         source_unit_col = self.config.source_unit_col
         target_unit_col = self.config.target_unit_col
@@ -1355,14 +1380,14 @@ class DefaultSolver(QuerySolver):
             q = self._union_poi_channel_data(query, q)
 
         container_count = channels_df.select(self.config.container_id_col).distinct().count()
-        plan = self._plan_pushdowns(query, q) if container_count > 0 else None
+        native = _native_result(calculated_channels, solve_selections)
+        plan = None
+        if container_count > 0:
+            plan = self._plan_pushdowns(query, q, lambda p: native(p) is not None)
         channel_data = q
         targets = None
         if plan is not None:
-            if native_selections is not None:
-                targets = plan.native_targets(native_selections)
-            if targets is None:
-                self._check_udf_rules(plan)
+            targets = native(plan)
             # Raw rows are only read by the UDF, for selectors that are not pushed down.
             include_raw = targets is None and bool(plan.raw_selector_ids)
             channel_data = self._apply_pushdowns(q, channels_df, plan, include_raw)
@@ -1373,35 +1398,23 @@ class DefaultSolver(QuerySolver):
         )
         return q, joined_df, container_count, plan, targets
 
-    def _plan_pushdowns(self, query, channels_q: DataFrame) -> PushdownPlan | None:
-        """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies."""
+    def _plan_pushdowns(self, query, channels_q: DataFrame, native=None) -> PushdownPlan | None:
+        """Plan the pushdowns for *query*, or ``None`` when disabled or nothing applies.
+
+        *native* tells whether a plan solves the call without the pandas UDF
+        (:meth:`QueryOptimizer.optimize`).
+        """
         if self.optimizer is None:
             return None
         plan = self.optimizer.optimize(
-            query.selections, PushdownContext.from_schema(channels_q.schema, self.config)
+            query.selections,
+            PushdownContext.from_schema(channels_q.schema, self.config),
+            native=native,
         )
         if plan.is_empty:
             return None
         logger.info("Spark pushdown plan: %s", plan.describe())
         return plan
-
-    @staticmethod
-    def _check_udf_rules(plan: PushdownPlan) -> None:
-        """Fail on the driver if the UDF could not decode a pushed-down node of *plan*.
-
-        Raises
-        ------
-        ValueError
-            If a rule is not the built-in rule of its name (:func:`builtin_rules`).
-        """
-        builtin = builtin_rules()
-        for pushdown in plan.pushdowns_by_variant.values():
-            rule = pushdown.rule
-            if type(rule) is not type(builtin.get(rule.name)):
-                raise ValueError(
-                    f"pushdown rule {rule.name!r} ({type(rule).__name__}) is not a built-in "
-                    "rule; the UDF can only decode the built-in rules"
-                )
 
     def _apply_pushdowns(
         self,
@@ -1418,11 +1431,15 @@ class DefaultSolver(QuerySolver):
         variants of its selectors, computed by their rules (see
         :func:`~impulse_query_engine.analyze.query.optimizer.apply_pushdowns`).
         The result carries a :data:`VARIANT_COL` column and keeps the
-        channel-data columns and types; raw rows are kept only if *include_raw*.
+        channel-data columns and types, except a numeric value column, which ships as
+        double; raw rows are kept only if *include_raw*.
         """
         key = [self.config.container_id_col, self.config.channel_id_col]
+        conv = self.config.conversion_factor_col
+        # Rules computing on converted values read the channel's factor in Spark.
+        factor = [F.col(conv).alias(FACTOR_COL)] if conv in channels_df.columns else []
         variants = channels_df.select(
-            *key, plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL)
+            *key, plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL), *factor
         )
         return apply_pushdowns(
             channels_q,
@@ -1605,9 +1622,18 @@ class DefaultSolver(QuerySolver):
         return meta_df
 
     def _apply_grouped_map(
-        self, joined_df, container_count, schema, solve_udf, container_meta_cols=None
+        self,
+        joined_df,
+        container_count,
+        schema,
+        solve_udf,
+        container_meta_cols=None,
+        plan: PushdownPlan | None = None,
     ) -> DataFrame:
-        """Run *solve_udf* per container, or return an empty frame when none match."""
+        """Run *solve_udf* per container, or return an empty frame when none match.
+
+        With a pushdown *plan*, its finishing pass (:func:`finish_rows`) runs first.
+        """
         if container_count == 0:
             return self.spark.createDataFrame([], schema=schema)
 
@@ -1616,11 +1642,18 @@ class DefaultSolver(QuerySolver):
         # on a single row per (container_id, channel_id) so the repeated values
         # don't inflate every group's pandas frame; the cache reads them off the
         # surviving ``selector_ids``-notna row (by notna, not by position), so the
-        # order is arbitrary — order by a constant to avoid an unnecessary
-        # per-channel sort (row_number just requires *some* ordering).
+        # order is arbitrary — row_number just requires *some* ordering.  Without a
+        # finishing pass, order by a constant to avoid an unnecessary per-channel
+        # sort; a finishing pass leaves the rows sorted by container, channel and
+        # variant, and ordering by the variant reuses that sort.
         df = joined_df.repartition(container_count, self.config.container_id_col)
+        if plan is not None:
+            # Merges the pieces of finishing rules (e.g. condition intervals) per series;
+            # windows within a container, so it adds a sort but no shuffle.
+            df = finish_rows(df, plan, self.config)
+        order = [F.col(VARIANT_COL)] if plan is not None and finishing_rules(plan) else [F.lit(1)]
         w = Window.partitionBy(self.config.container_id_col, self.config.channel_id_col).orderBy(
-            F.lit(1)
+            *order
         )
         df = df.withColumn("_rn", F.row_number().over(w))
         for col_name in ["selector_ids", *(container_meta_cols or [])]:
@@ -1756,7 +1789,7 @@ class DefaultSolver(QuerySolver):
         self._validate_calculated_channel_id_type(query)
         col_map = self.config.col_map
         q, joined_df, container_count, plan, targets = self._prepare_channels_join(
-            query, channels_df, native_selections=selections
+            query, channels_df, calculated_channels=selections
         )
 
         if targets is not None:
@@ -1785,6 +1818,7 @@ class DefaultSolver(QuerySolver):
             schema,
             solve_udf,
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
+            plan=plan,
         )
 
         return attach_identity(res, selections, self.config.channel_id_col)
@@ -1805,3 +1839,12 @@ class DefaultSolver(QuerySolver):
                 "Calculated channels need an integer or long channel_id column, got "
                 f"{dtype.simpleString()}."
             )
+
+
+def _native_result(calculated_channels, solve_selections):
+    """The call's result of a plan computed without the pandas UDF, ``None`` if it needs it."""
+    if calculated_channels is not None:
+        return lambda plan: plan.native_targets(calculated_channels)
+    if solve_selections is not None:
+        return lambda plan: plan.native_selections(solve_selections)
+    return lambda _: None

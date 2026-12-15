@@ -1,11 +1,18 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Benchmark: compare
-# MAGIC Compares each scenario with the median of its last 5 runs on `baseline_ref` that passed the
-# MAGIC gate (same benchmark version and compute, no config overrides). Returns markdown, stores the
-# MAGIC verdict in `gate_passed` and sets the task value `regressions` for `gate`. Warns when gold
-# MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of
-# MAGIC `full_pushdown` that aren't bit-identical to `full`'s (`rows_hash`) are a regression.
+# MAGIC Compares each scenario with the median of its last 5 runs on `baseline_ref` in which it didn't
+# MAGIC regress (same benchmark version and compute, no config overrides). Returns markdown, stores the
+# MAGIC verdicts in `gate_passed` (the run) and `regressed` (each scenario), and sets the task value
+# MAGIC `regressions` for `gate`. A memory metric at most `MEMORY_NOISE_SHARE` or `MEMORY_NOISE_BYTES`
+# MAGIC above the baseline, whichever is larger, is noise, not a regression. Warns when gold
+# MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
+# MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
+# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression of both; a pair
+# MAGIC whose other half failed or didn't run doesn't join a baseline either. Reports the plan
+# MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
+# MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
+# MAGIC facts that differ from the baseline's.
 
 # COMMAND ----------
 
@@ -25,16 +32,31 @@ import statistics
 
 import pyspark.sql.functions as F
 from bench_utils import params, spark
-from benchmark_metrics import GATED, METRICS, compute_kind
-from benchmark_report import COMPUTE_SCENARIOS
+from benchmark_metrics import (
+    GATED,
+    MEMORY_NOISE_BYTES,
+    MEMORY_NOISE_SHARE,
+    METRICS,
+    compute_kind,
+    within_noise,
+)
+from benchmark_plans import diff as plan_diff
+from benchmark_report import GATED_SCENARIOS as ALL_GATED_SCENARIOS
+from benchmark_report import (
+    COMPUTE_SCENARIOS,
+    PLAN_INVARIANTS,
+    PLAN_INVARIANTS_GATED,
+    PLAN_SCENARIOS,
+    PUSHDOWN_PAIRS,
+    broken_invariants,
+)
+from fingerprints import fingerprint_diff
 
 p = params()
 BASELINE_RUNS = 5
 # Gated metrics of this compute, checked in the longer scenarios.
 GATED = GATED[compute_kind()]
-GATED_SCENARIOS = {"full", "full_pushdown", "wide_report", "python_udfs"} & set(
-    p.selected(COMPUTE_SCENARIOS[compute_kind()])
-)
+GATED_SCENARIOS = ALL_GATED_SCENARIOS & set(p.selected(COMPUTE_SCENARIOS[compute_kind()]))
 # Fingerprint sums may differ in the last digits, as Spark sums in any order.
 FINGERPRINT_RTOL = 1e-6
 # With and without pushdown, in one run: the sums of the gold tables without `rows_hash`.
@@ -48,7 +70,8 @@ first = next(iter(current.values()))
 baseline_rows = (
     results.where(
         (F.col("status") == "success")
-        & F.col("gate_passed")
+        # Rows from before `regressed`: their run's verdict.
+        & ~F.coalesce(F.col("regressed"), ~F.col("gate_passed"))
         & (F.col("git_ref") == p.baseline_ref)
         & (F.col("benchmark_version") == first.benchmark_version)
         & (F.col("compute") == first.compute)
@@ -62,32 +85,51 @@ baseline_rows = (
 # COMMAND ----------
 
 
+def gib(nbytes):
+    return f"{nbytes / 2**30:.2f} GiB"
+
+
 def fmt(metric, value):
     if value is None:
         return "–"
     if metric.endswith("_bytes"):
-        return f"{value / 2**30:.2f} GiB"
+        return gib(value)
     if metric.endswith("_s"):
         return f"{value:.1f} s"
+    if metric.endswith("_share"):
+        return f"{value:.0%}"
     return f"{value:,.0f}"
 
 
-def fingerprint_diff(actual, expected, rtol=FINGERPRINT_RTOL, exact_hashes=False):
-    """Keys that differ; the `rows_hash`es (exactly) only with `exact_hashes`, as last digits
-    of the values may change between commits."""
-    keys = sorted(
-        k
-        for k in set(actual or {}) | set(expected or {})
-        if not k.endswith("_hash") or (exact_hashes and k.endswith(".rows_hash"))
-    )
-    return [
-        k
-        for k in keys
-        if k not in actual
-        or k not in expected
-        or (k.endswith("_hash") and actual[k] != expected[k])
-        or abs(actual[k] - expected[k]) > rtol * max(abs(expected[k]), 1.0)
+def regress(scenario, message):
+    """Records a regression of *scenario*, which keeps its row out of later baselines."""
+    regressions.append(message)
+    regressed.add(scenario)
+
+
+def plan_findings(scenario, run, base):
+    """The plan line of *scenario*'s run, its broken plan invariants, and its plan changes."""
+    invariants = PLAN_INVARIANTS[compute_kind()].get(scenario, [])
+    complete = run["plan_complete"] == 1
+    messages = broken_invariants(scenario, compute_kind(), run["plan"]) or []
+    broken = [f"{scenario}: plan {message}" for message in messages]
+    previous = base[0]["plan"] if base else None
+    changed = plan_diff(run["plan"], previous) if previous is not None else []
+    facts = [
+        f"{fmt('', run['solve_queries'])} solve queries of {fmt('', run['plan_queries'])}",
+        f"per solve query at most {fmt('', run['max_channel_scans'])} channel scans, "
+        f"{fmt('', run['max_shuffles'])} shuffles, "
+        f"{fmt('', run['max_python_udf_ops'])} Python UDF operators",
     ]
+    if run["photon_share"] is not None:
+        facts.append(f"Photon {fmt('photon_share', run['photon_share'])} of the task time")
+    text = f"Plan: {'; '.join(facts)}" + ("" if complete else " (incomplete)") + "."
+    lines = [text]
+    if invariants and not broken:
+        lines.append(
+            "✅ Plan invariants hold: " + ", ".join(f"`{i.describe()}`" for i in invariants) + "."
+        )
+    return lines, broken, changed
 
 
 lines = [
@@ -97,7 +139,7 @@ lines = [
     f"overrides `{first.config_overrides}`, baseline: last {BASELINE_RUNS} runs on "
     f"`{p.baseline_ref}`.",
 ]
-regressions, warnings = [], []
+regressions, warnings, regressed = [], [], set()
 for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
     run = current.get(scenario)
     if run is None:  # Its task failed before recording anything.
@@ -108,7 +150,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
     lines += ["", f"### `{scenario}` ({run.status})", ""]
     if run.status != "success":
         lines.append(f"Failed: `{run.error}`")
-        regressions.append(f"{scenario} failed")
+        regress(scenario, f"{scenario} failed")
         continue
     if not base:
         lines += ["No baseline yet: this run starts it.", ""]
@@ -125,52 +167,77 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         flag = ""
         gated = scenario in GATED_SCENARIOS and metric in GATED
         if gated and delta is not None and delta > p.max_regression:
-            regressions.append(f"{scenario}.{metric} {delta:+.0%}")
-            flag = " ❌"
+            if within_noise(metric, value, median):
+                flag = (
+                    f" (noise: ≤ {MEMORY_NOISE_SHARE:.0%} or {gib(MEMORY_NOISE_BYTES)} more, "
+                    "not gated)"
+                )
+            else:
+                regress(scenario, f"{scenario}.{metric} {delta:+.0%}")
+                flag = " ❌"
         delta_text = f"{delta:+.1%}{flag}" if delta is not None else "–"
         lines.append(
             f"| `{metric}` | {fmt(metric, value)} | {fmt(metric, median)} | {delta_text} |"
         )
     if run.fingerprint is not None and base and base[0].fingerprint is not None:
-        diff = fingerprint_diff(run.fingerprint, base[0].fingerprint)
+        diff = fingerprint_diff(run.fingerprint, base[0].fingerprint, FINGERPRINT_RTOL)
         if diff:
             warnings.append(f"{scenario}: gold tables differ from the baseline: {diff[:10]}")
+    if scenario in PLAN_SCENARIOS:
+        plan_lines, broken, changed = plan_findings(scenario, run, base)
+        lines += ["", *plan_lines]
+        for message in broken:
+            if PLAN_INVARIANTS_GATED[compute_kind()]:
+                regress(scenario, message)
+            else:
+                warnings.append(message)
+        if changed:
+            warnings.append(f"{scenario}: plan facts differ from the baseline: {changed[:10]}")
 
 # Re-ingested trips give the same gold tables again.
 full, delta = current.get("full"), current.get("incremental_delta")
 if full and delta and full.fingerprint is not None and delta.fingerprint is not None:
-    diff = fingerprint_diff(delta.fingerprint, full.fingerprint)
+    diff = fingerprint_diff(delta.fingerprint, full.fingerprint, FINGERPRINT_RTOL)
     if diff:
         warnings.append(f"incremental_delta: gold tables differ from full's: {diff[:10]}")
 
 # Pushdown changes how, not what, is computed: the gold tables equal those without it.
-pushdown = current.get("full_pushdown")
-if full and pushdown and full.status == "success" and pushdown.status == "success":
-    if full.fingerprint is None or pushdown.fingerprint is None:
-        regressions.append("full_pushdown: no fingerprint to compare with full's")
+for name, reference in PUSHDOWN_PAIRS.items():
+    pushdown, plain = current.get(name), current.get(reference)
+    if not (plain and pushdown and plain.status == "success" and pushdown.status == "success"):
+        # Unverified gold tables: neither half joins a baseline.
+        regressed.update({name, reference})
+        continue
+    failure = None
+    if plain.fingerprint is None or pushdown.fingerprint is None:
+        failure = f"{name}: no fingerprint to compare with {reference}'s"
     else:
         diff = fingerprint_diff(
-            pushdown.fingerprint, full.fingerprint, rtol=PUSHDOWN_RTOL, exact_hashes=True
+            pushdown.fingerprint, plain.fingerprint, rtol=PUSHDOWN_RTOL, exact_hashes=True
         )
         hashed = sorted(
-            k.removesuffix(".rows_hash") for k in full.fingerprint if k.endswith(".rows_hash")
+            k.removesuffix(".rows_hash") for k in plain.fingerprint if k.endswith(".rows_hash")
         )
         if diff:
-            regressions.append(f"full_pushdown: gold tables differ from full's: {diff[:10]}")
+            failure = f"{name}: gold tables differ from {reference}'s: {diff[:10]}"
         elif not hashed:
-            regressions.append("full_pushdown: no rows_hash to compare with full's")
+            failure = f"{name}: no rows_hash to compare with {reference}'s"
         else:
             lines += [
                 "",
-                f"✅ `full_pushdown`: gold tables bit-identical to `full`'s ({', '.join(hashed)}); "
-                f"the others' sums within {PUSHDOWN_RTOL:g}.",
+                f"✅ `{name}`: gold tables bit-identical to `{reference}`'s "
+                f"({', '.join(hashed)}); the others' sums within {PUSHDOWN_RTOL:g}.",
             ]
+    if failure:
+        # Either half may be wrong.
+        regress(name, failure)
+        regressed.add(reference)
     changes = [
-        f"`{m}` {(pushdown[m] - full[m]) / full[m]:+.1%}"
+        f"`{m}` {(pushdown[m] - plain[m]) / plain[m]:+.1%}"
         for m in GATED
-        if pushdown[m] is not None and full[m]
+        if pushdown[m] is not None and plain[m]
     ]
-    lines += ["", f"`full_pushdown` vs `full` of this run: {', '.join(changes)}."]
+    lines += ["", f"`{name}` vs `{reference}` of this run: {', '.join(changes)}."]
 
 lines.append("")
 lines += [f"⚠️ {w}" for w in warnings]
@@ -179,14 +246,17 @@ if regressions:
     lines.append(f"❌ Failed or above {limit}: {', '.join(regressions)}")
 else:
     lines.append(
-        f"✅ No regression above {limit} in {', '.join(GATED)} of "
-        f"{', '.join(sorted(GATED_SCENARIOS))}."
+        f"✅ No regression above {limit} (memory: also more than {MEMORY_NOISE_SHARE:.0%} and "
+        f"{gib(MEMORY_NOISE_BYTES)}) in "
+        f"{', '.join(GATED)} of {', '.join(sorted(GATED_SCENARIOS))}."
     )
 markdown = "\n".join(lines)
 print(markdown)
 
+flagged = ", ".join(f"'{s}'" for s in sorted(regressed)) or "NULL"
 spark.sql(
-    f"UPDATE {p.results} SET gate_passed = {not regressions} WHERE job_run_id = '{p.job_run_id}'"
+    f"UPDATE {p.results} SET gate_passed = {not regressions}, "
+    f"regressed = coalesce(scenario IN ({flagged}), false) WHERE job_run_id = '{p.job_run_id}'"
 )
 dbutils.jobs.taskValues.set(key="regressions", value=json.dumps(regressions))
 dbutils.notebook.exit(markdown)

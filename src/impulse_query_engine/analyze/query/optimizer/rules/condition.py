@@ -1,0 +1,254 @@
+"""Pushdown rule computing comparisons of a channel with a scalar natively in Spark."""
+
+from __future__ import annotations
+
+import math
+import operator
+from collections.abc import Mapping
+
+import pyspark.sql.functions as F
+from pyspark.sql import Column, Window
+
+from impulse_query_engine.analyze.metadata.time_series_expression import (
+    SeriesType,
+    TimeSeriesExpression,
+)
+
+from ..context import RowsContext, Sample, SeriesContext, StepContext
+from ..contract import LinkContract, Phase, Shape
+from ..pushdown import (
+    Operand,
+    Pushdown,
+    PushdownContext,
+    PushdownRule,
+    series_and_scalar,
+    series_input,
+)
+
+_OP, _THRESHOLD, _ALIAS = "op", "threshold", "alias"
+#: The comparisons by parameter name; ``ne`` treats NaN differently (see ``_holds``).
+_OPS = {
+    "gt": operator.gt,
+    "ge": operator.ge,
+    "lt": operator.lt,
+    "le": operator.le,
+    "eq": operator.eq,
+    "ne": operator.ne,
+}
+_OP_NAMES = {fn: name for name, fn in _OPS.items()}
+#: ``scalar op x`` as the same comparison with the series first.
+_FLIPPED = {"gt": "lt", "ge": "le", "lt": "gt", "le": "ge", "eq": "eq", "ne": "ne"}
+
+
+def _contract(phases: tuple[Phase, ...], converted: bool) -> LinkContract:
+    # Pieces end at their last sample and the step only drops rows: the order is kept.
+    return LinkContract(
+        phases,
+        emits=Shape.INTERVALS,
+        keeps_order=True,
+        may_emit_nothing=True,
+        converted=converted,
+    )
+
+
+#: On a channel: the pieces in the chunk pass, then the merge.
+_ON_CHANNEL = (Phase.CHANNEL, Phase.CONTAINER)
+#: On a source's rows: the selection, the pieces chunk by chunk, then the merge.
+_ON_SOURCE = (Phase.ROW, Phase.CHUNK, Phase.CONTAINER)
+#: The contracts by (on a source, aliased): aliased comparisons compare converted values.
+_CONTRACTS = {
+    (on_source, alias): _contract(_ON_SOURCE if on_source else _ON_CHANNEL, alias)
+    for on_source in (False, True)
+    for alias in (False, True)
+}
+
+
+class ConditionPushdownRule(PushdownRule):
+    """Pushes ``channel op scalar`` (``>``, ``>=``, ``<``, ``<=``, ``==``, ``!=``) down to Spark.
+
+    The series is a continuous physical or aliased selection, or a pushdown whose
+    derived rows are its samples (e.g. ``rpm.resample(1e6) > 4000``); the scalar may
+    come first (``500 < rpm``).  The result is what pandas computes,
+    ``Intervals(tstarts[holds], tends[holds], merge_overlaps=True)``: the samples
+    where the comparison holds, merged where one starts at or before the previous
+    one's ``tend``.  Comparisons follow numpy: NaN and null values satisfy only
+    ``!=``.  Aliased selections compare unit-converted values.
+
+    Spark computes the merged intervals in two passes:
+
+    1. **Pieces**, in the ordered pass, chunk by chunk: runs of consecutive selected
+       samples that pandas merges for certain.  A sample only joins the previous one
+       of its chunk if both are selected, it has a positive duration and starts at or
+       before the previous ``tend``, and the previous ``tstart`` is not null (null
+       times sort first in Spark but last in the UDF's cache).  A piece is shipped as
+       ``(tstart of its first sample, tend of its last sample)``.
+    2. **Merge**, in the finishing pass over the pieces of a series: pandas merges
+       consecutive samples pairwise, so merging consecutive pieces makes exactly the
+       comparisons pandas makes between their samples, including its rules for a
+       trailing zero-duration interval and for dropping empty intervals.
+
+    On a pushdown, the comparison runs on the rows its source emits, in the
+    source's pass: a row-local step (:meth:`step_keep`) keeps the rows where it holds, and the
+    pieces are then built from those rows chunk by chunk, as from samples (the pieces
+    only join samples within their chunk).  The source's limits apply as well.
+
+    The derived rows are the merged intervals.
+
+    Exact unless two selected samples share a ``tstart``: Spark orders them by
+    ``tend`` and value, the UDF's cache in their arbitrary arrival order, and pandas'
+    merge depends on the order.
+    """
+
+    name = "condition"
+
+    def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
+        comparison = _comparison(node)
+        if comparison is None:
+            return None
+        series, op, threshold = comparison
+        # The channel's samples, or a source's rows (computed by the step).
+        source = series_input(operand(series))
+        if source is None or source.selector.series_type is not SeriesType.CONTINUOUS:
+            return None
+        return Pushdown(
+            rule=self,
+            selector=source.selector,
+            # The alias flag is part of the variant key: the selector id ignores it.
+            params=(
+                (_OP, op),
+                (_THRESHOLD, threshold),
+                (_ALIAS, bool(source.selector.uses_alias)),
+            ),
+            consumed=source.consumed,
+            sources=source.sources,
+        )
+
+    def contract(self, pushdown: Pushdown) -> LinkContract:
+        return _CONTRACTS[(bool(pushdown.sources), dict(pushdown.params)[_ALIAS])]
+
+    def supports(self, pushdown: Pushdown, context: PushdownContext) -> bool:
+        return context.numeric
+
+    def data_params(self, pushdown: Pushdown) -> frozenset[str]:
+        # A NaN threshold changes the comparison's expression; others are read per row.
+        threshold = dict(pushdown.params)[_THRESHOLD]
+        return frozenset() if math.isnan(threshold) else frozenset({_THRESHOLD})
+
+    # --- pass 1: pieces --------------------------------------------------------------
+
+    def row_columns(self, ctx: SeriesContext) -> Mapping[str, Column]:
+        selected, joins = ctx.col("selected"), ctx.col("joins")
+        value = ctx.converted_value
+        running = ctx.in_chunk.rowsBetween(Window.unboundedPreceding, Window.currentRow)
+        return {
+            "selected": ctx.per_variant(lambda p: _holds(p, value)),
+            # The sample continues the piece of the previous sample in its chunk.
+            "joins": F.coalesce(
+                selected
+                & ~ctx.first_in_chunk
+                & _greater(ctx.tend, ctx.tstart)
+                & F.coalesce(F.lag(selected).over(ctx.in_chunk), F.lit(False))
+                & ctx.prev.tstart.isNotNull()
+                & _at_most(ctx.tstart, ctx.prev.tend),
+                F.lit(False),
+            ),
+            # The piece's first tstart, wrapped so a null tstart is not skipped.
+            "start": F.when(~joins, F.struct(ctx.tstart.alias("t"))).otherwise(
+                F.last(
+                    F.when(selected & ~joins, F.struct(ctx.tstart.alias("t"))), ignorenulls=True
+                ).over(running)
+            ),
+            "next_joins": F.coalesce(F.lead(joins).over(ctx.in_chunk), F.lit(False)),
+        }
+
+    def keep(self, ctx: SeriesContext) -> Column:
+        # The last sample of each piece.
+        return ctx.col("selected") & ~ctx.col("next_joins")
+
+    def emit(self, ctx: SeriesContext) -> Column:
+        # The piece ends at its last sample's own tend.
+        return F.array(ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None)))
+
+    # --- on a source's rows -----------------------------------------------------------
+
+    def step_keep(self, pushdown: Pushdown, row: Sample, ctx: StepContext) -> Column:
+        # The rows where the comparison holds; the pieces pass joins them chunk by chunk.
+        return _holds(pushdown, ctx.converted(row.value))
+
+    # --- pass 2: merge ---------------------------------------------------------------
+
+    def finish_columns(self, ctx: RowsContext) -> Mapping[str, Column]:
+        starts = ctx.col("starts")
+        trailing_point = (
+            ctx.is_last & _equal(ctx.tstart, ctx.tend) & _equal(ctx.prev.tend, ctx.tend)
+        )
+        return {
+            # The piece starts a merged interval (pandas: tstarts[i] > tends[i - 1]); a
+            # trailing zero-duration piece ending with the previous one stays apart.
+            "starts": ctx.is_first | ~_at_most(ctx.tstart, ctx.prev.tend) | trailing_point,
+            "start": F.last(
+                F.when(starts, F.struct(ctx.tstart.alias("t"))), ignorenulls=True
+            ).over(ctx.running),
+            "ends": F.coalesce(F.lead(starts).over(ctx.series), F.lit(True)),
+        }
+
+    def finish_keep(self, ctx: RowsContext) -> Column:
+        start = ctx.col("start").getField("t")
+        # pandas drops empty intervals, the last one only if it ends before it starts.
+        empty = F.when(ctx.is_last, _greater(start, ctx.tend)).otherwise(
+            _greater_equal(start, ctx.tend)
+        )
+        return ctx.col("ends") & ~empty
+
+    def finish_row(self, ctx: RowsContext) -> Column:
+        return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
+
+
+def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, float] | None:
+    """``(series, op, threshold)`` if *node* compares a series with a real scalar.
+
+    A scalar first (``500 < rpm``) is flipped to the series first.
+    """
+    operands = series_and_scalar(node, _OP_NAMES)
+    if operands is None:
+        return None
+    series, op, threshold, scalar_first = operands
+    return series, _FLIPPED[op] if scalar_first else op, threshold
+
+
+def _holds(pushdown: Pushdown, value: Column) -> Column:
+    """Whether ``value op threshold`` holds as numpy evaluates it; never null.
+
+    The threshold may be a column (a data parameter), which is never NaN.
+    """
+    params = dict(pushdown.params)
+    op, threshold = params[_OP], params[_THRESHOLD]
+    missing = value.isNull() | F.isnan(value)
+    nan = not isinstance(threshold, Column) and math.isnan(threshold)
+    if op == "ne":
+        return F.lit(True) if nan else missing | (value != F.lit(threshold))
+    if nan:
+        return F.lit(False)
+    compared = _OPS[op](value, F.lit(threshold))
+    return ~missing & F.coalesce(compared, F.lit(False))
+
+
+def _numpy(compared: Column, a: Column, b: Column) -> Column:
+    """*compared* as numpy evaluates it on *a* and *b*: false with NaN or null; never null."""
+    return F.coalesce(~F.isnan(a) & ~F.isnan(b) & compared, F.lit(False))
+
+
+def _at_most(a: Column, b: Column) -> Column:
+    return _numpy(a <= b, a, b)
+
+
+def _greater(a: Column, b: Column) -> Column:
+    return _numpy(a > b, a, b)
+
+
+def _greater_equal(a: Column, b: Column) -> Column:
+    return _numpy(a >= b, a, b)
+
+
+def _equal(a: Column, b: Column) -> Column:
+    return _numpy(a == b, a, b)

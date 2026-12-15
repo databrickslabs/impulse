@@ -5,7 +5,6 @@ title: impulse_query_engine.model.series.intervals
 
 Intervals class implementation
 
-
 ## Intervals
 
 ```python
@@ -27,8 +26,8 @@ Initialize the Intervals object.
 
 - `tstarts` (`numpy.ndarray or array-like`): Array of interval start times.
 - `tends` (`numpy.ndarray or array-like`): Array of interval end times.
-- `merge_overlaps` (`bool`): If True, merge overlapping and consecutive intervals (default is False).
-- `del_last_empty` (`bool`): If True, remove empty intervals at the end (default is False).
+- `merge_overlaps` (`bool, optional`): If True, merge overlapping and consecutive intervals (default is False).
+- `del_last_empty` (`bool, optional`): If True, remove empty intervals at the end (default is False).
 
 #### dtype
 
@@ -64,7 +63,7 @@ Merge overlapping and consecutive intervals together.
 
 **Arguments**:
 
-- `inplace` (`bool`): If True, modifies the current object in place (default is False).
+- `inplace` (`bool, optional`): If True, modifies the current object in place (default is False).
 
 **Returns**:
 
@@ -82,13 +81,13 @@ Merge intervals whose gap is strictly less than d time units.
 
 - `d` (`float`): Maximum gap (in time units) between consecutive intervals to merge.
 
-**Raises**:
-
-- `ValueError`: If d is negative.
-
 **Returns**:
 
 `Intervals`: New Intervals object with close intervals merged.
+
+**Raises**:
+
+- `ValueError`: If d is negative.
 
 #### debounce
 
@@ -97,7 +96,6 @@ def debounce(d: float) -> Intervals
 ```
 
 Keep intervals only after the signal state has sustained for at least d
-
 time units (debounce / sustaining semantics).
 
 Short intervals (duration < d) that follow a confirmed event within
@@ -107,25 +105,27 @@ is >= d) are discarded.  Long intervals (duration >= d) always start or
 extend a confirmed event.
 
 The difference from ``merge_intervals`` and ``filter`` is best shown
-with an example.  Consider ``d = 3`` (signal must sustain 3 units)::
+with an example.  Consider ``d = 3`` (signal must sustain 3 units):
 
-    original signal:    ________--__--__---------------____-____----__----__--__---
-    merge_intervals(3): ________-----------------------____-____------------------- (3 events)
-    filter(3):          ________________---------------_________----__----______--- (4 events)
-    debounce(3):        ________________---------------_________------------------- (2 events)
+```
+original signal:    ________--__--__---------------____-____----__----__--__---
+merge_intervals(3): ________-----------------------____-____------------------- (3 events)
+filter(3):          ________________---------------_________----__----______--- (4 events)
+debounce(3):        ________________---------------_________------------------- (2 events)
+```
 
 **Arguments**:
 
 - `d` (`float`): Debounce threshold in time units.  The signal must sustain for at
-least this long to be recognised as a valid event.
-
-**Raises**:
-
-- `ValueError`: If d is negative.
+  least this long to be recognised as a valid event.
 
 **Returns**:
 
 `Intervals`: New Intervals object with debounced intervals.
+
+**Raises**:
+
+- `ValueError`: If d is negative.
 
 #### filter
 
@@ -139,13 +139,13 @@ Remove intervals whose duration is strictly less than d time units.
 
 - `d` (`float`): Minimum duration (in time units) for an interval to be kept.
 
-**Raises**:
-
-- `ValueError`: If d is negative.
-
 **Returns**:
 
 `Intervals`: New Intervals object with short intervals removed.
+
+**Raises**:
+
+- `ValueError`: If d is negative.
 
 #### starts
 
@@ -397,13 +397,13 @@ Find intersections between intervals or points in time.
 - `obj1` (`Intervals or PointsInTime`): First object to check for intersection.
 - `obj2` (`Intervals or PointsInTime`): Second object to check for intersection.
 
-**Raises**:
-
-- `NotImplementedError`: If argument types are not Intervals or PointsInTime.
-
 **Returns**:
 
 `list of tuple`: List of index pairs indicating intersections.
+
+**Raises**:
+
+- `NotImplementedError`: If argument types are not Intervals or PointsInTime.
 
 #### empty
 

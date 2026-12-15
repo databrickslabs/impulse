@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "https://github.com/databrickslabs/impulse"
 TARGET = ROOT / "skills" / "impulse"
+WHEELS = ROOT / "wheels"
 
 
 def manifest(folder: Path) -> str:
@@ -47,10 +48,21 @@ def check(tag: str) -> None:
     print(f"skills/impulse matches skills/ at {tag}")
 
 
+def check_wheel(url: str) -> None:
+    name = url.rsplit("/", 1)[1]
+    with urllib.request.urlopen(url) as response:
+        released = response.read()
+    bundled = sorted(p.name for p in WHEELS.iterdir()) if WHEELS.is_dir() else []
+    if bundled != [name] or (WHEELS / name).read_bytes() != released:
+        raise SystemExit(f"wheels/ must hold only {name}, identical to {url}. Run this script with the pinned tag to restore it.")
+    print(f"wheels/{name} matches {url}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("tag", nargs="?", help="release to pin, like v1.2.3")
     parser.add_argument("--check", action="store_true", help="only check that skills/impulse matches skills/ at the pinned release")
+    parser.add_argument("--check-wheel", action="store_true", help="only check that wheels/ holds the wheel of the pinned release")
     args = parser.parse_args()
     lock_path = ROOT / "impulse.lock"
     lock = tomllib.loads(lock_path.read_text())
@@ -58,6 +70,11 @@ def main() -> None:
         if args.tag:
             parser.error("--check takes no tag, it checks the pinned release")
         check(f"v{lock['version']}")
+        return
+    if args.check_wheel:
+        if args.tag:
+            parser.error("--check-wheel takes no tag, it checks the pinned release")
+        check_wheel(lock["wheel"])
         return
     if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag or ""):
         raise SystemExit("tag must look like v1.2.3")
@@ -78,14 +95,18 @@ def main() -> None:
             print(f"Upstream changes {previous}..{args.tag}:\n{log}")
 
     wheel = f"{REPO}/releases/download/{args.tag}/databricks_impulse-{version}-py3-none-any.whl"
-    with urllib.request.urlopen(urllib.request.Request(wheel, method="HEAD")) as response:
+    with urllib.request.urlopen(wheel) as response:
         if response.status != 200:
             raise SystemExit(f"release wheel not found: {wheel}")
+        data = response.read()
+    shutil.rmtree(WHEELS, ignore_errors=True)
+    WHEELS.mkdir()
+    (WHEELS / wheel.rsplit("/", 1)[1]).write_bytes(data)
     text = lock_path.read_text()
     text = re.sub(r'^version = ".*"$', f'version = "{version}"', text, flags=re.M)
     text = re.sub(r'^wheel = ".*"$', f'wheel = "{wheel}"', text, flags=re.M)
     lock_path.write_text(text)
-    print(f"impulse.lock now pins {version}; skills/impulse synced from {args.tag}")
+    print(f"impulse.lock now pins {version}; skills/impulse and wheels/ synced from {args.tag}")
 
 
 if __name__ == "__main__":

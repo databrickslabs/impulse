@@ -45,6 +45,11 @@ coverage:
 	$(UV_RUN) pytest tests/ --cov=src --cov-branch --cov-report=html
 	open htmlcov/index.html
 
+mdf-coverage:
+	$(UV_RUN) coverage run -m pytest tests/impulse_data_sources/mdf -q --no-cov
+	$(UV_RUN) coverage report --include='src/impulse_data_sources/mdf/*' \
+	  --fail-under=95 --precision=1
+
 # Run the end-to-end suite on Databricks. Needs the Databricks CLI and workspace auth.
 test-e2e:
 	databricks bundle deploy -t e2e
@@ -63,8 +68,11 @@ benchmark-serverless:
 build:
 	uv build --require-hashes --build-constraints=.build-constraints.txt
 
+# Regenerate the API reference. PYTHONPATH makes the custom docstring processor in
+# docs/impulse/numpy_docstrings.py importable; it fails when a docstring loses content in
+# rendering. CI also fails when the committed pages differ.
 update-api-docs:
-	cd docs/impulse && uv run pydoc-markdown
+	cd docs/impulse && PYTHONPATH=.$${PYTHONPATH:+:$$PYTHONPATH} $(UV_RUN) pydoc-markdown
 
 lock-dependencies: UV_LOCKED := 0
 lock-dependencies:
@@ -82,4 +90,4 @@ fork-sync:
 	./.github/scripts/fork-sync-pr.sh $(PR)
 
 .DEFAULT: all
-.PHONY: all clean dev lint fmt test test-e2e benchmark benchmark-serverless coverage build update-api-docs lock-dependencies fork-sync
+.PHONY: all clean dev lint fmt test mdf-coverage test-e2e benchmark benchmark-serverless coverage build update-api-docs lock-dependencies fork-sync

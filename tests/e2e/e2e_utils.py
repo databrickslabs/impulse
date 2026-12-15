@@ -1,6 +1,7 @@
 """Shared helpers for the e2e notebooks."""
 
 import io
+import json
 import os
 from types import SimpleNamespace
 
@@ -9,7 +10,8 @@ import pyspark.sql.functions as F
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.runtime import dbutils
 from databricks.sdk.service.workspace import ImportFormat
-from pyspark.sql import SparkSession
+from fingerprints import describe_diff, fingerprint, fingerprint_diff
+from pyspark.sql import SparkSession, Window
 from pyspark.testing import assertDataFrameEqual
 
 from impulse_reporting.aggregations.histogram import HistogramDuration
@@ -36,12 +38,15 @@ def params():
         "schema",
         "source_catalog",
         "source_schema",
+        "fleet_source_schema",
         "prefix",
         "expected_dir",
         "actual_dir",
     ]
     p = SimpleNamespace(**{n: dbutils.widgets.get(n) for n in names})
     p.source = f"{p.source_catalog}.{p.source_schema}."
+    # The benchmark's dataset, read by the fleet tests.
+    p.fleet_source = f"{p.source_catalog}.{p.fleet_source_schema}."
     return p
 
 
@@ -191,14 +196,19 @@ def expected(p, name, schema, test=None):
     return df.select([F.col(f.name).cast(f.dataType) for f in schema.fields])
 
 
-def save_actual(p, name, df):
+def upload_actual(p, filename, text):
+    """Upload `text` as `<actual_dir>/<prefix>/<filename>`; returns its path."""
     # The workspace API takes paths without the /Workspace mount prefix.
     folder = f"{p.actual_dir.removeprefix('/Workspace')}/{p.prefix}"
     ws.workspace.mkdirs(folder)
-    csv = df.select([F.col(c).cast("string") for c in df.columns]).toPandas().to_csv(index=False)
-    path = f"{folder}/{name}.csv"
-    ws.workspace.upload(path, io.BytesIO(csv.encode()), format=ImportFormat.AUTO, overwrite=True)
+    path = f"{folder}/{filename}"
+    ws.workspace.upload(path, io.BytesIO(text.encode()), format=ImportFormat.AUTO, overwrite=True)
     return path
+
+
+def save_actual(p, name, df):
+    csv = df.select([F.col(c).cast("string") for c in df.columns]).toPandas().to_csv(index=False)
+    return upload_actual(p, f"{name}.csv", csv)
 
 
 def check(p, name, actual, expected_rows=None, test=None, where=None):
@@ -219,3 +229,64 @@ def check(p, name, actual, expected_rows=None, test=None, where=None):
         print(f"{name}: actual rows saved to {save_actual(p, name, actual)}")
         raise
     print(f"{name}: OK ({actual.count()} rows)")
+
+
+def assert_same_rows(name, actual, expected):
+    """Same rows (as multisets, columns by position), compared in Spark."""
+    missing, extra = expected.exceptAll(actual), actual.exceptAll(expected)
+    n_missing, n_extra = missing.count(), extra.count()
+    assert n_missing == 0 and n_extra == 0, (
+        f"{name}: {n_missing} expected rows missing, e.g. {missing.take(5)}; "
+        f"{n_extra} unexpected rows, e.g. {extra.take(5)}"
+    )
+    print(f"{name}: OK ({actual.count()} rows)")
+
+
+def assert_windows_tile(windows, containers, length):
+    """The windows of `length` tile each container from `start_ts` to `stop_ts`."""
+    by_start = Window.partitionBy("container_id").orderBy("start_ts")
+    windows = windows.withColumn("prev_end", F.lag("end_ts").over(by_start))
+    gaps = windows.where(F.abs(F.col("start_ts") - F.col("prev_end")) > 1e-6)
+    assert gaps.count() == 0, f"gaps or overlaps between windows: {gaps.take(5)}"
+    tiling = windows.groupBy("container_id").agg(
+        F.min("start_ts").alias("first"), F.max("end_ts").alias("last"), F.count("*").alias("n")
+    )
+    bad = containers.join(tiling, "container_id", "left").where(
+        F.col("n").isNull()
+        | (F.abs(F.col("first") - F.col("start_ts")) > 1e-6)
+        | (F.abs(F.col("last") - F.col("stop_ts")) > 1e-6)
+        | (F.col("n") != F.ceil((F.col("stop_ts") - F.col("start_ts")) / length))
+    )
+    assert bad.count() == 0, f"windows don't tile the containers: {bad.take(5)}"
+
+
+# Sums may differ in the last digits; `rows_hash` is exact.
+FINGERPRINT_RTOL = 1e-9
+# Larger gold tables aren't uploaded on a mismatch.
+MAX_UPLOAD_ROWS = 200_000
+
+
+def check_fingerprint(p, prefix, expected_name):
+    """Compare the fingerprint of `<prefix>_*` with `expected/fleet/<expected_name>.json`. On a
+    mismatch, upload the actual fingerprint and small gold tables to `<actual_dir>/<prefix>/`."""
+    actual = fingerprint(spark, p.catalog, p.schema, prefix)
+    path = os.path.join(p.expected_dir, "fleet", f"{expected_name}.json")
+    expected_fp = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            expected_fp = json.load(f)
+    diff = fingerprint_diff(actual, expected_fp, FINGERPRINT_RTOL, exact_hashes=True)
+    if not diff:
+        print(f"{prefix}: fingerprint OK ({len(actual)} values, {expected_name}.json)")
+        return
+    text = json.dumps(dict(sorted(actual.items())), indent=1) + "\n"
+    print(f"{prefix}: actual fingerprint saved to {upload_actual(p, f'{prefix}.json', text)}")
+    tables = {k.split(".")[0] for k in actual}
+    for table in sorted(tables):
+        if actual.get(f"{table}.count", 0) <= MAX_UPLOAD_ROWS:
+            save_actual(p, f"{prefix}_{table}", gold(p, table, prefix=prefix))
+    lines = describe_diff(actual, expected_fp, diff)
+    raise AssertionError(
+        f"{prefix}: fingerprint differs from {expected_name}.json in {len(diff)} values:\n"
+        + "\n".join(lines[:40])
+    )

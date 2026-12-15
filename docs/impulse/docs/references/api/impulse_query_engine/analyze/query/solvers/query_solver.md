@@ -20,7 +20,6 @@ columns** needed for container dimensions and event bounds (e.g.
 ``container_id``, ``start_ts``/``stop_ts`` or ``start_dt``/``stop_dt``),
 not only ``container_id``.
 
-
 #### scoped\_container\_metrics
 
 ```python
@@ -42,7 +41,7 @@ callers add those on top when needed.
 
 - `spark` (`pyspark.sql.SparkSession`): Active Spark session used to read the table.
 - `query` (`QueryBuilder`): Query object (database + config).
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Incremental subset to read instead of the full table.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Incremental subset to read instead of the full table.
 
 **Returns**:
 
@@ -61,13 +60,13 @@ Abstract method to filter containers by tags.
 - `spark` (`SparkSession`): Spark session used for query execution.
 - `query` (`QueryBuilder`): Query object containing filters and db info.
 
-**Raises**:
-
-- `NotImplementedError`: If not implemented by subclass.
-
 **Returns**:
 
 `pyspark.sql.DataFrame`: DataFrame filtered by container tags.
+
+**Raises**:
+
+- `NotImplementedError`: If not implemented by subclass.
 
 #### filter\_container\_metrics
 
@@ -85,16 +84,16 @@ Abstract method to filter containers by metrics.
 - `spark` (`SparkSession`): Spark session used for query execution.
 - `query` (`QueryBuilder`): Query object containing filters and db info.
 - `container_df` (`pyspark.sql.DataFrame`): DataFrame from filter_container_tags stage.
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Pre-filtered containers for incremental processing.
-When provided, restricts processing to only these containers.
-
-**Raises**:
-
-- `NotImplementedError`: If not implemented by subclass.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Pre-filtered containers for incremental processing.
+  When provided, restricts processing to only these containers.
 
 **Returns**:
 
 `pyspark.sql.DataFrame`: DataFrame containing filtered container metrics.
+
+**Raises**:
+
+- `NotImplementedError`: If not implemented by subclass.
 
 #### filter\_channel\_tags
 
@@ -112,13 +111,13 @@ Stage 3: Filter channels by measurements and tags.
 - `container_df` (`pyspark.sql.DataFrame`): DataFrame containing container information.
 - `selectors` (`list[TimeSeriesSelector]`): Non-aliased (direct) selectors extracted from the query.
 
-**Raises**:
-
-- `NotImplementedError`: If not implemented by subclass.
-
 **Returns**:
 
 `pyspark.sql.DataFrame`: DataFrame containing filtered channel tags.
+
+**Raises**:
+
+- `NotImplementedError`: If not implemented by subclass.
 
 #### filter\_channel\_metrics
 
@@ -136,14 +135,14 @@ Stage 4: Filter channels by metrics.
 - `channel_df` (`pyspark.sql.DataFrame`): DataFrame containing channel information.
 - `selectors` (`list[TimeSeriesSelector]`): Non-aliased (direct) selectors extracted from the query.
 
-**Raises**:
-
-- `NotImplementedError`: If not implemented by subclass.
-
 **Returns**:
 
 `pyspark.sql.DataFrame`: DataFrame with ``(container_id, channel_id, selector_ids)``
 where ``selector_ids`` is an array column.
+
+**Raises**:
+
+- `NotImplementedError`: If not implemented by subclass.
 
 #### filter\_aliased\_channel\_metrics
 
@@ -212,7 +211,7 @@ those containers.
 
 - `query` (`QueryBuilder`): Query object (selections + db info).
 - `channels_df` (`pyspark.sql.DataFrame`): Channel-match frame from the filter pipeline.
-- `pre_filtered_containers_df` (`pyspark.sql.DataFrame`): Incremental container subset to scope the metadata read to.
+- `pre_filtered_containers_df` (`pyspark.sql.DataFrame, optional`): Incremental container subset to scope the metadata read to.
 
 **Returns**:
 
@@ -262,7 +261,7 @@ def solve_calculated_channels(query, channels_df, selections) -> DataFrame
 
 Solve calculated channels into a narrow, silver-shaped DataFrame.
 
-Optional stage, parallel to :meth:`solve` but emitting many rows per
+Optional stage, parallel to `solve` but emitting many rows per
 container (the exploded ``SampleSeries`` of each ``CalculatedChannel``)
 instead of one wide row.  Solvers that support calculated channels
 (e.g. ``DefaultSolver``) override this; the base implementation raises.
