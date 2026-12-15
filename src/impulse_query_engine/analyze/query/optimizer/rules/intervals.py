@@ -24,7 +24,15 @@ from ..pushdown import (
     intervals_input,
     real_scalar,
 )
-from ._common import empty, greater_equal, less, run_ends, run_start
+from ._common import (
+    greater_equal,
+    less,
+    run_ends,
+    run_keep,
+    run_row,
+    run_start,
+    scalar_argument,
+)
 
 _D = "d"
 
@@ -108,11 +116,12 @@ class DebouncePushdownRule(_IntervalsRule):
         }
 
     def finish_keep(self, ctx: RowsContext) -> Column:
+        # Only a run with a long interval is a block.
         has_long = F.coalesce(ctx.col("long_run") == ctx.col("run"), F.lit(False))
-        return ctx.col("ends") & has_long & ~empty(ctx, ctx.col("start").getField("t"))
+        return has_long & run_keep(ctx)
 
     def finish_row(self, ctx: RowsContext) -> Column:
-        return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
+        return run_row(ctx)
 
 
 class MergeIntervalsPushdownRule(_IntervalsRule):
@@ -138,10 +147,10 @@ class MergeIntervalsPushdownRule(_IntervalsRule):
         }
 
     def finish_keep(self, ctx: RowsContext) -> Column:
-        return ctx.col("ends") & ~empty(ctx, ctx.col("start").getField("t"))
+        return run_keep(ctx)
 
     def finish_row(self, ctx: RowsContext) -> Column:
-        return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
+        return run_row(ctx)
 
 
 class FilterPushdownRule(_IntervalsRule):
@@ -170,25 +179,15 @@ def _starts_run(ctx: RowsContext, d: Column) -> Column:
 
 
 def _operation(node: TimeSeriesExpression, name: str) -> tuple[TimeSeriesExpression, float] | None:
-    """``(intervals, d)`` if *node* is ``intervals.<name>(d)`` with a real ``d`` pandas accepts.
-
-    A NaN ``d`` is one NaN object, so equal operations have equal variant keys.
-    """
-    if type(node) is not TimeSeriesOp or node.optype != "cls" or node.operation != name:
+    """``(intervals, d)`` if *node* is ``intervals.<name>(d)`` with a real ``d`` pandas accepts."""
+    if (
+        type(node) is not TimeSeriesOp
+        or node.optype != "cls"
+        or node.operation != name
+        or not node.args
+        or not isinstance(node.args[0], TimeSeriesExpression)
+    ):
         return None
-    args: tuple[Any, ...] = node.args
-    if len(args) == 2 and not node.kwargs:
-        intervals, d = args
-    elif len(args) == 1 and set(node.kwargs) == {_D}:
-        intervals, d = args[0], node.kwargs[_D]
-    else:
-        return None
-    if not isinstance(intervals, TimeSeriesExpression):
-        return None
-    d = real_scalar(d)
-    if d is None:
-        return None
-    if math.isnan(d):
-        return intervals, math.nan
-    # pandas raises for a negative d.
-    return None if d < 0 else (intervals, d)
+    d = scalar_argument(node.args[1:], node.kwargs, _D)
+    # pandas raises for a negative d; NaN is accepted.
+    return None if d is None or d < 0 else (node.args[0], d)

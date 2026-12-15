@@ -129,7 +129,8 @@ def computes(chain: Sequence[Pushdown]) -> bool
 Whether the pipeline computes *chain*, producer first, by its links' contracts.
 
 Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
-keep the series order, the pipeline runs the links' phases in this order
+or below a further finishing link keep the series order
+(`order_kept`), the pipeline runs the links' phases in this order
 (`runs`, which raises for a per-sample producer that finishes or may emit
 nothing), and no link of the finishing pass converts: its rows carry no conversion
 factor.
@@ -198,18 +199,6 @@ A variant that finishes runs the ``CONTAINER`` hooks of its pass head
 ``ROW`` phase is a step on the finished rows of the current level and its
 ``CONTAINER`` phase runs at the next level.
 
-#### finishing\_rules
-
-```python
-def finishing_rules(
-        plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pushdown]]]
-```
-
-The rules of the first level of the finishing pass, with their links by variant id.
-
-Those are the pass heads (`pass_head`) of the variants with a
-``CONTAINER`` phase; empty when no variant finishes.
-
 #### series\_order
 
 ```python
@@ -240,8 +229,9 @@ run on a level's finished rows.
 
 The window is partitioned by container, channel and variant: called on rows
 already partitioned by container, it adds one sort, no shuffle, and leaves the
-rows sorted by container, channel and variant.  Every level reuses its sort keys,
-and levels only drop rows, so the order holds for all of them.
+rows sorted by container, channel and variant.  Every level reuses its sort keys:
+a link with a finishing link above it keeps the series order
+(`order_kept`), so the keys order the rows of every level.
 
 **Arguments**:
 

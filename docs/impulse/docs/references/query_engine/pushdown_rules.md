@@ -139,7 +139,8 @@ and the contracts alone decide whether rules compose:
 | Unit conversion | Whether it computes on unit-converted values; Spark converts once, at the first rule that does, and decoding does not convert again |
 
 A composition is pushed down when each rule reads the shape the rule below it emits, the rules
-below a chunk-local phase keep the series order, and Spark runs their phases in this order: a
+below a chunk-local phase or below a further rule ordered per container keep the series order,
+and Spark runs their phases in this order: a
 first rule reading the channel (row-local or ordered per channel), row-local rules on its rows,
 then at most one chunk-local phase and one phase ordered per container. Rules on the finished
 rows may follow: row-local ones, and further phases ordered per container, each a window over

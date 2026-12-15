@@ -164,6 +164,16 @@ class TestChainChecks:
         assert not order_kept([*_links("C", **in_order), *_links("R", "RLK")])
         assert not order_kept(_links("C", "RLK"))
 
+    def test_finishing_links_below_another_keep_the_order(self):
+        # Every level of the finishing pass orders its rows by the keys of the first.
+        in_order = {"keeps_order": True}
+        assert order_kept([*_links("CK", **in_order), *_links("K")])
+        assert not order_kept([*_links("CK"), *_links("K")])
+        # A step between two levels too; a link above the last level may reorder.
+        assert not order_kept([*_links("CK", **in_order), *_links("R"), *_links("K")])
+        assert order_kept([*_links("CK", "R", **in_order), *_links("K")])
+        assert order_kept(_links("CK", "R"))
+
     @pytest.mark.parametrize(
         "letters",
         [
@@ -315,6 +325,21 @@ class TestPassAndTail:
         assert [link.rule.name for link in pushdown.tail] == tail
         assert pushdown.finishes is finishes
         assert computes(pushdown.chain)
+
+    def test_a_finishing_link_below_another_must_keep_the_order(self):
+        # A debounce that reorders its rows: fine as the root, not below a merge.
+        class _Unordered(DebouncePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((_K,), reads=Shape.INTERVALS, emits=Shape.INTERVALS)
+
+        classify = Classifier(
+            [ConditionPushdownRule(), _Unordered(), MergeIntervalsPushdownRule()]
+        )
+        alone = (_X > 1).debounce(2)
+        below = alone.merge_intervals(3)
+        assert _accepted(alone, classify(alone), _LONG)
+        assert not _accepted(below, classify(below), _LONG)
+        assert _accepted(below, Classifier(default_rules())(below), _LONG)
 
     def test_a_link_of_the_finishing_pass_must_not_convert(self):
         # Its rows carry no conversion factor.

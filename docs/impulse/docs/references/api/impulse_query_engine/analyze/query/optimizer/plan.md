@@ -115,19 +115,6 @@ def pushed_selector_ids() -> frozenset[int]
 
 Selectors whose raw channel data is replaced by derived variants.
 
-#### variants\_by\_rule
-
-```python
-def variants_by_rule() -> list[tuple[PushdownRule, dict[int, Pushdown]]]
-```
-
-Group the variants by the rule that computes their result (a chain's last link).
-
-**Raises**:
-
-- `ValueError`: If two different rules share a name: their pipeline columns would
-  collide.
-
 #### producer\_groups
 
 ```python

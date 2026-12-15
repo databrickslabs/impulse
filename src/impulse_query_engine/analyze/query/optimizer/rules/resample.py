@@ -19,7 +19,8 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 
 from ..context import SeriesContext
 from ..contract import LinkContract, Phase
-from ..pushdown import Operand, Pushdown, PushdownContext, PushdownRule, real_scalar
+from ..pushdown import Operand, Pushdown, PushdownContext, PushdownRule
+from ._common import scalar_argument
 
 _RATE = "sample_rate"
 _DEFAULT_RATE = 1.0
@@ -220,7 +221,5 @@ class _Grid:
 
 def _sample_rate(args: tuple, kwargs: dict[str, Any]) -> float | None:
     """The resample rate of a ``resample(...)`` call, or ``None`` if unsupported."""
-    if len(args) > 1 or set(kwargs) - {_RATE} or (args and kwargs):
-        return None
-    rate = real_scalar(args[0] if args else kwargs.get(_RATE, _DEFAULT_RATE))
+    rate = scalar_argument(args, kwargs, _RATE, _DEFAULT_RATE)
     return rate if rate is not None and math.isfinite(rate) and rate > 0 else None

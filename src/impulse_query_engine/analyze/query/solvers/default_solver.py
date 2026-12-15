@@ -30,8 +30,8 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     apply_pushdowns,
     codec_for,
+    finish_levels,
     finish_rows,
-    finishing_rules,
 )
 from impulse_query_engine.model.series.points_in_time_series import PointsInTimeSeries
 from impulse_query_engine.model.series.sample_series import SampleSeries
@@ -1645,7 +1645,7 @@ class DefaultSolver(QuerySolver):
             # Merges the pieces of finishing rules (e.g. condition intervals) per series;
             # windows within a container, so it adds a sort but no shuffle.
             df = finish_rows(df, plan, self.config)
-        order = [F.col(VARIANT_COL)] if plan is not None and finishing_rules(plan) else [F.lit(1)]
+        order = [F.col(VARIANT_COL)] if plan is not None and finish_levels(plan) else [F.lit(1)]
         w = Window.partitionBy(self.config.container_id_col, self.config.channel_id_col).orderBy(
             *order
         )

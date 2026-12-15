@@ -16,7 +16,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 
 from ..context import RowsContext, Sample, SeriesContext, StepContext
 from ..contract import LinkContract, Phase, Shape
-from ._common import at_most, empty, equal, greater, run_ends, run_start
+from ._common import at_most, equal, greater, run_ends, run_keep, run_row, run_start
 from ..pushdown import (
     Operand,
     Pushdown,
@@ -190,10 +190,10 @@ class ConditionPushdownRule(PushdownRule):
         }
 
     def finish_keep(self, ctx: RowsContext) -> Column:
-        return ctx.col("ends") & ~empty(ctx, ctx.col("start").getField("t"))
+        return run_keep(ctx)
 
     def finish_row(self, ctx: RowsContext) -> Column:
-        return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
+        return run_row(ctx)
 
 
 def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, float] | None:

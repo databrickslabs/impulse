@@ -11,10 +11,11 @@ from .context import (
 from .contract import LinkContract, Phase, Shape
 from .pipeline import (
     CHUNK_ROWS,
+    FinishLevel,
     SeriesPipeline,
     apply_pushdowns,
+    finish_levels,
     finish_rows,
-    finishing_rules,
     series_order,
 )
 from .plan import ProducerGroup, PushedNode, PushdownPlan, producer_groups
@@ -55,6 +56,7 @@ __all__ = [
     "ConditionPushdownRule",
     "DebouncePushdownRule",
     "FilterPushdownRule",
+    "FinishLevel",
     "LinkContract",
     "MapPushdownRule",
     "MergeIntervalsPushdownRule",
@@ -81,8 +83,8 @@ __all__ = [
     "apply_pushdowns",
     "codec_for",
     "default_rules",
+    "finish_levels",
     "finish_rows",
-    "finishing_rules",
     "intervals_input",
     "producer_groups",
     "series_input",
