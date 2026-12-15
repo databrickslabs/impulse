@@ -1,7 +1,4 @@
-import html
 import io
-import json
-import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,23 +9,16 @@ from databricks.sdk.errors import NotFound
 from databricks.sdk.service.workspace import ImportFormat
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from server import runs, sql
+from server import descriptions, runs, sql
 from server.errors import ApiError
 from server.spec import Window
 from server.user import User
 
 CACHE_SECONDS = 60
 MAX_CHANNELS = 5000
-MAX_DESCRIPTION = 300
 # Distinct descriptions per channel that are compared; recordings usually share one.
 DESCRIPTION_CANDIDATES = 5
 REQUIRED = ("container_metrics", "channel_metrics", "channels")
-# Descriptions are normally plain text. MDF4 XML comments (<CNcomment><TX>…</TX>) are an exception.
-_XML_START = re.compile(r"\s*<[A-Za-z?!]")
-_CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
-_TX = re.compile(r"<(?:\w+:)?TX\b[^>]*?(?:/>|>(.*?)(?:</(?:\w+:)?TX>|\Z))", re.DOTALL | re.IGNORECASE)
-_MDF_COMMENT = re.compile(r"<(?:\w+:)?CNcomment\b", re.IGNORECASE)
-_TAG = re.compile(r"<[^>]*>")
 
 
 SOLVER_CONFIG_EXAMPLE = """solver_config:
@@ -498,33 +488,6 @@ def channels_query(model: DataModel, source: Source, uuts: list[str], window: Wi
     return statement, params
 
 
-def shorten(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
-
-
-def _xml_text(raw: str) -> str:
-    """Text of an XML description: the TX text of an MDF4 comment, else the XML without its tags."""
-    raw = _CDATA.sub(lambda m: html.escape(m.group(1)), raw)
-    found = _TX.search(raw)
-    if found:
-        return _TAG.sub(" ", found.group(1) or "")
-    return "" if _MDF_COMMENT.search(raw) else _TAG.sub(" ", raw)
-
-
-def description_text(raw: str | None) -> str:
-    """Readable text of a channel description: plain text (the normal case) as is, XML such as an MDF4 comment as its text."""
-    if not raw:
-        return ""
-    text = html.unescape(_xml_text(raw)) if _XML_START.match(raw) else raw
-    return shorten(" ".join(text.split()), MAX_DESCRIPTION)
-
-
-def best_description(candidates: str | None) -> str:
-    """The longest readable text among a channel's distinct raw descriptions (a JSON array from channels_query)."""
-    texts = [description_text(c) for c in json.loads(candidates)] if candidates else []
-    return max(texts, key=lambda t: (len(t), t), default="")
-
-
 def _number(value: str | None) -> float | None:
     try:
         return float(value) if value is not None else None
@@ -540,7 +503,7 @@ def channels(user: User, model: DataModel, source: Source, uuts: list[str], wind
         {
             "channel": {k: r[f"i{i}"] for i, k in enumerate(model.channel_identity)},
             "unit": r.get("unit") or "",
-            "description": best_description(r.get("descriptions")),
+            "description": descriptions.best(r.get("descriptions")),
             "containers": int(r["containers"]),
             "min": _number(r.get("min")),
             "max": _number(r.get("max")),

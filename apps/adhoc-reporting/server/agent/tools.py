@@ -12,7 +12,7 @@ from databricks.sdk.errors import DatabricksError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from server import catalog as uc
-from server import codegen, datamodel, results, runs, sql, store
+from server import codegen, datamodel, descriptions, results, runs, sql, store
 from server.agent import skills
 from server.errors import ApiError
 from server.settings import settings
@@ -441,7 +441,7 @@ def search_channels(ctx: Context, args: SearchArgs) -> dict:
         "matches": [
             {
                 "channel": r["channel"],
-                "description": datamodel.shorten(r["description"], SEARCH_DESCRIPTION),
+                "description": descriptions.shorten(r["description"], SEARCH_DESCRIPTION),
                 "unit": r["unit"],
                 "recordings": r["containers"],
                 "min": r["min"],
