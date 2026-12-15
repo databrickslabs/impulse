@@ -160,7 +160,7 @@ def test_thresholds_use_the_solver_s_factor(spark: SparkSession, mapping, mock_w
 
 
 def test_only_aliased_scenarios_get_the_alias_tables():
-    config = br.scenario_config("serverless", "limits_aliased_pushdown", "cat.sch.")
+    config = br.scenario_config("serverless", "limits_aliased_mapped_pushdown", "cat.sch.")
     assert config["source"] == {
         "channel_mapping_table": "cat.sch.channel_mapping",
         "unit_conversion_table": "cat.sch.unit_conversion",
@@ -170,8 +170,7 @@ def test_only_aliased_scenarios_get_the_alias_tables():
     assert config["query_engine"]["max_channels_per_batch"] is None
     assert "solver_config" in config["query_engine"]
     assert "source" not in br.scenario_config("serverless", "limits_pushdown", "cat.sch.")
-    assert br.scenario_config("cluster", "limits_aliased", "cat.sch.")["source"]
-    assert br.PUSHDOWN_PAIRS["limits_aliased_pushdown"] == "limits_aliased"
+    assert br.scenario_config("cluster", "limits_aliased_mapped", "cat.sch.")["source"]
 
 
 def test_mapped_limits_with_and_without_pushdown(
@@ -192,8 +191,12 @@ def test_mapped_limits_with_and_without_pushdown(
 
 
 def test_mapped_scenarios_are_aliased_pushdown_pairs():
-    assert br.LIMITS_SCENARIOS["limits_mapped_pushdown"] == {"aliased": True, "mapped": True}
-    assert br.PUSHDOWN_PAIRS["limits_mapped_pushdown"] == "limits_mapped"
-    assert {"limits_mapped", "limits_mapped_pushdown"} <= br.ALIASED_SCENARIOS
-    assert {"limits_mapped", "limits_mapped_pushdown"} <= br.FRESH_GOLD_SCENARIOS
-    assert br.scenario_config("cluster", "limits_mapped_pushdown", "cat.sch.")["source"]
+    pair = {"limits_aliased_mapped", "limits_aliased_mapped_pushdown"}
+    assert br.LIMITS_SCENARIOS["limits_aliased_mapped_pushdown"] == {
+        "aliased": True,
+        "mapped": True,
+    }
+    assert br.PUSHDOWN_PAIRS["limits_aliased_mapped_pushdown"] == "limits_aliased_mapped"
+    assert pair <= br.ALIASED_SCENARIOS
+    assert pair <= br.FRESH_GOLD_SCENARIOS
+    assert br.ALIASED_SCENARIOS == pair

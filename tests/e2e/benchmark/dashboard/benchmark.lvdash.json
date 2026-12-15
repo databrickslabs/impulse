@@ -1976,28 +1976,16 @@
                         "value": "limits_debounced_pushdown"
                       },
                       {
-                        "value": "limits_resampled"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown"
-                      },
-                      {
-                        "value": "limits_aliased"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown"
-                      },
-                      {
                         "value": "limits_resampled_10hz"
                       },
                       {
                         "value": "limits_resampled_10hz_pushdown"
                       },
                       {
-                        "value": "limits_mapped"
+                        "value": "limits_aliased_mapped"
                       },
                       {
-                        "value": "limits_mapped_pushdown"
+                        "value": "limits_aliased_mapped_pushdown"
                       }
                     ]
                   }
@@ -2109,22 +2097,6 @@
                         "color": "#E07B39"
                       },
                       {
-                        "value": "limits_resampled",
-                        "color": "#3BA5A0"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown",
-                        "color": "#C4486E"
-                      },
-                      {
-                        "value": "limits_aliased",
-                        "color": "#8C6D46"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown",
-                        "color": "#9BB84F"
-                      },
-                      {
                         "value": "limits_resampled_10hz",
                         "color": "#2F4858"
                       },
@@ -2133,11 +2105,11 @@
                         "color": "#F6A6B2"
                       },
                       {
-                        "value": "limits_mapped",
+                        "value": "limits_aliased_mapped",
                         "color": "#D45087"
                       },
                       {
-                        "value": "limits_mapped_pushdown",
+                        "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
                       }
                     ]
@@ -2255,22 +2227,6 @@
                         "color": "#E07B39"
                       },
                       {
-                        "value": "limits_resampled",
-                        "color": "#3BA5A0"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown",
-                        "color": "#C4486E"
-                      },
-                      {
-                        "value": "limits_aliased",
-                        "color": "#8C6D46"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown",
-                        "color": "#9BB84F"
-                      },
-                      {
                         "value": "limits_resampled_10hz",
                         "color": "#2F4858"
                       },
@@ -2279,11 +2235,11 @@
                         "color": "#F6A6B2"
                       },
                       {
-                        "value": "limits_mapped",
+                        "value": "limits_aliased_mapped",
                         "color": "#D45087"
                       },
                       {
-                        "value": "limits_mapped_pushdown",
+                        "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
                       }
                     ]
@@ -2401,22 +2357,6 @@
                         "color": "#E07B39"
                       },
                       {
-                        "value": "limits_resampled",
-                        "color": "#3BA5A0"
-                      },
-                      {
-                        "value": "limits_resampled_pushdown",
-                        "color": "#C4486E"
-                      },
-                      {
-                        "value": "limits_aliased",
-                        "color": "#8C6D46"
-                      },
-                      {
-                        "value": "limits_aliased_pushdown",
-                        "color": "#9BB84F"
-                      },
-                      {
                         "value": "limits_resampled_10hz",
                         "color": "#2F4858"
                       },
@@ -2425,11 +2365,11 @@
                         "color": "#F6A6B2"
                       },
                       {
-                        "value": "limits_mapped",
+                        "value": "limits_aliased_mapped",
                         "color": "#D45087"
                       },
                       {
-                        "value": "limits_mapped_pushdown",
+                        "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
                       }
                     ]

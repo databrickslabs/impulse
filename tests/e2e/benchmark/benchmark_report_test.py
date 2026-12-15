@@ -11,13 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 import benchmark_report as br  # noqa: E402
 
-REFERENCES = {
-    "limits_debounced",
-    "limits_resampled",
-    "limits_aliased",
-    "limits_resampled_10hz",
-    "limits_mapped",
-}
+REFERENCES = {"limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped"}
 
 
 def test_references_are_pushdown_pairs_and_not_gated():
@@ -39,9 +33,9 @@ def test_references_are_pushdown_pairs_and_not_gated():
         # With all stored: none.
         ("auto", set(), REFERENCES, False, set()),
         # Only those without a stored one.
-        ("auto", set(), REFERENCES - {"limits_aliased"}, False, {"limits_aliased"}),
+        ("auto", set(), REFERENCES - {"limits_aliased_mapped"}, False, {"limits_aliased_mapped"}),
         # Named by the `scenarios` parameter.
-        ("auto", {"limits_resampled", "full"}, REFERENCES, False, {"limits_resampled"}),
+        ("auto", {"limits_debounced", "full"}, REFERENCES, False, {"limits_debounced"}),
         # Config overrides: stored references don't apply.
         ("auto", set(), REFERENCES, True, REFERENCES),
         ("always", set(), REFERENCES, False, REFERENCES),

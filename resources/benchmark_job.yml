@@ -116,15 +116,15 @@ resources:
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
-        # limits, limits_debounced, limits_resampled, limits_aliased, limits_resampled_10hz and
-        # limits_mapped with Spark pushdown.
+        # limits, limits_debounced, limits_resampled_10hz and limits_aliased_mapped with Spark
+        # pushdown.
         - task_key: run_limits_pushdown
           job_cluster_key: bench_cluster_pushdown
           depends_on: [{task_key: run_pushdown}]
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/benchmark/run_benchmark.py, base_parameters: *params}
 
-        # The pandas references of the debounced, resampled, aliased and mapped limits, only when
+        # The pandas references of the debounced, resampled and aliased mapped limits, only when
         # needed (`references`); usually nothing.
         - task_key: run_references
           job_cluster_key: bench_cluster_udfs
