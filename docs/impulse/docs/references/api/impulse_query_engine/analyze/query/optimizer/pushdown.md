@@ -149,7 +149,34 @@ What the pushdown declares as a link (`PushdownRule.contract`).
 def finishes() -> bool
 ```
 
-Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase).
+Whether the pushdown's rows need the finishing pass: a link has a ``CONTAINER`` phase.
+
+#### pass\_chain
+
+```python
+def pass_chain() -> tuple[Pushdown, ...] | None
+```
+
+The links of `chain` the pipeline pass computes, or ``None`` unless a chain.
+
+Up to the first link with a ``CONTAINER`` phase, the `pass_head`; all links
+when none has one.  The links above it (`tail`) compute on its finished rows.
+
+#### pass\_head
+
+```python
+def pass_head() -> Pushdown | None
+```
+
+The last link the pass computes: its rows are what the pass ships for the variant.
+
+#### tail
+
+```python
+def tail() -> tuple[Pushdown, ...]
+```
+
+The links above the `pass_head`, computed in the finishing pass.
 
 #### on\_converted\_values
 
@@ -259,6 +286,19 @@ A channel is read as its samples; a pushdown emitting samples
 (`emits`) is read as the source of a chain.  Other
 operands are not series a rule can compute on in Spark.
 
+#### intervals\_input
+
+```python
+def intervals_input(
+        classified: TimeSeriesSelector | Pushdown | None
+) -> SeriesInput | None
+```
+
+The intervals an operand classified as *classified* gives a rule, or ``None``.
+
+A pushdown emitting intervals (e.g. a comparison) is read as the source of a chain;
+other operands are not intervals a rule can compute on in Spark.
+
 ## PushdownRule
 
 ```python
@@ -282,7 +322,8 @@ phase (`Phase`); every hook returns columns:
   rows of a kept sample.  ``CHANNEL`` sees the series in order, ``ROW`` one sample.
 * ``ROW`` on a source: the step, `step_keep` and `step_row`, each seeing
   one derived row of the source, in the source's pass (e.g. a comparison of a
-  resampled channel).
+  resampled channel), or, above a link with a ``CONTAINER`` phase, one finished row
+  of it in the finishing pass (e.g. ``(rpm > 4000).filter(1e6)``).
 * ``CHUNK``: the sample hooks once more, on the stepped rows of each chunk in series
   order; they may only see the sample's chunk (the in-chunk window,
   `first_in_chunk`, the neighbours inside the
@@ -291,7 +332,9 @@ phase (`Phase`); every hook returns columns:
 * ``CONTAINER``: the finishing hooks, over all derived rows of a series in order,
   once they are grouped by container (`finish_rows`, with a
   `RowsContext`): `finish_columns` per derived row, `finish_keep`
-  selects the rows that are shipped, `finish_row` the shipped row.
+  selects the rows that are shipped, `finish_row` the shipped row.  Links
+  above the first such link of a chain see its finished rows, one ``CONTAINER``
+  phase after the other (e.g. ``(rpm > 4000).debounce(1e6).merge_intervals(2e6)``).
 
 How the result leaves Spark depends only on the shape the pushdown emits
 (`.codecs`), so any rule's result can be decoded in the UDF.

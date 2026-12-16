@@ -57,7 +57,8 @@ hooks chunk by chunk, ``CONTAINER`` the finishing hooks.
 
 - `phases` (`tuple of Phase`): The phases the link runs in, in order.
 - `reads, emits` (`Shape`): The shape of the rows it reads, and of its rows after its last phase.
-- `keeps_order` (`bool`): Whether its rows keep the series order, chunk by chunk.
+- `keeps_order` (`bool`): Whether its rows keep the series order: chunk by chunk in the pass, over the
+  series in the finishing pass.
 - `may_emit_nothing` (`bool`): Whether a series with samples may emit no rows; its channel then ships a
   presence row.
 - `keeps_row_count` (`bool`): Whether it emits exactly one row per row it reads (e.g. a scalar map).
@@ -86,5 +87,9 @@ Whether the first of *links* reads samples and each other one what its source em
 def order_kept(links: Sequence[LinkContract]) -> bool
 ```
 
-Whether every link below a ``CHUNK`` phase of *links* keeps the series order.
+Whether the links of *links* keep the series order where a later one relies on it.
+
+That is every link below a ``CHUNK`` phase, and every link of the finishing pass below a
+further ``CONTAINER`` phase: the finishing pass orders all its levels by the sort keys of
+the rows it starts from.
 

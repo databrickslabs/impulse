@@ -23,8 +23,11 @@ from impulse_query_engine.analyze.query.optimizer import (
     RAW_VARIANT,
     VARIANT_COL,
     Classifier,
+    DebouncePushdownRule,
+    FilterPushdownRule,
     LinkContract,
     MapPushdownRule,
+    MergeIntervalsPushdownRule,
     Phase,
     PushdownContext,
     PushdownPlan,
@@ -571,6 +574,9 @@ class TestTimeSeriesCacheVariants:
             ResamplePushdownRule,
             ConditionPushdownRule,
             MapPushdownRule,
+            DebouncePushdownRule,
+            MergeIntervalsPushdownRule,
+            FilterPushdownRule,
         ]
 
 

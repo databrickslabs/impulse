@@ -184,17 +184,6 @@ class PushdownPlan:
         """Selectors whose raw channel data is replaced by derived variants."""
         return frozenset(self.variants_by_selector)
 
-    def variants_by_rule(self) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-        """Group the variants by the rule that computes their result (a chain's last link).
-
-        Raises
-        ------
-        ValueError
-            If two different rules share a name: their pipeline columns would
-            collide.
-        """
-        return _grouped(self.pushdowns_by_variant, lambda pushdown: pushdown.rule)
-
     def producer_groups(self) -> list[ProducerGroup]:
         """Group the variants by their producer (a chain's first link).
 

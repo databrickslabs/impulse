@@ -49,7 +49,8 @@ class LinkContract:
     reads, emits : Shape
         The shape of the rows it reads, and of its rows after its last phase.
     keeps_order : bool
-        Whether its rows keep the series order, chunk by chunk.
+        Whether its rows keep the series order: chunk by chunk in the pass, over the
+        series in the finishing pass.
     may_emit_nothing : bool
         Whether a series with samples may emit no rows; its channel then ships a
         presence row.
@@ -94,6 +95,16 @@ def shapes_match(links: Sequence[LinkContract]) -> bool:
 
 
 def order_kept(links: Sequence[LinkContract]) -> bool:
-    """Whether every link below a ``CHUNK`` phase of *links* keeps the series order."""
+    """Whether the links of *links* keep the series order where a later one relies on it.
+
+    That is every link below a ``CHUNK`` phase, and every link of the finishing pass below a
+    further ``CONTAINER`` phase: the finishing pass orders all its levels by the sort keys of
+    the rows it starts from.
+    """
     chunked = [i for i, link in enumerate(links) if Phase.CHUNK in link.phases]
-    return not chunked or all(link.keeps_order for link in links[: chunked[-1]])
+    if chunked and not all(link.keeps_order for link in links[: chunked[-1]]):
+        return False
+    finishing = [i for i, link in enumerate(links) if Phase.CONTAINER in link.phases]
+    return len(finishing) < 2 or all(
+        link.keeps_order for link in links[finishing[0] : finishing[-1]]
+    )

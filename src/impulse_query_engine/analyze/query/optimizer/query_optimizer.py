@@ -12,13 +12,27 @@ from .codecs import codec_for
 from .pipeline import computes
 from .plan import PushdownPlan
 from .pushdown import Pushdown, PushdownContext, PushdownRule, check_name
-from .rules import ConditionPushdownRule, MapPushdownRule, ResamplePushdownRule
+from .rules import (
+    ConditionPushdownRule,
+    DebouncePushdownRule,
+    FilterPushdownRule,
+    MapPushdownRule,
+    MergeIntervalsPushdownRule,
+    ResamplePushdownRule,
+)
 from .traversal import Classifier, discover
 
 
 def default_rules() -> tuple[PushdownRule, ...]:
     """All built-in pushdown rules."""
-    return (ResamplePushdownRule(), ConditionPushdownRule(), MapPushdownRule())
+    return (
+        ResamplePushdownRule(),
+        ConditionPushdownRule(),
+        MapPushdownRule(),
+        DebouncePushdownRule(),
+        MergeIntervalsPushdownRule(),
+        FilterPushdownRule(),
+    )
 
 
 class QueryOptimizer:

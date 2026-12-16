@@ -34,6 +34,10 @@ The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``)
 8. A chain's last link with a ``CHUNK`` phase (:class:`~.contract.Phase`) runs its
    hooks once more, on the stepped rows of each chunk (one more sort, no shuffle).
 
+The pass computes a chain up to its first link with a ``CONTAINER`` phase
+(:attr:`~.pushdown.Pushdown.pass_chain`); that link and the links above it run in the
+finishing pass (:func:`finish_rows`), after the container repartition.
+
 Windows never span more than a chunk of samples (or the chunk summaries of a
 channel), so the memory per task is bounded by the chunk size.  The window of
 step 8 spans the rows a chunk's samples emit for one variant, so its bound grows
@@ -98,6 +102,7 @@ from .context import (
     StepContext,
     _lookup,
     _member,
+    _per_variant,
     _templated,
     active_name,
     block_break,
@@ -213,8 +218,9 @@ def apply_pushdowns(
 
 
 #: The phase sequences of a chain the pipeline runs, as the letters of its links' phases:
-#: a producer, row-local steps, then a chunk-local stage and the finishing pass.
-_RUNNABLE = re.compile(r"[RC]R*(L?K)?")
+#: a producer, row-local steps, then a chunk-local stage and the finishing pass, which may
+#: continue with row-local steps and further finishing links on the finished rows.
+_RUNNABLE = re.compile(r"[RC]R*(L?K(R|K)*)?")
 
 
 def runs(links: Sequence[LinkContract]) -> bool:
@@ -239,11 +245,16 @@ def computes(chain: Sequence[Pushdown]) -> bool:
     """Whether the pipeline computes *chain*, producer first, by its links' contracts.
 
     Each link reads the shape the one below it emits, the links below a ``CHUNK`` phase
-    keep the series order, and the pipeline runs the links' phases in this order
-    (:func:`runs`, which raises for a per-sample producer that finishes or may emit nothing).
+    or below a further finishing link keep the series order
+    (:func:`~.contract.order_kept`), the pipeline runs the links' phases in this order
+    (:func:`runs`, which raises for a per-sample producer that finishes or may emit
+    nothing), and no link of the finishing pass converts: its rows carry no conversion
+    factor.
     """
     links = [link.contract for link in chain]
-    return shapes_match(links) and order_kept(links) and runs(links)
+    if not (shapes_match(links) and order_kept(links) and runs(links)):
+        return False
+    return not any(link.converts for link in chain[-1].tail)
 
 
 def _converts(pushdowns: Iterable[Pushdown]) -> bool:
@@ -257,8 +268,8 @@ def _may_emit_nothing(pushdown: Pushdown) -> bool:
 
 
 def _needs_ordered_pass(pushdown: Pushdown) -> bool:
-    """Whether the variant ships presence rows or has a ``CHUNK`` phase."""
-    return _may_emit_nothing(pushdown) or Phase.CHUNK in pushdown.contract.phases
+    """Whether the variant ships presence rows or the pass ends with a ``CHUNK`` phase."""
+    return _may_emit_nothing(pushdown) or Phase.CHUNK in pushdown.pass_head.contract.phases
 
 
 def _partition(
@@ -320,25 +331,33 @@ def _step(link: Pushdown, rows: Column, has_factor: bool) -> Column:
     ctx = StepContext(has_factor and link.converts)
 
     def view(e: Column) -> Sample:
-        return Sample(
-            F.coalesce(e["tstart"], F.col(TS)), F.coalesce(e["tend"], F.col(TE)), e["value"]
-        )
-
-    def stepped(e: Column) -> Column:
-        row = rule.step_row(link, view(e), ctx)
-        return F.struct(
-            F.coalesce(row["tstart"], e["tstart"]).alias("tstart"),
-            F.coalesce(row["tend"], e["tend"]).alias("tend"),
-            row["value"].alias("value"),
-        )
+        return _step_view(e, F.col(TS), F.col(TE))
 
     if _overrides(rule, "step_keep"):
-        rows = F.filter(
-            rows, lambda e: F.coalesce(rule.step_keep(link, view(e), ctx), F.lit(False))
-        )
+        rows = F.filter(rows, lambda e: _step_keep(link, view(e), ctx))
     if _overrides(rule, "step_row"):
-        rows = F.transform(rows, stepped)
+        rows = F.transform(rows, lambda e: _step_row(link, e, view(e), ctx))
     return rows
+
+
+def _step_view(e: Column, tstart: Column, tend: Column) -> Sample:
+    """The row *e* as a step's hooks see it: null times stand for *tstart* / *tend*."""
+    return Sample(F.coalesce(e["tstart"], tstart), F.coalesce(e["tend"], tend), e["value"])
+
+
+def _step_keep(link: Pushdown, view: Sample, ctx: StepContext) -> Column:
+    """Whether the step of *link* keeps the row seen as *view*; never null."""
+    return F.coalesce(link.rule.step_keep(link, view, ctx), F.lit(False))
+
+
+def _step_row(link: Pushdown, e: Column, view: Sample, ctx: StepContext) -> Column:
+    """The row the step of *link* makes of *e* (seen as *view*); times it leaves out stay *e*'s."""
+    row = link.rule.step_row(link, view, ctx)
+    return F.struct(
+        F.coalesce(row["tstart"], e["tstart"]).alias("tstart"),
+        F.coalesce(row["tend"], e["tend"]).alias("tend"),
+        row["value"].alias("value"),
+    )
 
 
 def _overrides(rule: PushdownRule, hook: str) -> bool:
@@ -475,8 +494,13 @@ class SeriesPipeline:
             vid: self.group_of[vid] for vid, p in variants.items() if _may_emit_nothing(p)
         }
         self.converts = _converts(variants.values())
-        # Chains whose last link also runs its hooks chunk by chunk on the stepped rows.
-        self.staged = {vid: p for vid, p in variants.items() if Phase.CHUNK in p.contract.phases}
+        # Chains whose last link in the pass also runs its hooks chunk by chunk on the
+        # stepped rows, by that link.
+        self.staged = {
+            vid: p.pass_head
+            for vid, p in variants.items()
+            if Phase.CHUNK in p.pass_head.contract.phases
+        }
         self.runs = [_Run(BLOCK, block_break)]
         self.rule_runs: dict[str, dict[str, str]] = {}
         for rule, _ in self.rules:
@@ -903,14 +927,54 @@ def _row_branch(
     )
 
 
-def finishing_rules(plan: PushdownPlan) -> list[tuple[PushdownRule, dict[int, Pushdown]]]:
-    """The plan's rules with variants that finish (a ``CONTAINER`` phase), with those variants."""
-    groups = []
-    for rule, variants in plan.variants_by_rule():
-        finishing = {vid: p for vid, p in variants.items() if p.finishes}
-        if finishing:
-            groups.append((rule, finishing))
-    return groups
+@dataclass(frozen=True)
+class FinishLevel:
+    """One level of the finishing pass.
+
+    Attributes
+    ----------
+    links : Mapping[int, Pushdown]
+        By variant id, the link whose ``CONTAINER`` hooks run at this level.
+    steps : Mapping[int, tuple of Pushdown]
+        By variant id, the links whose row-local steps then run on the finished rows, in
+        order.
+    """
+
+    links: Mapping[int, Pushdown]
+    steps: Mapping[int, tuple[Pushdown, ...]]
+
+
+def finish_levels(plan: PushdownPlan) -> list[FinishLevel]:
+    """The levels of the plan's finishing pass, from the first.
+
+    A variant that finishes runs the ``CONTAINER`` hooks of its pass head
+    (:attr:`~.pushdown.Pushdown.pass_head`) at the first level.  Above it, a link's
+    ``ROW`` phase is a step on the finished rows of the current level and its
+    ``CONTAINER`` phase runs at the next level.
+    """
+    links: list[dict[int, Pushdown]] = []
+    steps: list[dict[int, list[Pushdown]]] = []
+    for vid, pushdown in sorted(plan.pushdowns_by_variant.items()):
+        if not pushdown.finishes:
+            continue
+        level = -1
+        head = pushdown.pass_head
+        for link in (head, *pushdown.tail):
+            # The pass head's other phases ran in the pass; computes() admits only ROW and
+            # CONTAINER phases above it.
+            for phase in (Phase.CONTAINER,) if link is head else link.contract.phases:
+                if phase is Phase.CONTAINER:
+                    level += 1
+                    if level == len(links):
+                        links.append({})
+                        steps.append({})
+                    links[level][vid] = link
+                else:
+                    steps[level].setdefault(vid, []).append(link)
+    return [
+        FinishLevel(level_links, {vid: tuple(s) for vid, s in level_steps.items()})
+        for level_links, level_steps in zip(links, steps, strict=True)
+    ]
 
 
 def series_order(config) -> list[Column]:
@@ -936,9 +1000,15 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame:
     :class:`~.context.RowsContext`, and decides which rows are shipped and what
     they hold.  Rows of other variants pass unchanged; all columns of *df* are kept.
 
+    The pass runs in levels (:func:`finish_levels`): links above a chain's first link
+    with a ``CONTAINER`` phase see the rows the level below shipped, and row-local steps
+    run on a level's finished rows.
+
     The window is partitioned by container, channel and variant: called on rows
     already partitioned by container, it adds one sort, no shuffle, and leaves the
-    rows sorted by container, channel and variant.
+    rows sorted by container, channel and variant.  Every level reuses its sort keys:
+    a link with a finishing link above it keeps the series order
+    (:func:`~.contract.order_kept`), so the keys order the rows of every level.
 
     Parameters
     ----------
@@ -955,11 +1025,12 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame:
     pyspark.sql.DataFrame
         *df* with the finishing rules' rows replaced by their finished rows.
     """
-    groups = finishing_rules(plan)
-    if not groups:
+    levels = finish_levels(plan)
+    if not levels:
         return df
     columns = df.columns
-    ts, te, val = config.tstart_col, config.tend_col, config.value_col
+    # Read once: the levels keep the columns' types.
+    types = {field.name: field.dataType for field in df.schema.fields}
     # The sort keys as columns: windows ordered by the same columns share one sort.
     order = series_order(config)
     keys = [f"_pd_row_key{i}" for i in range(len(order))]
@@ -968,8 +1039,29 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame:
     series = Window.partitionBy(
         config.container_id_col, config.channel_id_col, VARIANT_COL
     ).orderBy(*keys)
-    contexts = [(rule, RowsContext(rule, variants, series)) for rule, variants in groups]
-    finishing = _member((vid for _, variants in groups for vid in variants), F.col(VARIANT_COL))
+    for number, level in enumerate(levels, start=1):
+        # The next level orders by the same keys.
+        kept = columns if number == len(levels) else [*columns, *keys]
+        df = _finish_level(df, level, series, config, types, kept)
+    return df
+
+
+def _finish_level(
+    df: DataFrame,
+    level: FinishLevel,
+    series: WindowSpec,
+    config,
+    types: Mapping[str, T.DataType],
+    columns: Sequence[str],
+) -> DataFrame:
+    """*df* after the finishing level *level*, with only *columns*."""
+    ts, te, val = config.tstart_col, config.tend_col, config.value_col
+    # Each level drops its own columns, so the next one can reuse their names.
+    contexts = [
+        (rule, RowsContext(rule, links, series))
+        for rule, links in _grouped(level.links, lambda link: link.rule)
+    ]
+    finishing = _member(level.links, F.col(VARIANT_COL))
     df = _with_active(df, contexts)
 
     for name, col in ((ROW_TS, ts), (ROW_TE, te), (ROW_VALUE, val)):
@@ -995,23 +1087,71 @@ def finish_rows(df: DataFrame, plan: PushdownPlan, config) -> DataFrame:
             if row is None
             else row.when(ctx.active, rule.finish_row(ctx))
         )
-    # Behind the guard, like _keep: the filter must not inline the rule columns.
-    df = df.withColumn(_KEPT, F.when(F.spark_partition_id() >= 0, keep)).where(F.col(_KEPT))
+    df = _guarded_where(df, keep)
     df = df.withColumn(_ELEMENT, row)
+    if level.steps:
+        df = _finish_steps(df, level.steps)
     element = F.col(_ELEMENT)
-    schema = df.schema
 
     def out(col: str) -> Column:
         field = {ts: "tstart", te: "tend", val: "value"}.get(col)
         if field is None:
             return F.col(col)
-        derived = element.getField(field).cast(schema[col].dataType)
+        derived = element.getField(field).cast(types[col])
         if field != "value":
             # Times left out of the element keep the row's own.
             derived = F.coalesce(derived, F.col(col))
         return F.when(finishing, derived).otherwise(F.col(col)).alias(col)
 
     return df.select(*[out(c) for c in columns])
+
+
+def _finish_steps(df: DataFrame, steps: Mapping[int, tuple[Pushdown, ...]]) -> DataFrame:
+    """*df* with the finished row of each row (:data:`_ELEMENT`) through its variant's *steps*.
+
+    Each step sees the row as the steps before it left it.  The hooks are built once per
+    template (:func:`~.context._per_variant`); rows a step drops are filtered out.  The
+    finishing pass carries no conversion factor: such links never convert (:func:`computes`).
+    """
+    ctx = StepContext(False)
+    kept = []
+    for depth in range(max(map(len, steps.values()))):
+        links = {vid: chain[depth] for vid, chain in steps.items() if len(chain) > depth}
+        element = F.col(_ELEMENT)
+        view = _step_view(element, F.col(ROW_TS), F.col(ROW_TE))
+        stepping = _member(links, F.col(VARIANT_COL))
+        if any(_overrides(link.rule, "step_keep") for link in links.values()):
+            holds = _per_variant(
+                links,
+                lambda link: (
+                    _step_keep(link, view, ctx)
+                    if _overrides(link.rule, "step_keep")
+                    else F.lit(True)
+                ),
+            )
+            # As a column: the steps above it see the element this step makes.
+            name = f"_pd_step_kept{depth}"
+            df = df.withColumn(name, ~stepping | F.coalesce(holds, F.lit(False)))
+            kept.append(F.col(name))
+        if any(_overrides(link.rule, "step_row") for link in links.values()):
+            stepped = _per_variant(
+                links,
+                lambda link: (
+                    _step_row(link, element, view, ctx)
+                    if _overrides(link.rule, "step_row")
+                    else element
+                ),
+            )
+            df = df.withColumn(_ELEMENT, F.when(stepping, stepped).otherwise(element))
+    return _guarded_where(df, reduce(lambda a, b: a & b, kept)) if kept else df
+
+
+def _guarded_where(df: DataFrame, keep: Column) -> DataFrame:
+    """The rows of *df* where *keep* holds, the condition behind a guard (like :func:`_keep`).
+
+    The filter must not inline the rule columns it reads.
+    """
+    return df.withColumn(_KEPT, F.when(F.spark_partition_id() >= 0, keep)).where(F.col(_KEPT))
 
 
 # --- helpers shared by both branches ------------------------------------------------
@@ -1213,7 +1353,7 @@ def _stepping(groups: Sequence[ProducerGroup]) -> list[ProducerGroup]:
     return [
         group
         for group in groups
-        if len(group.variants) > 1 or any(p.sources for p in group.variants.values())
+        if len(group.variants) > 1 or any(len(p.pass_chain) > 1 for p in group.variants.values())
     ]
 
 
@@ -1221,10 +1361,11 @@ def _template_rows(rows: Column, groups: Sequence[ProducerGroup], has_factor: bo
     """The tagged rows a sample ships for the variants of its group that its channel ships.
 
     *rows* is what the sample's producer emits.  Each such variant gets them through the
-    steps of its chain above the producer (:func:`_step`), built once per chain template with
-    the variant's data parameters looked up by its id (:func:`~.context._templated`).
+    steps of its chain above the producer, up to its pass head (:func:`_step`), built once per
+    chain template with the variant's data parameters looked up by its id
+    (:func:`~.context._templated`).
     """
-    chains = {vid: p.chain for group in groups for vid, p in group.variants.items()}
+    chains = {vid: p.pass_chain for group in groups for vid, p in group.variants.items()}
     by_template: dict[tuple, list[int]] = {}
     for vid, chain in sorted(chains.items()):
         # The last link's template covers the chain; a producer alone has no steps.
