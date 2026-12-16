@@ -83,6 +83,11 @@ PLAN_METRICS = [
     "max_shuffles",
     "max_python_udf_ops",
     "plan_complete",
+    # From the operators' metrics (`benchmark_plans.MEASURES`); Photon fallbacks on serverless only.
+    "channel_scan_rows",
+    "container_shuffle_rows",
+    "max_broadcast_bytes",
+    "max_photon_fallbacks",
 ]
 
 CLUSTER_METRICS = [
@@ -340,8 +345,9 @@ class _ClusterMeasurement(_Measurement):
                 return QueryPlan(query_id, failed=True)
             if execution.get("status") == "RUNNING":
                 return QueryPlan(query_id, complete=False)
+            # With the operators' metrics (`details`), for the measures.
             detail = _retrying(
-                lambda: self._api(f"/sql/{query_id}?details=false&planDescription=true")
+                lambda: self._api(f"/sql/{query_id}?details=true&planDescription=true")
             )
             if detail is None:
                 return QueryPlan(query_id, complete=False)

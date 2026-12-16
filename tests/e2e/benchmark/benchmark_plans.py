@@ -8,9 +8,11 @@ operator model (`QueryPlan`):
 - Serverless: the query profile of each query in the query history (`parse_query_profile`).
 
 A *solve query* is a query whose plan scans the channel-data table. Facts are counts per query
-(`facts`); a scenario aggregates them over its solve queries, and over the solve queries with a
-chunk shuffle of the pushdown pipeline (`aggregate`), so that bounds hold however many batches a
-report has. `check` evaluates the invariants a scenario declares (`PlanInvariant`).
+(`facts`), plus measures from the operators' metrics where the source has them (`MEASURES`); a
+scenario aggregates them over its solve queries, and over the solve queries with a chunk shuffle of
+the pushdown pipeline (`aggregate`), so that bounds hold however many batches a report has. `check`
+evaluates the invariants a scenario declares (`PlanInvariant`), `check_pair` those between a
+pushdown scenario and its pair.
 """
 
 import re
@@ -23,6 +25,8 @@ from datetime import datetime, timezone
 CHUNK_KEY = "_pd_chunk"
 #: The channel data's value column: scans reading it are full scans.
 VALUE_COLUMN = "value"
+#: The container column: a shuffle by it alone is the container repartition, the pandas UDF's input.
+CONTAINER_KEY = "container_id"
 
 #: Normalized names of the operators the facts count. `SINGLE` is an exchange into one partition
 #: (e.g. before a limit); executor broadcasts are `BROADCAST` on the job cluster, but `SINGLE` on
@@ -77,8 +81,19 @@ COUNT_FACTS = [
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
 _STATS = {"max": max, "min": min, "sum": sum}
 _OP_STATS = ("max", "sum")
+#: Measures per query from the operators' metrics, where the source has them: rows read from the
+#: channel data, rows through the chunk shuffle and the container repartition, seconds in the pandas
+#: UDF, the largest broadcast's bytes, and operators outside Photon (serverless only).
+MEASURES = [
+    "channel_scan_rows",
+    "chunk_shuffle_rows",
+    "container_shuffle_rows",
+    "udf_time_s",
+    "broadcast_bytes",
+    "photon_fallbacks",
+]
 #: Suffixes of `plan` keys measured from time, which differ between runs: `diff` skips them.
-_VARYING = ("photon_share",)
+_VARYING = ("photon_share", "udf_time_s")
 #: The query subsets facts are aggregated over.
 SOLVE, CHUNK = "solve", "chunk"
 
@@ -106,12 +121,30 @@ class Operator:
     detail : str
         What identifies the operator's data, without expression ids: an exchange's partitioning,
         the partitioning of the exchange a reused exchange reuses, or its output columns.
+    keys : tuple of str, optional
+        The columns a hash exchange partitions by.
+    rows : float, optional
+        Rows a scan read or an exchange wrote, from the operator's metrics.
+    size_bytes : float, optional
+        Bytes of a broadcast join's build side.
+    time_ms : float, optional
+        Milliseconds a pandas UDF operator ran its Python workers.
+    fallback : bool
+        Ran outside Photon, though it computes (`photon_fallbacks`).
+    execution : int
+        The Spark execution of the query it belongs to (query profiles have one plan each).
     """
 
     name: str
     table: str | None = None
     columns: tuple[str, ...] | None = None
     detail: str = ""
+    keys: tuple[str, ...] | None = None
+    rows: float | None = None
+    size_bytes: float | None = None
+    time_ms: float | None = None
+    fallback: bool = False
+    execution: int = 0
 
 
 @dataclass
@@ -122,6 +155,8 @@ class QueryPlan:
     too large to keep); a query-history query without a plan (e.g. a metadata query) has no
     operators and is complete. `failed` marks a query that failed: it is counted, but its plan
     is not part of the facts (its retry is). The task times are known on serverless only.
+    `measured` tells that the operators carry their metrics (`MEASURES`), `photon` that they tell
+    which ran in Photon.
     """
 
     id: str
@@ -130,6 +165,8 @@ class QueryPlan:
     failed: bool = False
     task_time_ms: float = 0.0
     photon_time_ms: float = 0.0
+    measured: bool = False
+    photon: bool = False
 
 
 def _same_table(table: str | None, channel_table: str) -> bool:
@@ -362,40 +399,126 @@ def _names(values) -> tuple[str, ...]:
     return tuple(str(v) for v in values or ())
 
 
+#: Query-profile tags of operators that don't compute (wrappers, stages, transitions, commands):
+#: outside Photon, but no fallback.
+_STRUCTURAL_TAGS = {
+    "EXECUTED_COMMAND_EXEC",
+    "UNKNOWN.AtomicReplaceTableAsSelect",
+    "UNKNOWN.OverwriteByExpressionExecV1",
+    "ADAPTIVE_SPARK_PLAN_EXEC",
+    "RESULT_QUERY_STAGE_EXEC",
+    "SHUFFLE_QUERY_STAGE_EXEC",
+    "BROADCAST_QUERY_STAGE_EXEC",
+    "REUSED_EXCHANGE_EXEC",
+    "SUBQUERY_EXEC",
+    "COLLECT_LIMIT_EXEC",
+    "WHOLE_STAGE_CODEGEN_EXEC",
+    "UNKNOWN.ColumnarToRow",
+}
+#: Query-profile metric labels the measures read.
+_HASHED_RELATION_SIZE = "Hashed relation size"
+_PYTHON_TIME = "Time to run Python workers"
+
+
+def _in_photon(tag: str) -> bool:
+    return tag.startswith("PHOTON_") or tag.startswith("UNKNOWN.Photon")
+
+
+def _metric(node: Mapping, label: str) -> float | None:
+    value = next(
+        (m.get("value") for m in node.get("metrics") or [] if m.get("label") == label), None
+    )
+    return None if value is None else float(value)
+
+
+def _fallbacks(tags: Sequence[str]) -> list[bool]:
+    """Per node of a plan (listed parent first): whether it is a Photon fallback.
+
+    A fallback runs outside Photon and computes: not a `_STRUCTURAL_TAGS` operator, nor a pandas
+    UDF, nor one of the row-based operators listed directly above a pandas UDF, which take its
+    output.
+    """
+    python = [_profile_name(t) == PYTHON for t in tags]
+    result = [
+        not _in_photon(t) and t not in _STRUCTURAL_TAGS and not p
+        for t, p in zip(tags, python, strict=True)
+    ]
+    for i, is_python in enumerate(python):
+        j = i - 1
+        while is_python and j >= 0 and not _in_photon(tags[j]):
+            result[j] = False
+            j -= 1
+    return result
+
+
 def parse_query_profile(query_id: str, response: Mapping) -> QueryPlan:
     """The operators of a query from the query history (`include_plans=true`).
 
     Every plan of the query (one per Spark execution) counts. Scans name their table
     (`SCAN_IDENTIFIER`) and columns (`OUTPUT`); a shuffle's partitioning is its
     `PARTITIONING_TYPE` and `SHUFFLE_ATTRIBUTES`; a reused exchange is identified by its output.
+    The operators carry their rows (`rows_num`), a broadcast join its build side's size, a pandas
+    UDF its Python time, and whether they fell out of Photon.
     """
     state = response.get("plans_state")
     if state not in PROFILE_STATES:
         return QueryPlan(query_id, complete=False)
     operators = []
-    for plan in response.get("plans") or []:
-        for node in plan.get("nodes") or []:
+    for execution, plan in enumerate(response.get("plans") or []):
+        nodes = plan.get("nodes") or []
+        fallbacks = _fallbacks([node.get("tag") or "" for node in nodes])
+        for node, fallback in zip(nodes, fallbacks, strict=True):
             name, md = _profile_name(node.get("tag") or ""), _metadata(node)
+            rows = (node.get("key_metrics") or {}).get("rows_num")
+            rows = None if rows is None else float(rows)
             if name == SCAN:
                 columns = _names(md["OUTPUT"]) if md.get("OUTPUT") is not None else None
-                operators.append(Operator(SCAN, table=md.get("SCAN_IDENTIFIER"), columns=columns))
+                operators.append(
+                    Operator(
+                        SCAN,
+                        table=md.get("SCAN_IDENTIFIER"),
+                        columns=columns,
+                        rows=rows,
+                        fallback=fallback,
+                        execution=execution,
+                    )
+                )
                 continue
-            detail = ""
+            detail, keys, size, time_ms = "", None, None, None
             if name == SHUFFLE:
                 kind = str(md.get("PARTITIONING_TYPE") or "")
                 name = _exchange(kind)
-                detail = f"{kind} {list(_names(md.get('SHUFFLE_ATTRIBUTES')))}"
+                keys = _names(md.get("SHUFFLE_ATTRIBUTES"))
+                detail = f"{kind} {list(keys)}"
             elif name == REUSED:
                 detail = f"output {list(_names(md.get('OUTPUT')))}"
-            operators.append(Operator(name, detail=detail))
-    return QueryPlan(query_id, operators, complete=PROFILE_STATES[state])
+            elif name == BHJ:
+                size = _metric(node, _HASHED_RELATION_SIZE)
+            elif name == PYTHON:
+                time_ms = _metric(node, _PYTHON_TIME)
+            operators.append(
+                Operator(
+                    name,
+                    detail=detail,
+                    keys=keys,
+                    rows=rows,
+                    size_bytes=size,
+                    time_ms=time_ms,
+                    fallback=fallback,
+                    execution=execution,
+                )
+            )
+    return QueryPlan(
+        query_id, operators, complete=PROFILE_STATES[state], measured=True, photon=True
+    )
 
 
 # --- facts ------------------------------------------------------------------------------------
 
 
 def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
-    """Counts of one query's operators: `COUNT_FACTS`, the channel scans by width and `op.*`.
+    """Counts of one query's operators: `COUNT_FACTS`, the channel scans by width and `op.*`,
+    and its `MEASURES` (`measures`).
 
     `channel_full_scans` (reading `VALUE_COLUMN`) and `channel_narrow_scans` are only present
     when every channel scan's columns are known.
@@ -414,7 +537,50 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
         result[fact] = float(sum(o.name == name and CHUNK_KEY in o.detail for o in plan.operators))
     for name, count in names.items():
         result[f"op.{name}"] = float(count)
+    result.update(measures(plan, channel_table))
     return result
+
+
+def _total(values) -> float | None:
+    """The sum of *values*; `None` if one of them is unknown."""
+    values = list(values)
+    return None if any(v is None for v in values) else float(sum(values))
+
+
+def measures(plan: QueryPlan, channel_table: str) -> dict[str, float]:
+    """One query's `MEASURES` from its operators' metrics; empty if they carry none.
+
+    A measure whose operators lack the metric is missing, not zero. Fallbacks count in the Spark
+    executions that read the channel data, not in others of the query (e.g. a write's read of the
+    Delta log), also by operator as `op.fallback.<name>`.
+    """
+    if not plan.measured:
+        return {}
+    ops = plan.operators
+    solving = {o.execution for o in ops if o.name == SCAN and _same_table(o.table, channel_table)}
+    shuffles = [o for o in ops if o.name == SHUFFLE]
+    pythons = [o for o in ops if o.name == PYTHON]
+    values = {
+        "channel_scan_rows": _total(
+            o.rows for o in ops if o.name == SCAN and _same_table(o.table, channel_table)
+        ),
+        "chunk_shuffle_rows": _total(o.rows for o in shuffles if CHUNK_KEY in (o.keys or ())),
+        "container_shuffle_rows": _total(
+            o.rows for o in shuffles if tuple(o.keys or ()) == (CONTAINER_KEY,)
+        ),
+        "udf_time_s": (
+            None
+            if pythons and any(o.time_ms is None for o in pythons)
+            else sum(o.time_ms for o in pythons) / 1000
+        ),
+        "broadcast_bytes": max((o.size_bytes for o in ops if o.size_bytes is not None), default=0),
+    }
+    if plan.photon:
+        fallbacks = [o for o in ops if o.fallback and o.execution in solving]
+        values["photon_fallbacks"] = len(fallbacks)
+        for name, count in Counter(o.name for o in fallbacks).items():
+            values[f"op.fallback.{name}"] = count
+    return {k: float(v) for k, v in values.items() if v is not None}
 
 
 def _photon_share(plans: Sequence[QueryPlan]) -> float | None:
@@ -466,6 +632,10 @@ def aggregate(
         ("max_channel_scans", "solve.max.channel_scans"),
         ("max_shuffles", "solve.max.shuffles"),
         ("max_python_udf_ops", "solve.max.python_udf_ops"),
+        ("channel_scan_rows", "solve.sum.channel_scan_rows"),
+        ("container_shuffle_rows", "solve.sum.container_shuffle_rows"),
+        ("max_broadcast_bytes", "solve.max.broadcast_bytes"),
+        ("max_photon_fallbacks", "solve.max.photon_fallbacks"),
     ):
         if key in plan_map:
             columns[column] = plan_map[key]
@@ -519,6 +689,32 @@ def check(invariants: Sequence[PlanInvariant], plan_map: Mapping[str, float] | N
             broken.append(
                 f"{invariant.key} = {value:g}, expected {invariant.op} {invariant.bound:g}"
             )
+    return broken
+
+
+def check_pair(
+    invariants: Sequence[tuple[str, str]],
+    plan_map: Mapping[str, float] | None,
+    pair_map: Mapping[str, float] | None,
+) -> list[str]:
+    """The broken invariants between a pushdown scenario's `plan` map and its pair's, as messages.
+
+    Each invariant is a key and a comparison: e.g. `("solve.sum.container_shuffle_rows", "<=")`
+    holds if the pushdown scenario's value is at most its pair's. Incomplete plan facts or a
+    missing key make it unverifiable, as in `check`.
+    """
+    broken = []
+    for key, op in invariants:
+        missing = []
+        for whose, m in (("its", plan_map), ("its pair's", pair_map)):
+            if m is None or m.get("plan_incomplete", 1) > 0:
+                missing.append(f"{whose} plan facts incomplete")
+            elif key not in m:
+                missing.append(f"{key} not in {whose} plan facts")
+        if missing:
+            broken.append(f"{key} {op} pair: {'; '.join(missing)}")
+        elif not _OPS[op](plan_map[key], pair_map[key]):
+            broken.append(f"{key} = {plan_map[key]:g}, expected {op} the pair's {pair_map[key]:g}")
     return broken
 
 

@@ -320,6 +320,153 @@ def test_query_profile():
     assert facts["op.raw.PhotonShuffleMapStage"] == 1
 
 
+def _measured(tag, rows=None, metrics=None, **metadata):
+    node = _node(tag, **metadata)
+    if rows is not None:
+        node["key_metrics"] = {"rows_num": rows}
+    node["metrics"] = [{"label": k, "value": v} for k, v in (metrics or {}).items()]
+    return node
+
+
+_FULL = ["container_id", "channel_id", "tstart", "tend", "value"]
+
+# A pushed solve with the pandas UDF, its nodes parent first, with their metrics.
+_MEASURED_PROFILE = {
+    "query_id": "q2",
+    "plans_state": "EXISTS",
+    "plans": [
+        {
+            "nodes": [
+                _measured("ADAPTIVE_SPARK_PLAN_EXEC"),
+                _measured("UNKNOWN.PhotonRowToColumnar", rows=10),
+                # Row-based, as it takes the UDF's output: no fallback.
+                _measured("PROJECT_EXEC", rows=10),
+                _measured(
+                    "UNKNOWN.FlatMapGroupsInPandas",
+                    rows=10,
+                    metrics={"Time to run Python workers": 2500},
+                ),
+                _measured("UNKNOWN.ColumnarToRow", rows=40),
+                _measured("PHOTON_SORT_EXEC", rows=40),
+                # The container repartition: the UDF's input.
+                _measured(
+                    "UNKNOWN.PhotonShuffleExchangeSink",
+                    rows=40,
+                    PARTITIONING_TYPE="Hash",
+                    SHUFFLE_ATTRIBUTES=["container_id"],
+                ),
+                _measured(
+                    "PHOTON_BROADCAST_HASH_JOIN_EXEC",
+                    rows=900,
+                    metrics={"Hashed relation size": 4096},
+                ),
+                _measured(
+                    "UNKNOWN.PhotonShuffleExchangeSink",
+                    rows=900,
+                    PARTITIONING_TYPE="Hash",
+                    SHUFFLE_ATTRIBUTES=["container_id", "channel_id", "_pd_chunk"],
+                ),
+                _measured("SHUFFLE_QUERY_STAGE_EXEC", rows=900),
+                _measured(
+                    "PHOTON_PARQUET_FILE_SCAN_EXEC",
+                    rows=1000,
+                    SCAN_IDENTIFIER=_CHANNELS,
+                    OUTPUT=_FULL,
+                ),
+                _measured(
+                    "PHOTON_PARQUET_FILE_SCAN_EXEC",
+                    rows=1000,
+                    SCAN_IDENTIFIER=_CHANNELS,
+                    OUTPUT=_FULL[:4],
+                ),
+                # The metadata: a small shuffle by container and a broadcast of its table.
+                _measured(
+                    "UNKNOWN.PhotonShuffleExchangeSink",
+                    rows=3,
+                    PARTITIONING_TYPE="Hash",
+                    SHUFFLE_ATTRIBUTES=["container_id"],
+                ),
+                _measured(
+                    "PHOTON_BROADCAST_HASH_JOIN_EXEC",
+                    rows=3,
+                    metrics={"Hashed relation size": 8192},
+                ),
+                _measured(
+                    "PHOTON_PARQUET_FILE_SCAN_EXEC",
+                    rows=3,
+                    SCAN_IDENTIFIER="cat.sch.container_metrics",
+                ),
+                # Computes outside Photon.
+                _measured("UNKNOWN.MapPartitions", rows=3),
+            ],
+            "source": "QUERY_EXECUTION_END",
+        },
+        # Another execution of the query, e.g. a write's read of the Delta log, outside Photon.
+        {
+            "nodes": [
+                _measured("UNKNOWN.SerializeFromObject", rows=0),
+                _measured("RDD_SCAN_EXEC", rows=0),
+            ],
+            "source": "QUERY_EXECUTION_END",
+        },
+    ],
+}
+
+
+def test_measures_of_a_query_profile():
+    plan = bp.parse_query_profile("q2", json.loads(json.dumps(_MEASURED_PROFILE)))
+    facts = bp.facts(plan, _CHANNELS)
+    assert facts["channel_scan_rows"] == 2000
+    assert facts["chunk_shuffle_rows"] == 900
+    # Also the metadata's shuffle by container, a few rows per query.
+    assert facts["container_shuffle_rows"] == 43
+    assert facts["udf_time_s"] == 2.5
+    assert facts["broadcast_bytes"] == 8192
+    assert facts["photon_fallbacks"] == 1 and facts["op.fallback.raw.MapPartitions"] == 1
+
+
+def test_measures_need_the_operators_metrics():
+    # Without metrics, the measures are missing, not zero.
+    profile = bp.parse_query_profile("q1", json.loads(json.dumps(_PROFILE)))
+    facts = bp.facts(profile, _CHANNELS)
+    for key in ("channel_scan_rows", "chunk_shuffle_rows", "udf_time_s"):
+        assert key not in facts
+    # No broadcast size is the largest one of none; no fallback here.
+    assert facts["broadcast_bytes"] == 0 and facts["photon_fallbacks"] == 0
+    # The job cluster's plan text has no metrics: no measures at all.
+    text = bp.facts(_text_plan("1"), _CHANNELS)
+    assert not set(bp.MEASURES) & set(text)
+
+
+def test_aggregate_measures():
+    plans = [
+        bp.parse_query_profile(q, json.loads(json.dumps(_MEASURED_PROFILE))) for q in ("1", "2")
+    ]
+    columns, plan_map = bp.aggregate(plans, _CHANNELS)
+    assert columns["channel_scan_rows"] == 4000 and columns["container_shuffle_rows"] == 86
+    assert columns["max_broadcast_bytes"] == 8192 and columns["max_photon_fallbacks"] == 1
+    assert plan_map["solve.sum.chunk_shuffle_rows"] == 1800
+    assert plan_map["solve.sum.op.fallback.raw.MapPartitions"] == 2
+    # The UDF's time varies between runs: no plan change.
+    later = {**plan_map, "solve.sum.udf_time_s": 9.0}
+    assert bp.diff(later, plan_map) == []
+
+
+def test_check_pair():
+    invariants = [("solve.sum.container_shuffle_rows", "<=")]
+    pushdown = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 40.0}
+    pair = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 900.0}
+    assert bp.check_pair(invariants, pushdown, pair) == []
+    assert bp.check_pair(invariants, pair, pushdown) == [
+        "solve.sum.container_shuffle_rows = 900, expected <= the pair's 40"
+    ]
+    # Unverifiable: a pair recorded without the measure, incomplete facts.
+    (message,) = bp.check_pair(invariants, pushdown, {"plan_incomplete": 0.0})
+    assert "not in its pair's plan facts" in message
+    (message,) = bp.check_pair(invariants, {**pushdown, "plan_incomplete": 1.0}, None)
+    assert "its plan facts incomplete" in message and "its pair's plan facts incomplete" in message
+
+
 @pytest.mark.parametrize(
     "state, complete, final",
     [
