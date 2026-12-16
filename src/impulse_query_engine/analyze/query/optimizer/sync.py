@@ -118,6 +118,12 @@ def leaf_parts(pushdown: Pushdown) -> tuple[Pushdown | None, tuple[Pushdown, ...
         return None
     if len(chain) == 1 and isinstance(chain[0].rule, RawInputRule):
         return None, chain
+    if REDUCE_CONDITIONS and isinstance(chain[-1].rule, ConditionPushdownRule):
+        # Reduce, then sync: the condition's merged intervals, finished by its own rule, are
+        # the leaf's rows.
+        if not all(isinstance(link.rule, MapPushdownRule) for link in chain[1:-1]):
+            return None
+        return (chain[-1], ()) if pipeline_computes(chain) else None
     split = 0
     if Phase.CHANNEL in chain[0].contract.phases and chain[0].contract.emits is Shape.SAMPLES:
         # A stage: the producer's rows (and the maps on them) enter the sync exchange.
@@ -185,6 +191,18 @@ def computes(pushdown: Pushdown) -> bool:
 
 #: Experiment switch: run single-channel leaf chains of a group's channels in the sync pass.
 ABSORB = True
+#: Experiment switch: only condition leaves run the leaf windows (sample leaves skip the sorts).
+SPLIT_LEAF_WINDOWS = False
+#: Experiment switch: condition leaves are finished by the condition rule (pieces, merge), and
+#: their merged intervals enter the sync exchange as derived rows (else runs in the sync pass).
+REDUCE_CONDITIONS = False
+
+
+def _runs_leaf(pushdown: Pushdown) -> bool:
+    """Whether the sync pass computes the leaf's merged intervals as runs of its samples."""
+    parts = leaf_parts(pushdown)
+    # The comparison runs in the sync pass (not finished by its own rule as a prefix).
+    return pushdown.contract.emits is Shape.INTERVALS and parts is not None and bool(parts[1])
 
 
 def _leaf_of_chain(pushdown: Pushdown) -> Pushdown | None:
@@ -281,7 +299,7 @@ class SyncLayout:
                     if key not in leaf_ids:
                         leaf_ids[key] = len(leaf_ids) + 1
                         self.leaves[leaf_ids[key]] = role
-                        self.runs[leaf_ids[key]] = role.contract.emits is Shape.INTERVALS
+                        self.runs[leaf_ids[key]] = _runs_leaf(role)
                     leaves.append(leaf_ids[key])
                 node = SyncNode(len(self.nodes) + 1, base, tuple(roles), tuple(leaves), 0)
                 node_ids[base.variant_key] = node
@@ -325,7 +343,7 @@ class SyncLayout:
                     if lid is None:
                         lid = leaf_ids[leaf.variant_key] = len(leaf_ids) + 1
                         self.leaves[lid] = leaf
-                        self.runs[lid] = leaf.contract.emits is Shape.INTERVALS
+                        self.runs[lid] = _runs_leaf(leaf)
                     node = SyncNode(len(self.nodes) + 1, leaf, (leaf,), (lid,), component[root])
                     node_ids[key] = node
                     self.nodes.append(node)
@@ -590,6 +608,46 @@ class SyncPass:
         """In-chunk run facts of condition leaves (merged intervals of selected samples)."""
         keys = self._leaf_key
         fwd = Window.partitionBy(*keys).orderBy(_TS, _TE)
+        if SPLIT_LEAF_WINDOWS:
+            # Only condition leaves need the windows: sample leaves skip their sorts.
+            samples = self._no_runs(df.where(~F.col(_RUNS)))
+            if not any(self.layout.runs.values()):
+                return samples
+            return samples.unionByName(self._with_runs(df.where(F.col(_RUNS)), fwd))
+        if not any(self.layout.runs.values()):
+            return self._no_runs(df).withColumn(
+                "_ps_last_row_in", F.lead(F.lit(1)).over(fwd).isNull()
+            )
+        return self._with_runs(df, fwd)
+
+    def _no_runs(self, df: DataFrame) -> DataFrame:
+        """*df* with the run columns of leaves that have no runs (constants)."""
+        if True:
+            tse = "struct<ts:double,te:double>"
+            nulls = {
+                "_ps_p_in": tse,
+                "_ps_rs_ts_in": "double",
+                "_ps_next_joined_in": "boolean",
+                "_ps_sel_after_in": "int",
+                "_ps_re_in": "struct<v:double>",
+                "_ps_rs_after_in": "int",
+            }
+            df = df.withColumn("_ps_last_row_in", F.lit(None).cast("boolean"))
+            for name in (
+                "_ps_first_sel",
+                "_ps_joined_in",
+                "_ps_rs_in",
+                "_ps_last_sel",
+                "_ps_ends_in",
+            ):
+                df = df.withColumn(name, F.lit(False))
+            for name, t in nulls.items():
+                df = df.withColumn(name, F.lit(None).cast(t))
+            return df
+
+    def _with_runs(self, df: DataFrame, fwd) -> DataFrame:
+        """*df* (condition leaves) with the in-chunk run facts of its selected samples."""
+        keys = self._leaf_key
         rev = Window.partitionBy(*keys).orderBy(F.col(_TS).desc(), F.col(_TE).desc())
         upto_prev = fwd.rowsBetween(Window.unboundedPreceding, -1)
         upto_cur = fwd.rowsBetween(Window.unboundedPreceding, Window.currentRow)
@@ -645,10 +703,9 @@ class SyncPass:
             F.max(F.when(F.col("_ps_rs_in"), ts)).alias("_ps_last_rs_ts_in"),
             F.max(F.col("_ps_rs_in").cast("int")).alias("_ps_has_rs_in"),
             F.min_by(te, F.when(F.col("_ps_ends_in"), ts)).alias("_ps_first_end_te_in"),
-            F.max_by(
-                F.struct(ts.alias("ts"), te.alias("te"), F.col(_V).alias("value")),
-                F.when(F.col("_ps_last_row_in"), F.lit(1)),
-            ).alias("_ps_lrow"),
+            F.max_by(F.struct(ts.alias("ts"), te.alias("te"), F.col(_V).alias("value")), ts).alias(
+                "_ps_lrow"
+            ),
         )
         w = Window.partitionBy(cid, _G, chid, _LEAF).orderBy(_CH)
         before = w.rowsBetween(Window.unboundedPreceding, -1)
@@ -794,7 +851,8 @@ class SyncPass:
             ts.alias("ts"),
             F.col(_TE).alias("te"),
             F.col(_V).alias("value"),
-            (c("_ps_last_row_in") & (c("_ps_chunks_later") == 0)).alias("last"),
+            # The series' last sample: the last chunk's last (no duplicate times by contract).
+            (_eq(ts, c("_ps_lrow_ts")) & (c("_ps_chunks_later") == 0)).alias("last"),
         )
         runs = F.col(_RUNS)
         acts = F.when(runs, run_start & F.coalesce(kept, F.lit(True))).otherwise(F.lit(True))
@@ -1021,6 +1079,7 @@ def _row_fact_names() -> list[str]:
         "_ps_fs_ts",
         "_ps_rs_later",
         "_ps_chunks_later",
+        "_ps_lrow_ts",
     ]
 
 
@@ -1037,6 +1096,7 @@ def _row_facts() -> list:
         F.col("_ps_fs.ts").alias("_ps_fs_ts"),
         "_ps_rs_later",
         "_ps_chunks_later",
+        F.col("_ps_lrow.ts").alias("_ps_lrow_ts"),
     ]
 
 

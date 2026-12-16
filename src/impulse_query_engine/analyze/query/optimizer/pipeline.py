@@ -238,9 +238,23 @@ def apply_pushdowns(
     if ordered:
         passed = SeriesPipeline(ordered, config, chunk_rows).run(rows, variants)
         if layout.source_of:
-            # Stages: the rows of the sync leaves' prefixes feed the sync pass.
+            # Stages: the rows of the sync leaves' prefixes feed the sync pass; prefixes that
+            # finish (conditions) are finished first, per container, on their few rows.
             sources = sorted(set(layout.source_of.values()))
-            derived = passed.where(_member(sources, F.col(VARIANT_COL)))
+            finishing = [v for v in sources if layout.prefixes[v].finishes]
+            direct = [v for v in sources if v not in finishing]
+            parts_in = []
+            if direct:
+                parts_in.append(passed.where(_member(direct, F.col(VARIANT_COL))))
+            if finishing:
+                pieces = passed.where(_member(finishing, F.col(VARIANT_COL)))
+                pieces = pieces.repartition(config.container_id_col)
+                parts_in.append(finish_rows(pieces, plan, config))
+            derived = reduce(lambda a, b: a.unionByName(b), parts_in)
+            if STAGE_EXCHANGE:
+                # One exchange that the sync pass's consumers (bounds, rows) share, so the
+                # first pass is not recomputed for each of them.
+                derived = derived.repartition(config.container_id_col, config.channel_id_col)
         parts.append(ship(passed))
     if not layout.is_empty:
         if feeds is None:
@@ -253,6 +267,10 @@ def apply_pushdowns(
     if not parts:
         parts.append(rows.withColumn(VARIANT_COL, F.lit(None).cast(T.IntegerType())).limit(0))
     return reduce(lambda a, b: a.unionByName(b), [_typed(part, schema) for part in parts])
+
+
+#: Experiment switch: an exchange of a stage's input rows shared by all its consumers.
+STAGE_EXCHANGE = False
 
 
 def _second_stage(
@@ -289,6 +307,9 @@ def _second_stage(
         F.struct(F.col(chid).alias("channel"), F.col("_v").alias("variant")).alias(chid),
         lookup.cast("array<int>").alias(VARIANTS_COL),
     )
+    if STAGE_EXCHANGE:
+        # One exchange of the stage's rows, shared by the pass's bounds and chunk shuffle.
+        stage_rows = stage_rows.repartition(cid, chid)
     groups = producer_groups({vid: upper for vid, (_, upper) in plan.stages.items()})
     out = SeriesPipeline(groups, config, chunk_rows).run(stage_rows, stage_variants)
     return out.withColumn(chid, F.col(chid).getField("channel"))

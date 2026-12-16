@@ -140,3 +140,69 @@ def test_where_on_another_channel(spark, mock_workspace_client, chunk_rows):
     assert "where" in pushed(selections, db)
     expected, actual = solve_both(spark, db, selections, chunk_rows=chunk_rows)
     assert_same(actual, expected)
+
+
+def _ops(q):
+    rpm, spd, amb, intake = (q.channel(channel_name=n) for n in (RPM, SPD, AMB, INTAKE))
+    return {
+        "where": rpm.where(spd > 4),
+        "where_and": rpm.where((spd > 3) & (amb > 5)),
+        "and": (rpm > 4) & (spd > 3),
+        "or": (rpm > 4) | (spd > 3),
+        "add": rpm + spd,
+        "div": rpm / spd,
+        "compare": rpm > spd,
+        "above": (rpm.where(spd > 4) > 3).debounce(2),
+        "nested": rpm + (spd * intake),
+        "stage": rpm.resample(2) * spd,
+        "stage_two": (rpm * spd).resample(2) > 8,
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "where",
+        "where_and",
+        "and",
+        "add",
+        "div",
+        "compare",
+        "above",
+        "nested",
+        "stage",
+        "stage_two",
+    ],
+)
+@pytest.mark.parametrize("chunk_rows", [1, 5])
+def test_ops_equal_pandas(spark, mock_workspace_client, name, chunk_rows):
+    # Long times without NaN (the channels table is long): every op equals pandas.
+    db = make_db(spark, mock_workspace_client, _series(3, containers=5))
+
+    def selections(q):
+        return [_ops(q)[name].alias(name)]
+
+    assert "raw selectors []" in pushed(selections, db)
+    expected, actual = solve_both(spark, db, selections, chunk_rows=chunk_rows)
+    assert_same(actual, expected, name)
+
+
+def test_intervals_solve_without_the_udf(spark, mock_workspace_client, monkeypatch):
+    # Interval results of synchronized operations are solved natively in Spark.
+    db = make_db(spark, mock_workspace_client, _series(4, containers=4))
+    calls = []
+    original = DefaultSolver._apply_grouped_map
+
+    def recording(self, *args, **kwargs):
+        calls.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(DefaultSolver, "_apply_grouped_map", recording)
+
+    def selections(q):
+        ops = _ops(q)
+        return [ops["and"].alias("both"), ops["compare"].alias("faster")]
+
+    expected, actual = solve_both(spark, db, selections)
+    assert_same(actual, expected)
+    assert calls == [1], "only the run without pushdown uses the UDF"
