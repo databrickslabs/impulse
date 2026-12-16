@@ -146,6 +146,7 @@ def apply_pushdowns(
     config,
     include_raw: bool = True,
     chunk_rows: int = CHUNK_ROWS,
+    sync_chunk_rows: int | None = None,
 ) -> DataFrame:
     """The rows a solve ships: raw rows (when *include_raw*) and all derived rows.
 
@@ -186,7 +187,20 @@ def apply_pushdowns(
     ValueError
         If the pipeline cannot compute a variant's chain (:func:`computes`).
     """
+    from .sync import FEEDS_COL, SyncPass
+
+    layout = plan.sync_layout
+    feeds = None
+    if FEEDS_COL in variants.columns:
+        if not layout.is_empty:
+            factor = [FACTOR_COL] if FACTOR_COL in variants.columns else []
+            feeds = variants.select(
+                config.container_id_col, config.channel_id_col, FEEDS_COL, *factor
+            )
+        variants = variants.drop(FEEDS_COL)
     for pushdown in plan.pushdowns_by_variant.values():
+        if pushdown.chain is None:
+            continue
         if not computes(pushdown.chain):
             phases = " ".join(link.contract.letters for link in pushdown.chain)
             raise ValueError(
@@ -212,6 +226,11 @@ def apply_pushdowns(
         parts.append(_row_branch(tagged, per_sample, config, schema, has_factor=bool(factor)))
     if ordered:
         parts.append(SeriesPipeline(ordered, config, chunk_rows).run(rows, variants))
+    if not layout.is_empty:
+        if feeds is None:
+            raise ValueError(f"the plan synchronizes channels: *variants* needs {FEEDS_COL}")
+        sync = SyncPass(layout, config, sync_chunk_rows or chunk_rows)
+        parts.append(sync.run(rows, feeds, schema))
     if not parts:
         parts.append(rows.withColumn(VARIANT_COL, F.lit(None).cast(T.IntegerType())).limit(0))
     return reduce(lambda a, b: a.unionByName(b), [_typed(part, schema) for part in parts])

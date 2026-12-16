@@ -79,6 +79,9 @@ def producer_groups(pushdowns: Mapping[int, Pushdown]) -> list[ProducerGroup]:
     groups: dict[tuple, tuple[Pushdown, dict[int, Pushdown]]] = {}
     rules: dict[str, PushdownRule] = {}
     for variant, pushdown in sorted(pushdowns.items()):
+        if pushdown.chain is None:
+            # Sync chains are computed by the sync pass.
+            continue
         producer = pushdown.chain[0]
         if rules.setdefault(producer.rule.name, producer.rule) is not producer.rule:
             raise ValueError(f"two different pushdown rules are named {producer.rule.name!r}")
@@ -144,7 +147,7 @@ class PushdownPlan:
         by_node: dict[int, tuple[Pushdown, int]] = {}
         pushed_nodes: list[PushedNode] = []
         for node, pushdown in nodes:
-            if pushdown.chain is None:
+            if pushdown.links is None:
                 raise ValueError(f"pushdown {pushdown.describe()} has several sources")
             key = pushdown.variant_key
             if key not in variant_ids:
@@ -154,6 +157,9 @@ class PushdownPlan:
             variants = variants_by_selector.setdefault(pushdown.selector.selector_id, [])
             if variant not in variants:
                 variants.append(variant)
+            # A sync chain's other inputs ship nothing: their channels feed the sync pass.
+            for selector in pushdown.consumed:
+                variants_by_selector.setdefault(selector.selector_id, [])
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
                 pushed_nodes.append(
@@ -173,6 +179,17 @@ class PushdownPlan:
             pushed_nodes=tuple(pushed_nodes),
             _by_node=by_node,
         )
+
+    @property
+    def sync_layout(self):
+        """The plan's sync trees (:class:`~.sync.SyncLayout`)."""
+        from .sync import SyncLayout
+
+        layout = self.__dict__.get("_sync_layout")
+        if layout is None:
+            layout = SyncLayout(self.pushdowns_by_variant)
+            object.__setattr__(self, "_sync_layout", layout)
+        return layout
 
     @property
     def is_empty(self) -> bool:

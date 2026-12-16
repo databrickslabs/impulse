@@ -364,6 +364,8 @@ class Report:
                     raw_encoder=config.query_engine.raw_encoder,
                     enable_pushdown=config.query_engine.enable_pushdown,
                     pushdown_chunk_rows=config.query_engine.pushdown_chunk_rows,
+                    sync_chunk_rows=config.query_engine.sync_chunk_rows,
+                    enable_sync_pushdown=config.query_engine.enable_sync_pushdown,
                 )
             case _:
                 raise ValueError(

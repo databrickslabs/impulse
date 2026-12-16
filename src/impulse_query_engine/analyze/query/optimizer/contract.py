@@ -16,6 +16,8 @@ class Phase(Enum):
     CHANNEL = "C"
     #: The rows of one chunk in series order, after the chunk pass.
     CHUNK = "L"
+    #: Several inputs swept together in time order, on time slices shared by their channels.
+    SYNC = "S"
     #: All rows of a series of one container in order, after the container repartition.
     CONTAINER = "K"
     #: One value per container.
@@ -72,7 +74,9 @@ class LinkContract:
     def __post_init__(self):
         ranks = [_ORDER[phase] for phase in self.phases]
         if not ranks or any(a >= b for a, b in zip(ranks, ranks[1:], strict=False)):
-            raise ValueError(f"link phases must be in the order R, C, L, K, A: {self.letters!r}")
+            raise ValueError(
+                f"link phases must be in the order R, C, L, S, K, A: {self.letters!r}"
+            )
         if Phase.CHUNK in self.phases:
             # Both run the sample hooks; rows merged chunk by chunk must be finished.
             if Phase.CHANNEL in self.phases:

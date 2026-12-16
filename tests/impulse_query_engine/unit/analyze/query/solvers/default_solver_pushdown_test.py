@@ -50,6 +50,7 @@ from impulse_query_engine.analyze.query.solvers.solver_config import (
 from impulse_query_engine.measurement_db import MeasurementDB, MeasurementDBConfig
 from impulse_query_engine.model.series.intervals import Intervals
 from impulse_query_engine.model.series.sample_series import SampleSeries
+from impulse_query_engine.analyze.query.optimizer.rules.sync import sync_rules
 from tests.conftest import spark
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import DiffRule
 
@@ -577,6 +578,7 @@ class TestTimeSeriesCacheVariants:
             DebouncePushdownRule,
             MergeIntervalsPushdownRule,
             FilterPushdownRule,
+            *[type(r) for r in sync_rules()],
         ]
 
 

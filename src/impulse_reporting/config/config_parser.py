@@ -438,6 +438,10 @@ class QueryEngine(BaseModel):
     max_containers_per_batch: int | None = None
     enable_pushdown: bool = False
     pushdown_chunk_rows: int = CHUNK_ROWS
+    #: Experiment: average rows per chunk of a sync group (default: ``pushdown_chunk_rows``).
+    sync_chunk_rows: int | None = None
+    #: Experiment: whether expressions over several channels are synchronized in Spark.
+    enable_sync_pushdown: bool = True
 
     @model_validator(mode="before")
     @classmethod

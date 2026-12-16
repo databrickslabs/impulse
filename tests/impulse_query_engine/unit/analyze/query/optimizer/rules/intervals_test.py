@@ -298,7 +298,6 @@ class TestMatch:
             _LIMIT.debounce(width=2),
             # Not on intervals of a pushdown.
             _X.filter(2),
-            ((_X > 1) & (_X < 3)).debounce(1),
             _X.resample(2).filter(1),
         ],
     )

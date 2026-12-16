@@ -12,6 +12,7 @@ from .codecs import codec_for
 from .pipeline import computes
 from .plan import PushdownPlan
 from .pushdown import Pushdown, PushdownContext, PushdownRule, check_name
+from .rules.sync import sync_rules
 from .rules import (
     ConditionPushdownRule,
     DebouncePushdownRule,
@@ -32,6 +33,7 @@ def default_rules() -> tuple[PushdownRule, ...]:
         DebouncePushdownRule(),
         MergeIntervalsPushdownRule(),
         FilterPushdownRule(),
+        *sync_rules(),
     )
 
 
@@ -207,8 +209,7 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     """
     chain = pushdown.chain
     if chain is None:
-        # Several sources need their channels synchronized, which no pass does yet.
-        return False
+        return _accepted_sync(node, pushdown, context)
     # One channel: every consumed selector and every link's selector is the pushdown's.
     selectors = [*pushdown.consumed, *(link.selector for link in chain)]
     if any(s.selector_id != pushdown.selector.selector_id for s in selectors):
@@ -218,6 +219,29 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
         node, pushdown
     )
+
+
+def _accepted_sync(node, pushdown: Pushdown, context: PushdownContext) -> bool:
+    """Whether the sync pass and the finishing pass compute *pushdown*, a sync chain."""
+    from .sync import build_tree, computes as sync_computes
+
+    if not sync_computes(pushdown):
+        return False
+    links = pushdown.links
+    _, roles = build_tree(links[0])
+    pushdowns = [*links, *(link for role in roles for link in role.chain)]
+    nested = [p for p in _sync_nodes(links[0])]
+    pushdowns += nested
+    return all(p.rule.supports(p, context) for p in pushdowns) and _has_result_type(node, pushdown)
+
+
+def _sync_nodes(pushdown: Pushdown) -> list[Pushdown]:
+    """The sync nodes of *pushdown*'s tree below it."""
+    out = []
+    for source in pushdown.sources:
+        if source.rule.sync:
+            out += [source, *_sync_nodes(source)]
+    return out
 
 
 def _has_result_type(node: TimeSeriesExpression, pushdown: Pushdown) -> bool:

@@ -306,7 +306,8 @@ class TestUdfRoute:
         plan = QueryOptimizer().optimize(
             selections(key_value_store_db.query), PushdownContext(T.LongType(), T.LongType())
         )
-        assert plan.describe().startswith("variants [1=condition(op=gt, threshold=1500.0")
+        # The sync experiment also pushes spd.where(rpm > ...) (a where on another channel).
+        assert "condition(op=gt, threshold=1500.0" in plan.describe()
         assert plan.native_selections(selections(key_value_store_db.query)) is None
         off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
         _assert_same(on, off)

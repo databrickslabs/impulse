@@ -30,9 +30,11 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     apply_pushdowns,
     codec_for,
+    default_rules,
     finish_levels,
     finish_rows,
 )
+from impulse_query_engine.analyze.query.optimizer.sync import FEEDS_COL
 from impulse_query_engine.model.series.points_in_time_series import PointsInTimeSeries
 from impulse_query_engine.model.series.sample_series import SampleSeries
 
@@ -380,6 +382,8 @@ class DefaultSolver(QuerySolver):
         raw_encoder: RawEncoder = RawEncoder.RLE,
         enable_pushdown: bool = False,
         pushdown_chunk_rows: int = CHUNK_ROWS,
+        sync_chunk_rows: int | None = None,
+        enable_sync_pushdown: bool = True,
     ):
         if pushdown_chunk_rows < 1:
             raise ValueError(f"pushdown_chunk_rows must be >= 1, got {pushdown_chunk_rows}")
@@ -388,8 +392,12 @@ class DefaultSolver(QuerySolver):
         self.is_raw_data = is_raw_data
         self.drop_implausible_data: bool = drop_implausible_data
         self.raw_encoder: RawEncoder = raw_encoder
-        self.optimizer: QueryOptimizer | None = QueryOptimizer() if enable_pushdown else None
+        rules = (
+            None if enable_sync_pushdown else [rule for rule in default_rules() if not rule.sync]
+        )
+        self.optimizer: QueryOptimizer | None = QueryOptimizer(rules) if enable_pushdown else None
         self.pushdown_chunk_rows: int = pushdown_chunk_rows
+        self.sync_chunk_rows: int | None = sync_chunk_rows
         # In RAW mode an is_plausible channels filter drops samples before raw
         # encoding, bridging intervals instead of splitting them. Reject it.
         self.config.reject_implausible_channels_filter_in_raw(is_raw=self.is_raw_data)
@@ -1438,8 +1446,15 @@ class DefaultSolver(QuerySolver):
         conv = self.config.conversion_factor_col
         # Rules computing on converted values read the channel's factor in Spark.
         factor = [F.col(conv).alias(FACTOR_COL)] if conv in channels_df.columns else []
+        feeds = []
+        if not plan.sync_layout.is_empty:
+            ids = PushdownPlan.channel_selector_ids(F.col("selector_ids"))
+            feeds = [plan.sync_layout.channel_feeds(ids).alias(FEEDS_COL)]
         variants = channels_df.select(
-            *key, plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL), *factor
+            *key,
+            plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL),
+            *factor,
+            *feeds,
         )
         return apply_pushdowns(
             channels_q,
@@ -1448,6 +1463,7 @@ class DefaultSolver(QuerySolver):
             self.config,
             include_raw=include_raw,
             chunk_rows=self.pushdown_chunk_rows,
+            sync_chunk_rows=self.sync_chunk_rows,
         )
 
     @staticmethod
