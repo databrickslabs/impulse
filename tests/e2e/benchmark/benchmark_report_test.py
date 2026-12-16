@@ -59,20 +59,14 @@ def test_pair_reference():
 
 def test_photon_invariant_on_serverless_for_scenarios_without_the_udf():
     in_photon = br.PlanInvariant("solve.max.photon_fallbacks", "==", 0)
-    native = {
-        "limits_pushdown",
-        "limits_resampled_10hz_pushdown",
-        "limits_aliased_mapped_pushdown",
-    }
-    for scenario, invariants in br.PLAN_INVARIANTS["serverless"].items():
-        assert (in_photon in invariants) is (scenario in native)
+    no_udf = br.PlanInvariant("solve.max.python_udf_ops", "==", 0)
+    for invariants in br.PLAN_INVARIANTS["serverless"].values():
+        assert (in_photon in invariants) is (no_udf in invariants)
     # The job cluster has no Photon: no such invariant.
     assert not any(in_photon in i for i in br.PLAN_INVARIANTS["cluster"].values())
 
 
-def test_pair_invariants_warn_for_now():
-    assert br.PAIR_INVARIANTS == [("solve.sum.container_shuffle_rows", "<=")]
-    assert br.PAIR_INVARIANTS_GATED == {"cluster": False, "serverless": False}
+def test_pair_invariants():
     pushdown = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 1.0}
     pair = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 2.0}
     assert br.broken_pair_invariants(pushdown, pair) == []

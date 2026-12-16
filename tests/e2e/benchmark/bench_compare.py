@@ -255,8 +255,8 @@ for name, reference in PUSHDOWN_PAIRS.items():
     # No more rows into the container repartition than without pushdown.
     for message in broken_pair_invariants(pushdown.plan, plain.plan):
         message = f"{name}: {message} (`{reference}` {source})"
-        if is_stored and "pair's plan facts" in message:
-            message += ": rerun with references=always"
+        if is_stored:
+            message += "; references=always refreshes it"
         if PAIR_INVARIANTS_GATED[compute_kind()]:
             regress(name, message)
         else:

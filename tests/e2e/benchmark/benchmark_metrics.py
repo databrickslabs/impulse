@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import psutil
 import requests
 from benchmark_plans import (
+    MEASURE_COLUMNS,
     QueryPlan,
     aggregate,
     block_executions,
@@ -83,11 +84,7 @@ PLAN_METRICS = [
     "max_shuffles",
     "max_python_udf_ops",
     "plan_complete",
-    # From the operators' metrics (`benchmark_plans.MEASURES`).
-    "channel_scan_rows",
-    "container_shuffle_rows",
-    "max_broadcast_bytes",
-    "max_photon_fallbacks",
+    *MEASURE_COLUMNS,
 ]
 
 CLUSTER_METRICS = [

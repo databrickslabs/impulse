@@ -8,7 +8,7 @@ operator model (`QueryPlan`):
 - Serverless: the query profile of each query in the query history (`parse_query_profile`).
 
 A *solve query* is a query whose plan scans the channel-data table. Facts are counts per query
-(`facts`), plus measures from the operators' metrics where the source has them (`MEASURES`); a
+(`facts`), plus measures from the operators' metrics where the source has them (`measures`); a
 scenario aggregates them over its solve queries, and over the solve queries with a chunk shuffle of
 the pushdown pipeline (`aggregate`), so that bounds hold however many batches a report has. `check`
 evaluates the invariants a scenario declares (`PlanInvariant`), `check_pair` those between a
@@ -81,15 +81,13 @@ COUNT_FACTS = [
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
 _STATS = {"max": max, "min": min, "sum": sum}
 _OP_STATS = ("max", "sum")
-#: Measures per query from the operators' metrics, where the source has them (`measures`).
-MEASURES = [
-    "channel_scan_rows",
-    "chunk_shuffle_rows",
-    "container_shuffle_rows",
-    "udf_time_s",
-    "broadcast_bytes",
-    "photon_fallbacks",
-]
+#: Result columns from the `measures`, by their `plan` key.
+MEASURE_COLUMNS = {
+    "channel_scan_rows": "solve.sum.channel_scan_rows",
+    "container_shuffle_rows": "solve.sum.container_shuffle_rows",
+    "max_broadcast_bytes": "solve.max.broadcast_bytes",
+    "max_photon_fallbacks": "solve.max.photon_fallbacks",
+}
 #: Suffixes of `plan` keys measured from time, which differ between runs: `diff` skips them.
 _VARYING = ("photon_share", "udf_time_s")
 #: The query subsets facts are aggregated over.
@@ -127,8 +125,8 @@ class Operator:
         Bytes of a broadcast join's build side.
     time_ms : float, optional
         Milliseconds a pandas UDF operator ran its Python workers.
-    fallback : bool
-        Ran outside Photon, though it computes (`photon_fallbacks`).
+    fallback : bool, optional
+        Ran outside Photon, though it computes; `None` where the source doesn't tell.
     execution : int
         Index of the query's Spark execution it belongs to.
     """
@@ -141,7 +139,7 @@ class Operator:
     rows: float | None = None
     size_bytes: float | None = None
     time_ms: float | None = None
-    fallback: bool = False
+    fallback: bool | None = None
     execution: int = 0
 
 
@@ -153,8 +151,7 @@ class QueryPlan:
     too large to keep); a query-history query without a plan (e.g. a metadata query) has no
     operators and is complete. `failed` marks a query that failed: it is counted, but its plan
     is not part of the facts (its retry is). The task times are known on serverless only.
-    `measured` tells that the operators carry their metrics (`MEASURES`), `photon` that they tell
-    which ran in Photon.
+    `measured` tells that the operators carry their metrics (`measures`).
     """
 
     id: str
@@ -164,7 +161,6 @@ class QueryPlan:
     task_time_ms: float = 0.0
     photon_time_ms: float = 0.0
     measured: bool = False
-    photon: bool = False
 
 
 def _same_table(table: str | None, channel_table: str) -> bool:
@@ -376,6 +372,23 @@ def _amount(value: str | None) -> float | None:
     return float(match.group(1).replace(",", "")) * _UNITS.get(match.group(2), 1)
 
 
+#: The operators whose metrics the SQL graph gives, by kind of normalized name.
+_KINDS = {
+    SCAN: SCAN,
+    SHUFFLE: "exchange",
+    SINGLE: "exchange",
+    BROADCAST: "exchange",
+    PYTHON: PYTHON,
+}
+#: The SQL-graph metric of each kind's measure; a broadcast exchange's is its size.
+_GRAPH_METRICS = {
+    SCAN: ("rows", "number of output rows"),
+    "exchange": ("rows", "shuffle records written"),
+    BROADCAST: ("size_bytes", "data size"),
+    PYTHON: ("time_ms", "time to run Python workers"),
+}
+
+
 def parse_spark_detail(query_id: str, detail: Mapping) -> QueryPlan:
     """The plan text's operators of a Spark UI SQL execution (`details=true`), with the metrics
     of the SQL graph's scans, exchanges and pandas UDFs in order; none if their counts differ."""
@@ -383,40 +396,21 @@ def parse_spark_detail(query_id: str, detail: Mapping) -> QueryPlan:
     nodes = sorted(detail.get("nodes") or [], key=lambda n: n.get("nodeId", 0))
     if not nodes:
         return plan
-
-    def metrics(node):
-        return {m.get("name"): m.get("value") for m in node.get("metrics") or []}
-
-    names = [normalize((n.get("nodeName") or "").split(" ")[0]) for n in nodes]
-    graph = {
-        SCAN: [n for n, name in zip(nodes, names, strict=True) if name == SCAN],
-        "exchange": [
-            n for n, name in zip(nodes, names, strict=True) if name in (SHUFFLE, BROADCAST)
-        ],
-        PYTHON: [n for n, name in zip(nodes, names, strict=True) if name == PYTHON],
-    }
-    text = {
-        SCAN: [i for i, o in enumerate(plan.operators) if o.name == SCAN],
-        "exchange": [
-            i for i, o in enumerate(plan.operators) if o.name in (SHUFFLE, SINGLE, BROADCAST)
-        ],
-        PYTHON: [i for i, o in enumerate(plan.operators) if o.name == PYTHON],
-    }
-    if any(len(graph[k]) != len(text[k]) for k in graph):
+    text = [(i, _KINDS.get(o.name)) for i, o in enumerate(plan.operators)]
+    text = [(i, kind) for i, kind in text if kind]
+    graph = [(n, _KINDS.get(normalize((n.get("nodeName") or "").split(" ")[0]))) for n in nodes]
+    graph = [(n, kind) for n, kind in graph if kind]
+    if [k for _, k in text] != [k for _, k in graph]:
+        print(f"plan of {query_id}: the SQL graph doesn't match the plan text, no measures")
         return plan
     operators = list(plan.operators)
-    for kind, indexes in text.items():
-        for i, node in zip(indexes, graph[kind], strict=True):
-            op, m = operators[i], metrics(node)
-            if kind == SCAN:
-                rows = _amount(m.get("number of output rows"))
-                operators[i] = replace(op, rows=rows)
-            elif op.name == BROADCAST:
-                operators[i] = replace(op, size_bytes=_amount(m.get("data size")))
-            elif kind == "exchange":
-                operators[i] = replace(op, rows=_amount(m.get("shuffle records written")))
-            else:
-                operators[i] = replace(op, time_ms=_amount(m.get("time to run Python workers")))
+    for (i, kind), (node, _) in zip(text, graph, strict=True):
+        op = operators[i]
+        field, name = _GRAPH_METRICS[BROADCAST if op.name == BROADCAST else kind]
+        value = next(
+            (m.get("value") for m in node.get("metrics") or [] if m.get("name") == name), None
+        )
+        operators[i] = replace(op, **{field: _amount(value)})
     return replace(plan, operators=operators, measured=True)
 
 
@@ -583,9 +577,7 @@ def parse_query_profile(query_id: str, response: Mapping) -> QueryPlan:
                     execution=execution,
                 )
             )
-    return QueryPlan(
-        query_id, operators, complete=PROFILE_STATES[state], measured=True, photon=True
-    )
+    return QueryPlan(query_id, operators, complete=PROFILE_STATES[state], measured=True)
 
 
 # --- facts ------------------------------------------------------------------------------------
@@ -623,14 +615,14 @@ def _total(values) -> float | None:
 
 
 def measures(plan: QueryPlan, channel_table: str) -> dict[str, float]:
-    """One query's `MEASURES`, missing where a metric is; fallbacks only in the executions that
-    read the channel data, also as `op.fallback.<name>`."""
+    """One query's measures from its operators' metrics, missing where a metric is; fallbacks
+    only in the executions that read the channel data, also as `op.fallback.<name>`."""
     if not plan.measured:
         return {}
     ops = plan.operators
     solving = {o.execution for o in ops if o.name == SCAN and _same_table(o.table, channel_table)}
     shuffles = [o for o in ops if o.name == SHUFFLE]
-    pythons = [o for o in ops if o.name == PYTHON]
+    udf_ms = _total(o.time_ms for o in ops if o.name == PYTHON)
     values = {
         "channel_scan_rows": _total(
             o.rows for o in ops if o.name == SCAN and _same_table(o.table, channel_table)
@@ -639,14 +631,10 @@ def measures(plan: QueryPlan, channel_table: str) -> dict[str, float]:
         "container_shuffle_rows": _total(
             o.rows for o in shuffles if tuple(o.keys or ()) == (CONTAINER_KEY,)
         ),
-        "udf_time_s": (
-            None
-            if pythons and any(o.time_ms is None for o in pythons)
-            else sum(o.time_ms for o in pythons) / 1000
-        ),
+        "udf_time_s": None if udf_ms is None else udf_ms / 1000,
         "broadcast_bytes": max((o.size_bytes for o in ops if o.size_bytes is not None), default=0),
     }
-    if plan.photon:
+    if any(o.fallback is not None for o in ops):
         fallbacks = [o for o in ops if o.fallback and o.execution in solving]
         values["photon_fallbacks"] = len(fallbacks)
         for name, count in Counter(o.name for o in fallbacks).items():
@@ -703,10 +691,7 @@ def aggregate(
         ("max_channel_scans", "solve.max.channel_scans"),
         ("max_shuffles", "solve.max.shuffles"),
         ("max_python_udf_ops", "solve.max.python_udf_ops"),
-        ("channel_scan_rows", "solve.sum.channel_scan_rows"),
-        ("container_shuffle_rows", "solve.sum.container_shuffle_rows"),
-        ("max_broadcast_bytes", "solve.max.broadcast_bytes"),
-        ("max_photon_fallbacks", "solve.max.photon_fallbacks"),
+        *MEASURE_COLUMNS.items(),
     ):
         if key in plan_map:
             columns[column] = plan_map[key]
@@ -768,21 +753,20 @@ def check_pair(
     plan_map: Mapping[str, float] | None,
     pair_map: Mapping[str, float] | None,
 ) -> list[str]:
-    """The broken `(key, comparison)` invariants of a pushdown scenario's `plan` map against its
-    pair's, as messages; unverifiable ones too, as in `check`."""
-    broken = []
-    for key, op in invariants:
-        missing = []
-        for whose, m in (("its", plan_map), ("its pair's", pair_map)):
-            if m is None or m.get("plan_incomplete", 1) > 0:
-                missing.append(f"{whose} plan facts incomplete")
-            elif key not in m:
-                missing.append(f"{key} not in {whose} plan facts")
-        if missing:
-            broken.append(f"{key} {op} pair: {'; '.join(missing)}")
-        elif not _OPS[op](plan_map[key], pair_map[key]):
-            broken.append(f"{key} = {plan_map[key]:g}, expected {op} the pair's {pair_map[key]:g}")
-    return broken
+    """The broken `(key, comparison)` invariants of a pushdown scenario's `plan` map, bounded by
+    its pair's, as in `check`; unverifiable where the pair's facts lack the key."""
+    known = pair_map is not None and pair_map.get("plan_incomplete", 1) == 0
+    unknown = [
+        f"{key} {op} pair: not in the pair's plan facts"
+        for key, op in invariants
+        if not known or key not in pair_map
+    ]
+    bounds = [
+        PlanInvariant(key, op, pair_map[key])
+        for key, op in invariants
+        if known and key in pair_map
+    ]
+    return unknown + check(bounds, plan_map)
 
 
 def diff(actual: Mapping[str, float] | None, expected: Mapping[str, float] | None) -> list[str]:

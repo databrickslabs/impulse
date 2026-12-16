@@ -329,6 +329,7 @@ def _measured(tag, rows=None, metrics=None, **metadata):
 
 
 _FULL = ["container_id", "channel_id", "tstart", "tend", "value"]
+_MEASURES = ["channel_scan_rows", "chunk_shuffle_rows", "container_shuffle_rows", "udf_time_s"]
 
 # A pushed solve with the pandas UDF, its nodes parent first, with their metrics.
 _MEASURED_PROFILE = {
@@ -435,7 +436,7 @@ def test_measures_need_the_operators_metrics():
     assert facts["broadcast_bytes"] == 0 and facts["photon_fallbacks"] == 0
     # The job cluster's plan text has no metrics: no measures at all.
     text = bp.facts(_text_plan("1"), _CHANNELS)
-    assert not set(bp.MEASURES) & set(text)
+    assert not set(_MEASURES) & set(text)
 
 
 def test_aggregate_measures():
@@ -458,13 +459,13 @@ def test_check_pair():
     pair = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 900.0}
     assert bp.check_pair(invariants, pushdown, pair) == []
     assert bp.check_pair(invariants, pair, pushdown) == [
-        "solve.sum.container_shuffle_rows = 900, expected <= the pair's 40"
+        "solve.sum.container_shuffle_rows = 900, expected <= 40"
     ]
-    # Unverifiable: a pair recorded without the measure, incomplete facts.
+    # Unverifiable: a pair recorded without the measure, or incomplete facts.
     (message,) = bp.check_pair(invariants, pushdown, {"plan_incomplete": 0.0})
-    assert "not in its pair's plan facts" in message
-    (message,) = bp.check_pair(invariants, {**pushdown, "plan_incomplete": 1.0}, None)
-    assert "its plan facts incomplete" in message and "its pair's plan facts incomplete" in message
+    assert "not in the pair's plan facts" in message
+    (message,) = bp.check_pair(invariants, {**pushdown, "plan_incomplete": 1.0}, pair)
+    assert "plan facts incomplete" in message
 
 
 _DETAIL_TEXT = """== Physical Plan ==
@@ -525,7 +526,7 @@ def test_spark_ui_metrics_need_matching_operators():
     detail = json.loads(json.dumps(_DETAIL))
     detail["nodes"] = [n for n in detail["nodes"] if n["nodeId"] != 6]
     plan = bp.parse_spark_detail("1", detail)
-    assert not plan.measured and not set(bp.MEASURES) & set(bp.facts(plan, _CHANNELS))
+    assert not plan.measured and not set(_MEASURES) & set(bp.facts(plan, _CHANNELS))
     # The plan facts stay.
     assert bp.facts(plan, _CHANNELS)["chunk_shuffles"] == 1
 
