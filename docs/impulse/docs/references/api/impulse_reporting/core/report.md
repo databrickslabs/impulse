@@ -288,13 +288,13 @@ The channel's ``channel_id`` is written in the type of the silver
 
 - `channel` (`CalculatedChannel`): The calculated channel to add.
 
-**Raises**:
-
-- `ValueError`: If the silver ``channel_id`` column is not an integer, long or string column.
-
 **Returns**:
 
 `None`
+
+**Raises**:
+
+- `ValueError`: If the silver ``channel_id`` column is not an integer, long or string column.
 
 #### get\_calculated\_channels
 
@@ -371,6 +371,15 @@ cap (or in full mode) it is a single determine+persist pass.
   - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
     (which itself defaults to False).
 
+**Raises**:
+
+- `ValueError`: On an incremental run, if an existing calculated-channel table of this
+  ``table_prefix`` holds another ``channel_id`` type than the silver ``channel_id``
+  (string ids into tables with integer ids, or the other way round; integer and
+  long count as the same type). Raised before container detection and the solve.
+  A full run rewrites those tables instead; alternatively use another
+  ``table_prefix``, or drop those tables first.
+
 **Notes**:
 
 If a batch is detected again unchanged after being persisted (no forward
@@ -378,15 +387,6 @@ progress, e.g. a misconfigured ``gold_last_modified_column`` or containers
 excluded by ``container_filters`` that never yield a gold row), the loop would
 otherwise spin forever. ``run()`` detects the repeated batch, logs a warning
 naming the stuck containers, and stops (partial completion) rather than hanging.
-
-**Raises**:
-
-- `ValueError`: On an incremental run, if an existing calculated-channel table of this
-``table_prefix`` holds another ``channel_id`` type than the silver ``channel_id``
-(string ids into tables with integer ids, or the other way round; integer and
-long count as the same type). Raised before container detection and the solve.
-A full run rewrites those tables instead; alternatively use another
-``table_prefix``, or drop those tables first.
 
 #### determine\_report
 

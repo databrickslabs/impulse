@@ -70,13 +70,45 @@ def set_report_id(report_id: int)
 
 Set the owning report id.
 
+#### set\_channel\_id\_type
+
+```python
+def set_channel_id_type(dtype: T.DataType) -> None
+```
+
+Set the type of the silver ``channel_id`` column that `get_id` follows.
+
+Called by `Report.add_calculated_channel` with the type read (and
+validated) by ``QuerySolver.channel_id_type``. The solver casts the solved
+``channel_id`` column to the same type, so `get_id` matches the fact rows,
+and the gold tables are looked up and written with ids of this type.
+
+**Arguments**:
+
+- `dtype` (`pyspark.sql.types.DataType`): Type of the silver ``channel_id`` column: ``IntegerType``, ``LongType`` or
+  ``StringType``.
+
+#### channel\_id\_type
+
+```python
+def channel_id_type() -> T.DataType
+```
+
+Type of the silver ``channel_id`` column that `get_id` follows.
+
 #### get\_id
 
 ```python
-def get_id() -> int
+def get_id() -> int | str
 ```
 
 Return the deterministic entity id (also the fact/dimension ``channel_id``).
+
+The id takes the silver ``channel_id`` type once the channel is added to a
+report (`Report.add_calculated_channel`): the integer
+``CalculatedChannel.channel_id`` of the wrapped query-engine channel, or the same
+number as a ``str`` for string silver channel ids. Before that, it is the
+integer.
 
 #### get\_expression
 
@@ -133,11 +165,13 @@ Spark Row representation of the dimension metadata.
 
 ```python
 def determine_calculated_channels(
-        cls,
-        spark: SparkSession,
-        channels: list[CalculatedChannel],
-        *,
-        solved_df: DataFrame = None) -> DataFrame | None
+    cls,
+    spark: SparkSession,
+    channels: list[CalculatedChannel],
+    *,
+    solved_df: DataFrame = None,
+    solver_config: SolverConfig = SolverConfig()
+) -> DataFrame | None
 ```
 
 Shape the already-solved narrow rows into this type's fact rows.
@@ -156,6 +190,8 @@ so the filter needs no join.
 - `channels` (`list of CalculatedChannel`): The channels whose rows to select from ``solved_df``.
 - `solved_df` (`DataFrame, optional`): Narrow batched solve output (``container_id, channel_id, tstart, tend,
   value, identity``). ``None`` (no channels solved) returns ``None``.
+- `solver_config` (`SolverConfig, optional`): Solver config providing the internal ``channel_id`` column name. Defaults to
+  ``SolverConfig()``.
 
 **Returns**:
 
@@ -173,7 +209,8 @@ Create the dimension DataFrame for the given channels.
 
 ``identity`` is a self-describing ``MapType(string, string)`` column,
 which ``createDataFrame`` builds directly from the plain dict returned by
-`as_dict`.
+`as_dict`. ``channel_id`` is typed like the silver ``channel_id``
+(all channels of a report share it, see `set_channel_id_type`).
 
 #### determine\_channel\_metrics
 
@@ -184,6 +221,7 @@ def determine_channel_metrics(
         channels: list[CalculatedChannel],
         fact_df: DataFrame | None,
         *,
+        solver_config: SolverConfig = SolverConfig(),
         attribute_columns: list[str] | None = None,
         kpis: list[str] | None = None) -> DataFrame | None
 ```
@@ -211,6 +249,8 @@ and the attribute is skipped.
   attributes.
 - `fact_df` (`DataFrame or None`): Narrow fact DataFrame (output of `determine_calculated_channels`).
   ``None`` returns ``None``.
+- `solver_config` (`SolverConfig, optional`): Solver config providing the internal column names of the fact rows. Defaults
+  to ``SolverConfig()``.
 - `attribute_columns` (`list of str, optional`): Attribute keys to surface as columns.  Default/empty → no attribute
   columns.  A key no channel defines yields an all-null column.
 - `kpis` (`list of str, optional`): KPI names to compute (see ``calculated_channel_kpis.KPI_BUILDERS``); the
