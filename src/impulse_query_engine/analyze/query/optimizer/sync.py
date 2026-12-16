@@ -58,6 +58,8 @@ FEED_TYPE = T.StructType(
         T.StructField("node", T.IntegerType()),
         T.StructField("role", T.IntegerType()),
         T.StructField("leaf", T.IntegerType()),
+        # The rows a leaf reads: 0 the channel's samples, else an internal variant's rows.
+        T.StructField("source", T.IntegerType()),
     ]
 )
 #: An element of a leaf: an interval or sample, its value and whether it is its series' last.
@@ -72,7 +74,7 @@ _ELEMENT = T.StructType(
 
 _G, _CH, _LEAF, _NODE, _ROLE = "_ps_group", "_ps_chunk", "_ps_leaf", "_ps_node", "_ps_role"
 _TS, _TE, _V, _SEL, _RUNS = "_ps_ts", "_ps_te", "_ps_v", "_ps_sel", "_ps_runs"
-_E, _OUT = "_ps_e", "_ps_out"
+_E, _OUT, _SRC = "_ps_e", "_ps_out", "_ps_src"
 
 #: The phase sequences of a sync tree and the links above it.
 _RUNNABLE = re.compile(r"S(K(R|K)*|R*(L?K(R|K)*)?)")
@@ -102,22 +104,44 @@ class SyncNode:
     variants: dict[int, Pushdown] = field(default_factory=dict)
 
 
-def _is_leaf(pushdown: Pushdown) -> bool:
-    """Whether *pushdown* is an input the pass reads from a channel: samples (raw or scalar
-    maps of them) or a comparison of them (merged intervals)."""
+def leaf_parts(pushdown: Pushdown) -> tuple[Pushdown | None, tuple[Pushdown, ...]] | None:
+    """A leaf's *prefix*, the chain computed by the ordered pass as an internal variant (e.g. a
+    resample and the maps above it; ``None`` for the channel's samples), and the links the sync
+    pass applies to its rows (maps, a comparison); ``None`` if *pushdown* is no leaf."""
+    from .pipeline import computes as pipeline_computes
     from .rules.condition import ConditionPushdownRule
     from .rules.map import MapPushdownRule
     from .rules.sync import RawInputRule
 
     chain = pushdown.chain
     if chain is None:
-        return False
+        return None
     if len(chain) == 1 and isinstance(chain[0].rule, RawInputRule):
-        return True
-    *maps, last = chain
-    if not all(isinstance(link.rule, MapPushdownRule) for link in maps):
-        return False
-    return isinstance(last.rule, MapPushdownRule | ConditionPushdownRule)
+        return None, chain
+    split = 0
+    if Phase.CHANNEL in chain[0].contract.phases and chain[0].contract.emits is Shape.SAMPLES:
+        # A stage: the producer's rows (and the maps on them) enter the sync exchange.
+        split = 1
+        while split < len(chain) and isinstance(chain[split].rule, MapPushdownRule):
+            split += 1
+        if not pipeline_computes(chain[:split]):
+            return None
+    rest = chain[split:]
+    if rest:
+        *maps, last = rest
+        if not all(isinstance(link.rule, MapPushdownRule) for link in maps):
+            return None
+        if not isinstance(last.rule, MapPushdownRule | ConditionPushdownRule):
+            return None
+    elif split == 0:
+        return None
+    return (chain[split - 1] if split else None), rest
+
+
+def _is_leaf(pushdown: Pushdown) -> bool:
+    """Whether *pushdown* is an input the pass reads: samples (raw, scalar maps of them, or the
+    rows of a producer of the ordered pass) or a comparison of them (merged intervals)."""
+    return leaf_parts(pushdown) is not None
 
 
 def _nested(pushdown: Pushdown) -> bool:
@@ -157,6 +181,46 @@ def computes(pushdown: Pushdown) -> bool:
         if link.contract.reads is not below.contract.emits or link.converts:
             return False
     return all(link.contract.keeps_order for link in links[:-1])
+
+
+def reroot(links: Sequence[Pushdown]) -> Pushdown:
+    """The chain *links* with its first link reading samples: a stage's chain of its own."""
+    import dataclasses
+
+    link = dataclasses.replace(links[0], sources=())
+    for above in links[1:]:
+        link = dataclasses.replace(above, sources=(link,))
+    return link
+
+
+def stage_split(pushdown: Pushdown) -> tuple[Pushdown, Pushdown] | None:
+    """``(lower, upper)`` if *pushdown* runs a second ordered pass (a stage): its topmost link
+    with a ``CHANNEL`` phase that reads another pushdown's rows starts *upper* (re-rooted, see
+    :func:`reroot`); *lower* is that pushdown.  ``None`` if there is no such link or the passes
+    cannot compute the parts: *lower* must run in the first pass or the sync pass without
+    finishing, *upper* in an ordered pass."""
+    from .pipeline import computes as pipeline_computes
+
+    links = pushdown.links
+    if links is None:
+        return None
+    starts = [
+        i for i, link in enumerate(links) if i > 0 and link.contract.phases[0] is Phase.CHANNEL
+    ]
+    if not starts:
+        return None
+    i = starts[-1]
+    lower, upper = links[i - 1], reroot(links[i:])
+    if lower.finishes or any(link.converts for link in upper.chain):
+        return None
+    if lower.chain is not None:
+        if any(link.contract.phases[0] is Phase.CHANNEL for link in lower.chain[1:]):
+            return None
+        if not pipeline_computes(lower.chain):
+            return None
+    elif not computes(lower):
+        return None
+    return (lower, upper) if pipeline_computes(upper.chain) else None
 
 
 def sync_variants(pushdowns: Mapping[int, Pushdown]) -> dict[int, Pushdown]:
@@ -210,12 +274,29 @@ class SyncLayout:
             self.nodes[i] = SyncNode(
                 node.id, node.base, node.roles, node.leaves, group, node.variants
             )
-        self.feeds: dict[int, list[tuple[int, int, int, int]]] = {}
+        self.feeds: dict[int, list[tuple[int, int, int, int, int]]] = {}
+        #: Internal variants (prefixes of leaves) by variant key, set by the plan (sources()).
+        self.prefixes: dict[int, Pushdown] = {}
+        self.source_of: dict[int, int] = {}
         for node in self.nodes:
             for role, (leaf, pushdown) in enumerate(zip(node.leaves, node.roles, strict=True)):
-                feed = (node.group, node.id, role, leaf)
+                feed = (node.group, node.id, role, leaf, 0)
                 self.feeds.setdefault(pushdown.selector.selector_id, []).append(feed)
         self.max_roles = max((len(n.roles) for n in self.nodes), default=0)
+
+    def with_sources(self, variant_ids: Mapping[tuple, int]) -> SyncLayout:
+        """Set each leaf's source: the id of its prefix's (internal) variant, by key."""
+        for leaf, pushdown in self.leaves.items():
+            prefix, _ = leaf_parts(pushdown)
+            if prefix is not None:
+                vid = variant_ids[prefix.variant_key]
+                self.prefixes[vid] = prefix
+                self.source_of[leaf] = vid
+        self.feeds = {
+            sid: [(g, n, r, leaf, self.source_of.get(leaf, 0)) for g, n, r, leaf, _ in feeds]
+            for sid, feeds in self.feeds.items()
+        }
+        return self
 
     @property
     def is_empty(self) -> bool:
@@ -318,7 +399,13 @@ class SyncPass:
         self.chunk_rows = chunk_rows
         self.key = [config.container_id_col, config.channel_id_col]
 
-    def run(self, rows: DataFrame, feeds: DataFrame, schema: T.StructType) -> DataFrame:
+    def run(
+        self,
+        rows: DataFrame,
+        feeds: DataFrame,
+        schema: T.StructType,
+        derived: DataFrame | None = None,
+    ) -> DataFrame:
         """The rows of the plan's sync variants (and presence rows), with *schema*'s columns.
 
         *rows* holds the channel data; *feeds* ``(container_id, channel_id, FEEDS_COL)`` and
@@ -327,7 +414,7 @@ class SyncPass:
         cid, chid = self.key
         feeds = feeds.where(F.size(FEEDS_COL) > 0)
         has_factor = FACTOR_COL in feeds.columns
-        df = self._chunked(rows, feeds)
+        df = self._chunked(rows, feeds, derived)
         df = df.join(F.broadcast(feeds), on=self.key)
         df = self._leaves(df, has_factor)
         df = self._runs(df)
@@ -356,10 +443,25 @@ class SyncPass:
 
     # --- 1-2: groups, chunks and the shuffle ------------------------------------------
 
-    def _chunked(self, rows: DataFrame, feeds: DataFrame) -> DataFrame:
+    def _chunked(
+        self, rows: DataFrame, feeds: DataFrame, derived: DataFrame | None = None
+    ) -> DataFrame:
         cid, chid = self.key
         ts, te, value = self.config.tstart_col, self.config.tend_col, self.config.value_col
-        matched = rows.join(F.broadcast(feeds), on=self.key)
+        if derived is None:
+            matched = rows.join(F.broadcast(feeds), on=self.key).withColumn(_SRC, F.lit(0))
+        else:
+            # A stage: the channels' samples and the internal variants' rows, re-sliced in one
+            # exchange; raw samples only of channels with a leaf reading them.
+            raw = rows.join(F.broadcast(feeds), on=self.key).where(
+                F.exists(F.col(FEEDS_COL), lambda f: f["source"] == 0)
+            )
+            cols = [cid, chid, ts, te, F.col(value).cast("double").alias(value)]
+            matched = (
+                raw.select(*cols, F.lit(0).alias(_SRC))
+                .unionByName(derived.select(*cols, F.col(VARIANT_COL).cast("int").alias(_SRC)))
+                .join(F.broadcast(feeds), on=self.key)
+            )
         groups = F.array_distinct(F.transform(F.col(FEEDS_COL), lambda f: f["group"]))
         matched = matched.withColumn(_G, F.explode(groups))
         ts_d, te_d = F.col(ts).cast("double"), F.col(te).cast("double")
@@ -378,7 +480,7 @@ class SyncPass:
         )
         return (
             matched.join(F.broadcast(bounds), on=[cid, _G])
-            .select(cid, chid, ts, te, value, _G, chunk.cast("long").alias(_CH))
+            .select(cid, chid, ts, te, value, _SRC, _G, chunk.cast("long").alias(_CH))
             .repartition(cid, _G, _CH)
         )
 
@@ -386,7 +488,9 @@ class SyncPass:
 
     def _leaves(self, df: DataFrame, has_factor: bool) -> DataFrame:
         ts, te, value = self.config.tstart_col, self.config.tend_col, self.config.value_col
-        mine = F.filter(F.col(FEEDS_COL), lambda f: f["group"] == F.col(_G))
+        mine = F.filter(
+            F.col(FEEDS_COL), lambda f: (f["group"] == F.col(_G)) & (f["source"] == F.col(_SRC))
+        )
         nan = F.lit(math.nan)
         df = (
             df.withColumn(_TS, F.coalesce(F.col(ts).cast("double"), nan))
@@ -398,17 +502,21 @@ class SyncPass:
         from .rules.map import MapPushdownRule
 
         def evaluate(leaf: Pushdown) -> Column:
+            prefix, links = leaf_parts(leaf)
             v = F.col(value).cast("double")
             selected = F.lit(True)
-            for link in leaf.chain:
+            # The values are converted once: by the prefix, a link, or here.
+            done = prefix is not None and prefix.values_converted
+            for link in links:
                 ctx = StepContext(has_factor and link.converts)
+                done = done or link.converts
                 row = Sample(F.col(_TS), F.col(_TE), v)
                 if isinstance(link.rule, MapPushdownRule):
                     v = link.rule.step_row(link, row, ctx)["value"]
                 elif isinstance(link.rule, ConditionPushdownRule):
                     selected = selected & link.rule.step_keep(link, row, ctx)
-                elif has_factor and link.selector.uses_alias:
-                    v = converted(v, F.col(FACTOR_COL).cast("double"), F.lit(True))
+            if not done and has_factor and leaf.selector.uses_alias:
+                v = converted(v, F.col(FACTOR_COL).cast("double"), F.lit(True))
             return F.struct(v.alias("v"), F.coalesce(selected, F.lit(False)).alias("s"))
 
         leaves = self.layout.leaves

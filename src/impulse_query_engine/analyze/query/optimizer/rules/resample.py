@@ -18,7 +18,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 )
 
 from ..context import SeriesContext
-from ..contract import LinkContract, Phase
+from ..contract import LinkContract, Phase, Shape
 from ..pushdown import Operand, Pushdown, PushdownContext, PushdownRule
 from ._common import scalar_argument
 
@@ -66,13 +66,25 @@ class ResamplePushdownRule(PushdownRule):
             or not node.args
         ):
             return None
-        selector = operand(node.args[0])
+        classified = operand(node.args[0])
+        rate = _sample_rate(node.args[1:], node.kwargs)
+        if rate is None:
+            return None
+        if isinstance(classified, Pushdown) and classified.contract.emits is Shape.SAMPLES:
+            # A stage: the rows of another pushdown resampled in a second ordered pass.
+            if classified.selector.series_type is not SeriesType.CONTINUOUS:
+                return None
+            return Pushdown(
+                rule=self,
+                selector=classified.selector,
+                params=((_RATE, rate),),
+                consumed=classified.consumed,
+                sources=(classified,),
+            )
+        selector = classified
         if not isinstance(selector, TimeSeriesSelector):
             return None
         if selector.series_type is not SeriesType.CONTINUOUS:
-            return None
-        rate = _sample_rate(node.args[1:], node.kwargs)
-        if rate is None:
             return None
         return Pushdown(
             rule=self, selector=selector, params=((_RATE, rate),), consumed=(selector,)

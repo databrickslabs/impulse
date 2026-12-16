@@ -207,6 +207,20 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     it emits, the links below a chunk-by-chunk phase keep the series order, and the
     pipeline runs the links' phases in this order.
     """
+    from .sync import stage_split
+
+    split = stage_split(pushdown)
+    if split is not None:
+        lower, upper = split
+        links = [*upper.chain]
+        if lower.chain is None:
+            if not _accepted_sync(None, lower, context, result_type=False):
+                return False
+        else:
+            links += lower.chain
+        return all(link.rule.supports(link, context) for link in links) and _has_result_type(
+            node, pushdown
+        )
     chain = pushdown.chain
     if chain is None:
         return _accepted_sync(node, pushdown, context)
@@ -221,7 +235,9 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     )
 
 
-def _accepted_sync(node, pushdown: Pushdown, context: PushdownContext) -> bool:
+def _accepted_sync(
+    node, pushdown: Pushdown, context: PushdownContext, result_type: bool = True
+) -> bool:
     """Whether the sync pass and the finishing pass compute *pushdown*, a sync chain."""
     from .sync import build_tree, computes as sync_computes
 
@@ -232,7 +248,9 @@ def _accepted_sync(node, pushdown: Pushdown, context: PushdownContext) -> bool:
     pushdowns = [*links, *(link for role in roles for link in role.chain)]
     nested = [p for p in _sync_nodes(links[0])]
     pushdowns += nested
-    return all(p.rule.supports(p, context) for p in pushdowns) and _has_result_type(node, pushdown)
+    if not all(p.rule.supports(p, context) for p in pushdowns):
+        return False
+    return not result_type or _has_result_type(node, pushdown)
 
 
 def _sync_nodes(pushdown: Pushdown) -> list[Pushdown]:

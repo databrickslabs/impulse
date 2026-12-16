@@ -111,7 +111,7 @@ from .context import (
 )
 from .context import ELEMENT_TYPE as _ELEMENT_TYPE
 from .contract import LinkContract, Phase, order_kept, shapes_match
-from .plan import ProducerGroup, PushdownPlan, _grouped
+from .plan import ProducerGroup, PushdownPlan, _grouped, producer_groups
 from .pushdown import (
     FACTOR_COL,
     PRESENCE_VARIANT,
@@ -198,8 +198,8 @@ def apply_pushdowns(
                 config.container_id_col, config.channel_id_col, FEEDS_COL, *factor
             )
         variants = variants.drop(FEEDS_COL)
-    for pushdown in plan.pushdowns_by_variant.values():
-        if pushdown.chain is None:
+    for vid, pushdown in plan.pushdowns_by_variant.items():
+        if pushdown.chain is None or vid in plan.stages:
             continue
         if not computes(pushdown.chain):
             phases = " ".join(link.contract.letters for link in pushdown.chain)
@@ -224,16 +224,74 @@ def apply_pushdowns(
             *rows.columns, *shipped, *factor, F.explode(_COPIES).alias(VARIANT_COL)
         )
         parts.append(_row_branch(tagged, per_sample, config, schema, has_factor=bool(factor)))
+    derived = None
+    # The passes' rows of internal variants feed later stages and are not shipped.
+    internal = plan.internal_variants
+    later: list[DataFrame] = []
+    stage_sources = sorted({source for source, _ in plan.stages.values()})
+
+    def ship(df: DataFrame) -> DataFrame:
+        if stage_sources:
+            later.append(df.where(_member(stage_sources, F.col(VARIANT_COL))))
+        return df.where(~_member(internal, F.col(VARIANT_COL))) if internal else df
+
     if ordered:
-        parts.append(SeriesPipeline(ordered, config, chunk_rows).run(rows, variants))
+        passed = SeriesPipeline(ordered, config, chunk_rows).run(rows, variants)
+        if layout.source_of:
+            # Stages: the rows of the sync leaves' prefixes feed the sync pass.
+            sources = sorted(set(layout.source_of.values()))
+            derived = passed.where(_member(sources, F.col(VARIANT_COL)))
+        parts.append(ship(passed))
     if not layout.is_empty:
         if feeds is None:
             raise ValueError(f"the plan synchronizes channels: *variants* needs {FEEDS_COL}")
         sync = SyncPass(layout, config, sync_chunk_rows or chunk_rows)
-        parts.append(sync.run(rows, feeds, schema))
+        parts.append(ship(sync.run(rows, feeds, schema, derived=derived)))
+    if plan.stages:
+        source_rows = reduce(lambda a, b: a.unionByName(b), [_typed(d, schema) for d in later])
+        parts.append(_second_stage(source_rows, variants, plan, config, chunk_rows, schema))
     if not parts:
         parts.append(rows.withColumn(VARIANT_COL, F.lit(None).cast(T.IntegerType())).limit(0))
     return reduce(lambda a, b: a.unionByName(b), [_typed(part, schema) for part in parts])
+
+
+def _second_stage(
+    rows: DataFrame,
+    variants: DataFrame,
+    plan: PushdownPlan,
+    config,
+    chunk_rows: int,
+    schema: T.StructType,
+) -> DataFrame:
+    """The rows of the plan's stages: an ordered pass over other variants' rows.
+
+    Each series of the stage is one channel's rows of one source variant, keyed by
+    ``struct(channel, variant)`` in the channel column for the pass and mapped back after it.
+    """
+    from .context import _lookup
+
+    cid, chid = config.container_id_col, config.channel_id_col
+    readers: dict[int, list[int]] = {}
+    for vid, (source, _) in sorted(plan.stages.items()):
+        readers.setdefault(source, []).append(vid)
+    sources = sorted(readers)
+    keyed = F.struct(F.col(chid).alias("channel"), F.col(VARIANT_COL).alias("variant"))
+    stage_rows = rows.select(
+        cid, keyed.alias(chid), config.tstart_col, config.tend_col, config.value_col
+    )
+    # The series of each channel shipping a source variant, from the (small) variants frame.
+    series = variants.select(
+        cid, chid, F.explode(F.filter(VARIANTS_COL, lambda v: _member(sources, v))).alias("_v")
+    )
+    lookup = _lookup({s: [int(v) for v in vids] for s, vids in readers.items()}, F.col("_v"))
+    stage_variants = series.select(
+        cid,
+        F.struct(F.col(chid).alias("channel"), F.col("_v").alias("variant")).alias(chid),
+        lookup.cast("array<int>").alias(VARIANTS_COL),
+    )
+    groups = producer_groups({vid: upper for vid, (_, upper) in plan.stages.items()})
+    out = SeriesPipeline(groups, config, chunk_rows).run(stage_rows, stage_variants)
+    return out.withColumn(chid, F.col(chid).getField("channel"))
 
 
 #: The phase sequences of a chain the pipeline runs, as the letters of its links' phases:

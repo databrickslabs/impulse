@@ -120,6 +120,10 @@ class PushdownPlan:
     variants_by_selector: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     raw_selector_ids: frozenset[int] = frozenset()
     pushed_nodes: tuple[PushedNode, ...] = ()
+    #: Variants computed only as inputs of sync nodes (stages), never shipped.
+    internal_variants: frozenset[int] = frozenset()
+    #: Stages: by variant, the variant whose rows it reads and its chain from there (re-rooted).
+    stages: Mapping[int, tuple[int, Pushdown]] = field(default_factory=dict)
     # id(node) -> (pushdown, variant); the plan holds the nodes, so the ids stay valid.
     _by_node: Mapping[int, tuple[Pushdown, int]] = field(default_factory=dict, repr=False)
 
@@ -185,7 +189,42 @@ class PushdownPlan:
                         any_channel=base is not None,
                     )
                 )
+        from .sync import build_tree, leaf_parts, stage_split
+
+        shipped = set(pushdowns_by_variant)
+        internal: set[int] = set()
+
+        def register(pushdown: Pushdown) -> int:
+            key = pushdown.variant_key
+            if key not in variant_ids:
+                variant_ids[key] = len(variant_ids) + 1
+                pushdowns_by_variant[variant_ids[key]] = pushdown
+            vid = variant_ids[key]
+            if vid not in shipped:
+                internal.add(vid)
+            variants = variants_by_selector.setdefault(pushdown.selector.selector_id, [])
+            if vid not in variants:
+                variants.append(vid)
+            return vid
+
+        # Stages over other pushdowns' rows: their lower parts are internal variants.
+        stages: dict[int, tuple[int, Pushdown]] = {}
+        for vid, pushdown in list(pushdowns_by_variant.items()):
+            split = stage_split(pushdown)
+            if split is not None:
+                stages[vid] = (register(split[0]), split[1])
+        # The prefixes of sync leaves computed by the ordered pass (internal variants).
+        for vid, pushdown in list(pushdowns_by_variant.items()):
+            if vid in stages or pushdown.chain is not None or pushdown.sync_base is None:
+                continue
+            _, roles = build_tree(pushdown.sync_base)
+            for role in roles:
+                prefix, _ = leaf_parts(role)
+                if prefix is not None:
+                    register(prefix)
         return PushdownPlan(
+            internal_variants=frozenset(internal),
+            stages=stages,
             variant_ids=variant_ids,
             pushdowns_by_variant=pushdowns_by_variant,
             variants_by_selector={sid: tuple(v) for sid, v in variants_by_selector.items()},
@@ -201,7 +240,8 @@ class PushdownPlan:
 
         layout = self.__dict__.get("_sync_layout")
         if layout is None:
-            layout = SyncLayout(self.pushdowns_by_variant)
+            first = {v: p for v, p in self.pushdowns_by_variant.items() if v not in self.stages}
+            layout = SyncLayout(first).with_sources(self.variant_ids)
             object.__setattr__(self, "_sync_layout", layout)
         return layout
 
@@ -227,7 +267,9 @@ class PushdownPlan:
             If two different rules share a name: their pipeline columns would
             collide.
         """
-        return producer_groups(self.pushdowns_by_variant)
+        return producer_groups(
+            {v: p for v, p in self.pushdowns_by_variant.items() if v not in self.stages}
+        )
 
     def variant_of(self, node: TimeSeriesExpression) -> tuple[Pushdown, int] | None:
         """``(pushdown, variant)`` if the node object *node* is pushed down, else ``None``.
