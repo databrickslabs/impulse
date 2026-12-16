@@ -33,7 +33,6 @@ resources:
       user_api_scopes:
         - sql
         - workspace.workspace
-        - model-serving
         - ai-gateway
         - catalog.catalogs:read
         - catalog.schemas:read

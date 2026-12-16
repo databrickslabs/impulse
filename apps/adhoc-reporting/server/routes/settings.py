@@ -15,7 +15,7 @@ from server.user import User, current_user
 router = APIRouter(prefix="/api/settings")
 
 
-def _message(e: Exception) -> str:
+def _message(e: DatabricksError) -> str:
     return str(e).split(" Config:")[0]
 
 
@@ -35,11 +35,8 @@ def put_settings(body: Preferences, user: User = Depends(current_user)) -> dict:
             user.client.warehouses.get(body.warehouse_id)
         except DatabricksError as e:
             raise ApiError(400, "invalid_warehouse", f"SQL warehouse {body.warehouse_id} is not available to you: {_message(e)}") from None
-    if body.serving_endpoint:
-        try:
-            models.check(user.client, body.serving_endpoint)
-        except (DatabricksError, ValueError) as e:
-            raise ApiError(400, "invalid_model", f"Model {body.serving_endpoint} is not available to you: {_message(e)}") from None
+    if body.serving_endpoint and body.serving_endpoint not in models.listed(user.client):
+        raise ApiError(400, "invalid_model", f"Model {body.serving_endpoint} is not available to you")
     preferences.save(user, body)
     return _state(user)
 
@@ -57,16 +54,13 @@ def _listed(load, user: User) -> tuple[list[dict], str | None]:
         return [], _message(e)
 
 
-def _chat_models(user: User) -> tuple[list[dict], str | None]:
-    try:
-        return models.listed(user.client)
-    except DatabricksError as e:
-        return [], _message(e)
+def _chat_models(user: User) -> list[dict]:
+    return [{"name": name, "ready": True} for name in models.listed(user.client)]
 
 
 @router.get("/options")
 def options(user: User = Depends(current_user)) -> dict:
     with ThreadPoolExecutor(max_workers=2) as pool:
-        warehouses, chat = pool.submit(_listed, _warehouses, user), pool.submit(_chat_models, user)
+        warehouses, chat = pool.submit(_listed, _warehouses, user), pool.submit(_listed, _chat_models, user)
         (found, warehouses_error), (chat_models, models_error) = warehouses.result(), chat.result()
     return {"warehouses": found, "models": chat_models, "warehouses_error": warehouses_error, "models_error": models_error}

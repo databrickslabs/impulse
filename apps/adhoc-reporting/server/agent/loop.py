@@ -73,7 +73,7 @@ class Turn:
 
 _turns: dict[str, Turn] = {}
 _active: dict[tuple[str, str], str] = {}
-_models: dict[str, tuple[float, str]] = {}
+_models: dict[str, tuple[float, list[str]]] = {}
 _lock = threading.Lock()
 
 
@@ -112,23 +112,28 @@ def clear_history(user: User, report: str | None) -> None:
         pass
 
 
-def default_model(user: User) -> str | None:
+def available_models(user: User) -> list[str]:
     now = time.monotonic()
     with _lock:
         hit = _models.get(user.email)
     if hit and now - hit[0] < MODEL_TTL:
         return hit[1]
-    name = models.first_available(user.client)
-    if name:
-        with _lock:
-            _models[user.email] = (now, name)
-    return name
+    found = models.listed(user.client)
+    with _lock:
+        _models[user.email] = (now, found)
+    return found
+
+
+def default_model(user: User) -> str | None:
+    return next(iter(available_models(user)), None)
 
 
 def pick_model(user: User) -> str:
-    model = preferences.get(user).serving_endpoint or default_model(user)
+    saved = preferences.get(user).serving_endpoint
+    available = available_models(user)
+    model = saved if saved in available else next(iter(available), None)
     if not model:
-        raise ApiError(503, "no_model", "No chat model endpoint is available to you")
+        raise ApiError(503, "no_model", "No chat model is available to you")
     return model
 
 
