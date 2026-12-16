@@ -267,8 +267,13 @@ class PushdownPlan:
             If two different rules share a name: their pipeline columns would
             collide.
         """
+        absorbed = self.sync_layout.absorbed
         return producer_groups(
-            {v: p for v, p in self.pushdowns_by_variant.items() if v not in self.stages}
+            {
+                v: p
+                for v, p in self.pushdowns_by_variant.items()
+                if v not in self.stages and v not in absorbed
+            }
         )
 
     def variant_of(self, node: TimeSeriesExpression) -> tuple[Pushdown, int] | None:

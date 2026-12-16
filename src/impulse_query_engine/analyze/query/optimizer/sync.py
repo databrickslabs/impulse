@@ -183,6 +183,39 @@ def computes(pushdown: Pushdown) -> bool:
     return all(link.contract.keeps_order for link in links[:-1])
 
 
+#: Experiment switch: run single-channel leaf chains of a group's channels in the sync pass.
+ABSORB = True
+
+
+def _leaf_of_chain(pushdown: Pushdown) -> Pushdown | None:
+    """The leaf a single-channel chain starts with (raw maps, a comparison), if the links above
+    it run as steps or finish (no ordered link): what the sync pass can compute of it."""
+    chain = pushdown.chain
+    if chain is None or chain[0].sources:
+        return None
+    k = None
+    for i in range(len(chain)):
+        parts = leaf_parts(chain[i])
+        if parts is not None and parts[0] is None:
+            k = i
+    if k is None:
+        return None
+    if any(Phase.CHANNEL in link.contract.phases for link in chain[k + 1 :]):
+        return None
+    return chain[k]
+
+
+def _steps_above(node: SyncNode, pushdown: Pushdown) -> tuple[Pushdown, ...]:
+    """The links of *pushdown* above the node's base that the sync pass runs as steps."""
+    links = pushdown.pass_chain
+    i = next(
+        i
+        for i, link in enumerate(links)
+        if link is node.base or link.variant_key == node.base.variant_key
+    )
+    return links[i + 1 :]
+
+
 def reroot(links: Sequence[Pushdown]) -> Pushdown:
     """The chain *links* with its first link reading samples: a stage's chain of its own."""
     import dataclasses
@@ -274,6 +307,30 @@ class SyncLayout:
             self.nodes[i] = SyncNode(
                 node.id, node.base, node.roles, node.leaves, group, node.variants
             )
+        # Single-channel leaf chains on a channel of a group run in the sync pass too, as trees
+        # of one leaf, so the channel is shuffled once (ABSORB).
+        self.absorbed: set[int] = set()
+        if ABSORB:
+            for vid, pushdown in sorted(pushdowns.items()):
+                leaf = _leaf_of_chain(pushdown)
+                if leaf is None:
+                    continue
+                root = find(leaf.selector.selector_id)
+                if root not in component:
+                    continue
+                key = ("leaf", leaf.variant_key, leaf.selector.selector_id)
+                node = node_ids.get(key)
+                if node is None:
+                    lid = leaf_ids.get(leaf.variant_key)
+                    if lid is None:
+                        lid = leaf_ids[leaf.variant_key] = len(leaf_ids) + 1
+                        self.leaves[lid] = leaf
+                        self.runs[lid] = leaf.contract.emits is Shape.INTERVALS
+                    node = SyncNode(len(self.nodes) + 1, leaf, (leaf,), (lid,), component[root])
+                    node_ids[key] = node
+                    self.nodes.append(node)
+                node.variants[vid] = pushdown
+                self.absorbed.add(vid)
         self.feeds: dict[int, list[tuple[int, int, int, int, int]]] = {}
         #: Internal variants (prefixes of leaves) by variant key, set by the plan (sources()).
         self.prefixes: dict[int, Pushdown] = {}
@@ -875,7 +932,8 @@ class SyncPass:
         result = None
         for i, nids in enumerate(by_template.values()):
             templated = _templated(nodes, nids, F.col(_NODE))
-            tree, _ = build_tree(templated)
+            built = build_tree(templated) if templated.rule.sync else None
+            tree = built[0] if built is not None else 0
             branch = index == F.lit(i)
             state["branch"] = branch
             out = emitted(tree)
@@ -896,7 +954,7 @@ class SyncPass:
             rows = None
             for vid, pushdown in sorted(node.variants.items()):
                 stepped = elements
-                for link in pushdown.pass_chain[1:]:
+                for link in _steps_above(node, pushdown):
                     stepped = _step(link, stepped, has_factor=False)
                 tagged = F.transform(stepped, _tagger(vid))
                 rows = tagged if rows is None else F.concat(rows, tagged)
