@@ -22,7 +22,6 @@ MAX_TOOL_RESULT = 24000
 HISTORY_TURNS = 8
 HISTORY_TOOL_RESULT = 1500
 TURN_TTL = 3600
-MODEL_TTL = 600
 LABELS = {
     "list_reports": "Listing reports",
     "create_report": "Creating report",
@@ -73,7 +72,6 @@ class Turn:
 
 _turns: dict[str, Turn] = {}
 _active: dict[tuple[str, str], str] = {}
-_models: dict[str, tuple[float, list[str]]] = {}
 _lock = threading.Lock()
 
 
@@ -112,25 +110,17 @@ def clear_history(user: User, report: str | None) -> None:
         pass
 
 
-def available_models(user: User) -> list[str]:
-    now = time.monotonic()
-    with _lock:
-        hit = _models.get(user.email)
-    if hit and now - hit[0] < MODEL_TTL:
-        return hit[1]
-    found = models.listed(user.client)
-    with _lock:
-        _models[user.email] = (now, found)
-    return found
-
-
 def default_model(user: User) -> str | None:
-    return next(iter(available_models(user)), None)
+    try:
+        return next(iter(models.listed(user.client)), None)
+    except DatabricksError as e:
+        logger.warning("Listing chat models failed: %s", e)
+        return None
 
 
 def pick_model(user: User) -> str:
     saved = preferences.get(user).serving_endpoint
-    available = available_models(user)
+    available = models.listed(user.client)
     model = saved if saved in available else next(iter(available), None)
     if not model:
         raise ApiError(503, "no_model", "No chat model is available to you")

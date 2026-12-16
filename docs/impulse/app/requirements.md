@@ -13,7 +13,7 @@ title: Requirements
 - **A SQL warehouse** for the app's queries. Each user can choose another one under Settings.
 - **Serverless jobs.** Every report runs as a serverless notebook job.
 - **Chat models** for the assistant through [Unity Gateway](https://docs.databricks.com/aws/en/ai-gateway/)
-  model services, such as `system.ai.claude-sonnet-5`. The app uses the first Claude Sonnet or GPT
+  model services (in [Unity Gateway regions](https://docs.databricks.com/aws/en/resources/feature-region-support)), such as `system.ai.claude-sonnet-5`. The app uses the first Claude Sonnet or GPT
   model service the user can query; each user can choose another one under Settings, which offers the
   preferred model services the user can query. Set the app environment variable `IMPULSE_MODELS` to a
   comma-separated list to change that list and its order, for example to skip a model that needs

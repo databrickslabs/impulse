@@ -81,7 +81,6 @@ def client(warehouses=None, fail_warehouses=False, services=None, fail_services=
 @pytest.fixture(autouse=True)
 def clean():
     preferences._cache.clear()
-    loop._models.clear()
     yield
     app.dependency_overrides.clear()
 
@@ -110,9 +109,9 @@ def test_defaults_without_a_saved_file(frozen):
 def test_saved_preferences_are_read_back(frozen):
     frozen(warehouse_id="app-warehouse")
     user = User(EMAIL, client(), obo=True)
-    preferences.save(user, Preferences(warehouse_id="mine", serving_endpoint="databricks-gpt-5"))
+    preferences.save(user, Preferences(warehouse_id="mine", serving_endpoint="system.ai.gpt-5-5"))
     preferences._cache.clear()
-    assert preferences.get(user) == Preferences(warehouse_id="mine", serving_endpoint="databricks-gpt-5")
+    assert preferences.get(user) == Preferences(warehouse_id="mine", serving_endpoint="system.ai.gpt-5-5")
     assert preferences.warehouse_id(user) == "mine"
     assert user.client.workspace.files[preferences.path(EMAIL)].startswith(b"{")
 
@@ -230,3 +229,19 @@ def test_configured_list_adds_custom_model_services(monkeypatch):
     monkeypatch.setenv("IMPULSE_MODELS", "main.team.assistant,system.ai.claude-sonnet-5")
     body = api(user).get("/api/settings/options").json()
     assert [m["name"] for m in body["models"]] == ["main.team.assistant", "system.ai.claude-sonnet-5"]
+
+
+def test_settings_load_when_the_model_list_fails(frozen):
+    frozen(warehouse_id="app-warehouse")
+    user = User(EMAIL, client(warehouses=[warehouse("w1", "Shared")], fail_services=True), obo=True)
+    http = api(user)
+    assert http.get("/api/settings").json()["default_model"] is None
+    assert http.put("/api/settings", json={"warehouse_id": "w1", "serving_endpoint": ""}).status_code == 200
+
+
+def test_pick_model_sees_a_new_grant_at_once():
+    user = User(EMAIL, client(services=["system.ai.claude-sonnet-5"]), obo=True)
+    assert loop.pick_model(user) == "system.ai.claude-sonnet-5"
+    user.client.api_client.services.append("system.ai.gpt-5-5")
+    preferences.save(user, Preferences(serving_endpoint="system.ai.gpt-5-5"))
+    assert loop.pick_model(user) == "system.ai.gpt-5-5"
