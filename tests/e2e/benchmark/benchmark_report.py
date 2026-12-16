@@ -183,7 +183,12 @@ _PLAN_INVARIANTS = {
     ],
 }
 # Scenarios solved without the pandas UDF; on serverless they stay in Photon.
-_NATIVE = {"limits_pushdown", "limits_resampled_10hz_pushdown", "limits_aliased_mapped_pushdown"}
+_NATIVE = {
+    "limits_pushdown",
+    "limits_debounced_pushdown",
+    "limits_resampled_10hz_pushdown",
+    "limits_aliased_mapped_pushdown",
+}
 _IN_PHOTON = PlanInvariant("solve.max.photon_fallbacks", "==", 0)
 # By compute; only serverless tells which operators ran in Photon.
 PLAN_INVARIANTS = {
