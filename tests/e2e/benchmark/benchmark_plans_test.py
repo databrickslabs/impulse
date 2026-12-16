@@ -532,6 +532,36 @@ def test_spark_ui_metrics_need_matching_operators():
 
 
 @pytest.mark.parametrize(
+    "detail, keys",
+    [
+        ("hashpartitioning(container_id, 99), REPARTITION_BY_NUM", ("container_id",)),
+        (
+            "hashpartitioning(cast(container_id as bigint), _pd_chunk, 200), ENSURE_REQUIREMENTS",
+            ("cast(container_id as bigint)", "_pd_chunk"),
+        ),
+        ("SinglePartition, EXECUTOR_BROADCAST", None),
+    ],
+)
+def test_hash_keys(detail, keys):
+    # Of an exchange's arguments without expression ids, as the parsers pass them.
+    assert bp._hash_keys(detail) == keys
+
+
+@pytest.mark.parametrize(
+    "tags, fallbacks",
+    [
+        # The projection of the UDF's output, listed directly before it.
+        (["PROJECT_EXEC", "UNKNOWN.FlatMapGroupsInPandas"], [False, False]),
+        # Another non-Photon operator before it, e.g. the end of a sibling's subtree.
+        (["UNKNOWN.MapPartitions", "UNKNOWN.FlatMapGroupsInPandas"], [True, False]),
+        (["PROJECT_EXEC", "PHOTON_SORT_EXEC"], [True, False]),
+    ],
+)
+def test_photon_fallbacks(tags, fallbacks):
+    assert bp._fallbacks(tags) == fallbacks
+
+
+@pytest.mark.parametrize(
     "value, amount",
     [
         ("1,234", 1234),

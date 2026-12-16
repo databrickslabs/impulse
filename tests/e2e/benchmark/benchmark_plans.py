@@ -332,15 +332,21 @@ def _parse_tree(query_id: str, text: str) -> QueryPlan:
     return QueryPlan(query_id, operators, complete=final and bool(operators))
 
 
-_HASH = re.compile(r"hashpartitioning\(([^)]*)\)")
-
-
 def _hash_keys(detail: str) -> tuple[str, ...] | None:
-    """The columns of a `hashpartitioning(...)` in an exchange's arguments, without its count."""
-    match = _HASH.search(detail)
-    if not match:
+    """The keys of a `hashpartitioning(...)` in an exchange's arguments, without its count."""
+    start = detail.find("hashpartitioning(")
+    if start < 0:
         return None
-    keys = [k.strip() for k in match.group(1).split(",")]
+    keys, key, depth = [], "", 0
+    for char in detail[start + len("hashpartitioning(") :]:
+        if depth == 0 and char in ",)":
+            keys.append(key.strip())
+            key = ""
+            if char == ")":
+                break
+            continue
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        key += char
     return tuple(k for k in keys if k and not k.isdigit())
 
 
@@ -406,11 +412,11 @@ def parse_spark_detail(query_id: str, detail: Mapping) -> QueryPlan:
     operators = list(plan.operators)
     for (i, kind), (node, _) in zip(text, graph, strict=True):
         op = operators[i]
-        field, name = _GRAPH_METRICS[BROADCAST if op.name == BROADCAST else kind]
+        attr, name = _GRAPH_METRICS[BROADCAST if op.name == BROADCAST else kind]
         value = next(
             (m.get("value") for m in node.get("metrics") or [] if m.get("name") == name), None
         )
-        operators[i] = replace(op, **{field: _amount(value)})
+        operators[i] = replace(op, **{attr: _amount(value)})
     return replace(plan, operators=operators, measured=True)
 
 
@@ -507,17 +513,15 @@ def _metric(node: Mapping, label: str) -> float | None:
 
 def _fallbacks(tags: Sequence[str]) -> list[bool]:
     """Per node, listed parent first: computes outside Photon, apart from a pandas UDF and the
-    row-based operators directly above it, which take its output."""
+    projection of its output listed directly before it."""
     python = [_profile_name(t) == PYTHON for t in tags]
     result = [
         not _in_photon(t) and t not in _STRUCTURAL_TAGS and not p
         for t, p in zip(tags, python, strict=True)
     ]
     for i, is_python in enumerate(python):
-        j = i - 1
-        while is_python and j >= 0 and not _in_photon(tags[j]):
-            result[j] = False
-            j -= 1
+        if is_python and i and tags[i - 1] == "PROJECT_EXEC":
+            result[i - 1] = False
     return result
 
 
