@@ -42,7 +42,7 @@ Initialize the Report object.
 def more_batches_pending() -> bool
 ```
 
-Whether the last `run` left upserted containers for a later run.
+Whether a later `run` can process more upserted containers.
 
 #### get\_id
 
@@ -331,7 +331,7 @@ def run(is_incremental: bool = None,
         cleanup_temp_tables: bool | None = None) -> bool
 ```
 
-Determine and persist a report, draining all container batches.
+Determine and persist a report, draining its container batches.
 
 The entry point for executing a report. Computes events, aggregations, calculated
 channels, and container dimensions, then writes them to the gold layer. Without a
@@ -375,8 +375,11 @@ the next run continues with the next batch.
 
 **Returns**:
 
-`bool`: True when upserted containers remain for a later run (also exposed as
-`more_batches_pending`), False once all of them are processed.
+`bool`: True when upserted containers remain that a later run can process (also
+exposed as `more_batches_pending`). False once all are processed, or
+when the run stopped because it made no forward progress (see Notes). With
+``persist_results=False`` nothing is committed; True then means the detected
+containers exceed one batch.
 
 **Notes**:
 
@@ -385,6 +388,8 @@ progress, e.g. a misconfigured ``gold_last_modified_column`` or containers
 excluded by ``container_filters`` that never yield a gold row), the loop would
 otherwise spin forever. ``run()`` detects the repeated batch, logs a warning
 naming the stuck containers, and stops (partial completion) rather than hanging.
+With ``stop_after_first_container_batch`` it checks this by re-detecting the
+persisted batch.
 
 #### determine\_report
 

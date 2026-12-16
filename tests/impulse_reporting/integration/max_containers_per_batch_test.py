@@ -92,6 +92,7 @@ def _config(
     max_containers_per_batch=None,
     container_filters=None,
     stop_after_first_container_batch=False,
+    with_incremental_config=True,
 ):
     return ImpulseConfig(
         source=Source(
@@ -100,10 +101,14 @@ def _config(
             channels_uri="spark_catalog.silver.channels",
         ),
         unity_sink=UnitySink(catalog="spark_catalog", schema="gold", table_prefix=prefix),
-        incremental=IncrementalConfig(
-            enabled=True,
-            silver_last_modified_column="timestamp",
-            gold_last_modified_column="_created_at",
+        incremental=(
+            IncrementalConfig(
+                enabled=True,
+                silver_last_modified_column="timestamp",
+                gold_last_modified_column="_created_at",
+            )
+            if with_incremental_config
+            else None
         ),
         container_filters=container_filters,
         query_engine=QueryEngine(
@@ -122,6 +127,7 @@ def _make_report(
     add_aggs=_add_light_aggs,
     container_filters=None,
     stop_after_first_container_batch=False,
+    with_incremental_config=True,
 ):
     report = Report(
         name="cap_report",
@@ -134,6 +140,7 @@ def _make_report(
                 max_containers_per_batch=max_containers_per_batch,
                 container_filters=container_filters,
                 stop_after_first_container_batch=stop_after_first_container_batch,
+                with_incremental_config=with_incremental_config,
             )
         ),
     )
@@ -271,6 +278,20 @@ def test_stop_after_first_container_batch_spreads_drain_over_runs(
         .collect()[0]["s"]
     )
     assert total is not None and total > 0
+
+
+def test_stop_after_first_container_batch_bootstrap_via_run_argument(spark):
+    """Without an incremental config, run(is_incremental=True) also caps the first run."""
+    report = _make_report(
+        spark,
+        "container_metrics",
+        "hintstop",
+        max_containers_per_batch=1,
+        stop_after_first_container_batch=True,
+        with_incremental_config=False,
+    )
+    assert report.run(is_incremental=True) is True
+    assert _container_ids(spark, "hintstop") == [1]
 
 
 def test_capped_run_caps_after_metric_container_filters(spark):
@@ -490,10 +511,37 @@ def test_run_stops_when_drain_makes_no_progress(spark, caplog):
             spark, "container_metrics_future", "stuck", max_containers_per_batch=1
         )
         with caplog.at_level(logging.WARNING, logger="impulse_reporting.core.report"):
-            assert report.run() is True  # the stuck containers are still pending
+            # A later run would not progress either, so nothing is reported as pending.
+            assert report.run() is False
+        assert report.more_batches_pending is False
         assert "no forward progress" in caplog.text
         # Only the first batch (container 1) was ever committed; the drain stalled on it,
         # so the remaining containers were left unprocessed rather than looped on.
         assert _container_ids(spark, "stuck") == [1]
     finally:
         spark.sql("DROP TABLE IF EXISTS spark_catalog.silver.container_metrics_future")
+
+
+def test_stop_after_first_container_batch_detects_stalled_batch(spark, caplog):
+    """In stop mode one call has one iteration, so the persisted batch is re-detected instead."""
+    spark.read.table("spark_catalog.silver.container_metrics").withColumn(
+        "timestamp", F.lit("2999-01-01 00:00:00").cast("timestamp")
+    ).write.format("delta").mode("overwrite").saveAsTable(
+        "spark_catalog.silver.container_metrics_future_stop"
+    )
+    try:
+        report = _make_report(
+            spark,
+            "container_metrics_future_stop",
+            "stuckstop",
+            max_containers_per_batch=1,
+            stop_after_first_container_batch=True,
+        )
+        with caplog.at_level(logging.INFO, logger="impulse_reporting.core.report"):
+            assert report.run() is False
+        assert report.more_batches_pending is False
+        assert "no forward progress" in caplog.text
+        assert "more containers remain" not in caplog.text
+        assert _container_ids(spark, "stuckstop") == [1]
+    finally:
+        spark.sql("DROP TABLE IF EXISTS spark_catalog.silver.container_metrics_future_stop")

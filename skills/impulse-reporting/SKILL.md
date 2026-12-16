@@ -118,7 +118,7 @@ most that many upserted containers per iteration and loops until all are process
 no forward progress it logs a warning and stops early). With
 `query_engine.stop_after_first_container_batch` it commits only the first batch; `run()` returns `True`
 (and `report.more_batches_pending` is `True`) while containers remain, and the next run continues with
-the next batch.
+the next batch. After stopping for lack of progress `run()` returns `False`.
 
 **Mode resolution** (in order):
 

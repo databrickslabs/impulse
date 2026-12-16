@@ -427,8 +427,8 @@ When [`query_engine.max_containers_per_batch`](#query_engine-optional) is set, a
 `Report.run()` commits at most that many upserted containers per iteration and loops until the
 population is drained, so no one solve holds the whole population in memory. If a batch is detected
 again unchanged after being persisted (no forward progress, e.g. a misconfigured
-`gold_last_modified_column`), `run()` logs a warning and stops with partial completion rather than
-looping forever.
+`gold_last_modified_column`), `run()` logs a warning, stops with partial completion rather than
+looping forever and returns `False`, since a later run would not progress either.
 
 To commit only one batch per call, set
 [`query_engine.stop_after_first_container_batch`](#query_engine-optional). `run()` then returns

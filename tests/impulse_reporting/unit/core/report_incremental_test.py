@@ -467,6 +467,35 @@ class TestDetermineReportProcessingMode:
 
             assert report._is_incremental is False
 
+    @pytest.mark.parametrize(
+        "incremental, hint, expected",
+        [
+            (None, True, True),  # no incremental config: the hint requests incremental
+            (None, None, False),
+            ({"enabled": True}, None, True),
+            ({"enabled": False}, True, False),  # config overrides the hint
+        ],
+    )
+    def test_capped_bootstrap_without_gold(self, spark, incremental, hint, expected):
+        """No gold + cap: the first run is a capped incremental bootstrap when requested."""
+        config = {
+            **DUMMY_CONFIG,
+            "query_engine": {"solver": "KeyValueStoreSolver", "max_containers_per_batch": 2},
+        }
+        if incremental is not None:
+            config["incremental"] = incremental
+        report = _build_report(spark, config_dict=config)
+
+        with patch.object(report, "_gold_layer_exists", return_value=False):
+            assert report._resolve_is_incremental(hint) is expected
+
+    def test_uncapped_bootstrap_without_gold_is_full(self, spark):
+        """No gold and no cap: full mode, even when incremental is requested."""
+        report = _build_report(spark, config_dict=DUMMY_CONFIG)
+
+        with patch.object(report, "_gold_layer_exists", return_value=False):
+            assert report._resolve_is_incremental(True) is False
+
     def test_detect_upserted_returns_none_falls_back_to_full(self, spark):
         """Incremental resolved but _detect_upserted_containers returns None → FULL."""
         report = _build_report(spark, config_dict=INCREMENTAL_CONFIG)
