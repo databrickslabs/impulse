@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import app
 from server import preferences
-from server.agent import loop
+from server.agent import loop, models
 from server.errors import ApiError
 from server.preferences import Preferences
 from server.settings import settings
@@ -75,11 +75,29 @@ def endpoint(name, task="llm/v1/chat", ready=True):
     return SimpleNamespace(name=name, task=task, state=READY if ready else EndpointState(ready=EndpointStateReady.NOT_READY))
 
 
-def client(warehouses=None, endpoints=None, fail_warehouses=False, fail_endpoints=False):
+class Gateway:
+    """Fake api_client for the Unity Gateway models list and inference calls."""
+
+    def __init__(self, services, fail=False):
+        self.services = services
+        self.fail = fail
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def do(self, method, path, query=None, body=None):
+        self.calls.append((method, path, body))
+        if path == f"{models.GATEWAY}/models":
+            if self.fail:
+                raise PermissionDenied("Invalid scope")
+            return {"data": [{"id": name, "object": "model"} for name in self.services]}
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+
+def client(warehouses=None, endpoints=None, fail_warehouses=False, fail_endpoints=False, services=None, fail_services=False):
     return SimpleNamespace(
         workspace=Workspace(),
         warehouses=Warehouses(warehouses or [], fail_warehouses),
         serving_endpoints=Endpoints(endpoints or [], fail_endpoints),
+        api_client=Gateway(services or [], fail_services),
     )
 
 
@@ -209,3 +227,54 @@ def test_options_survive_one_failing_list():
 
 def test_settings_require_forwarded_identity():
     assert TestClient(app).get("/api/settings").status_code == 401
+
+
+def test_model_services_come_before_legacy_endpoints():
+    user = User(EMAIL, client(endpoints=[endpoint("databricks-claude-sonnet-5-5")], services=["system.ai.claude-sonnet-5"]), obo=True)
+    assert loop.default_model(user) == "system.ai.claude-sonnet-5"
+
+
+def test_configured_model_order(monkeypatch):
+    monkeypatch.setenv("IMPULSE_MODELS", " system.ai.claude-sonnet-5 , system.ai.claude-sonnet-5-5")
+    services = ["system.ai.claude-sonnet-5-5", "system.ai.claude-sonnet-5"]
+    assert models.preferred() == ("system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5-5")
+    assert loop.default_model(User(EMAIL, client(services=services), obo=True)) == "system.ai.claude-sonnet-5"
+
+
+@pytest.mark.parametrize(
+    ("model", "path"),
+    [
+        ("system.ai.claude-sonnet-5", "/ai-gateway/mlflow/v1/chat/completions"),
+        ("databricks-claude-sonnet-5", "/serving-endpoints/databricks-claude-sonnet-5/invocations"),
+    ],
+)
+def test_chat_routes_by_model_kind(model, path):
+    c = client()
+    models.chat(c, model, {"messages": []})
+    method, called, body = c.api_client.calls[-1]
+    assert (method, called) == ("POST", path)
+    assert body.get("model") == (model if models.is_service(model) else None)
+
+
+def test_put_accepts_a_model_service(frozen):
+    frozen(warehouse_id="app-warehouse")
+    user = User(EMAIL, client(services=["system.ai.claude-sonnet-5"]), obo=True)
+    http = api(user)
+    assert http.put("/api/settings", json={"warehouse_id": "", "serving_endpoint": "system.ai.claude-sonnet-5"}).status_code == 200
+    rejected = http.put("/api/settings", json={"warehouse_id": "", "serving_endpoint": "system.ai.claude-opus-5"})
+    assert rejected.status_code == 400 and "can query" in rejected.json()["error"]["message"]
+
+
+def test_options_list_model_services_and_endpoints():
+    services = ["main.team.assistant", "system.ai.claude-sonnet-5"]
+    user = User(EMAIL, client(endpoints=[endpoint("databricks-claude-sonnet-5")], services=services), obo=True)
+    body = api(user).get("/api/settings/options").json()
+    assert [m["name"] for m in body["models"]] == ["system.ai.claude-sonnet-5", "databricks-claude-sonnet-5", "main.team.assistant"]
+    assert body["models_error"] is None
+
+
+def test_options_keep_endpoints_when_model_services_fail():
+    user = User(EMAIL, client(endpoints=[endpoint("databricks-gpt-5")], fail_services=True), obo=True)
+    body = api(user).get("/api/settings/options").json()
+    assert [m["name"] for m in body["models"]] == ["databricks-gpt-5"]
+    assert "Invalid scope" in body["models_error"]

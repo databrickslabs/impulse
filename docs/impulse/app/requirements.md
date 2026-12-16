@@ -12,8 +12,12 @@ title: Requirements
   authorization**, so the app can act with the signed-in user's permissions.
 - **A SQL warehouse** for the app's queries. Each user can choose another one under Settings.
 - **Serverless jobs.** Every report runs as a serverless notebook job.
-- **Foundation Model API chat endpoints** for the assistant. The app uses the first available
-  Claude Sonnet or GPT endpoint; each user can choose another chat model under Settings.
+- **Chat models** for the assistant: [Unity Gateway](https://docs.databricks.com/aws/en/ai-gateway/)
+  model services such as `system.ai.claude-sonnet-5`, or legacy Foundation Model API endpoints. The
+  app uses the first available Claude Sonnet or GPT model and prefers model services; each user can
+  choose another chat model under Settings. Set the app environment variable `IMPULSE_MODELS` to a
+  comma-separated list to change the order, for example where a model needs cross-geo processing.
+  Workspaces with **Enforce Unity Gateway** turned on only allow model services.
 - **Access from serverless compute to PyPI**, or to a Python package repository set up for the
   workspace. The Databricks Apps runtime installs the app's Python dependencies from it, and report
   jobs install `lz4`, the only dependency of the Impulse wheel that comes with the app.
@@ -32,8 +36,10 @@ Users need:
 - `USE CATALOG` and `USE SCHEMA` on the silver and gold catalogs and schemas, and `SELECT` on the
   silver tables.
 - `CREATE TABLE` and `MODIFY` on the gold schema.
-- `CAN_USE` on the app's SQL warehouse, or on the one they choose under Settings, and `CAN_QUERY`
-  on the chat model endpoint.
+- `CAN_USE` on the app's SQL warehouse, or on the one they choose under Settings.
+- `EXECUTE` on the chat model service, with `USE CATALOG` and `USE SCHEMA` on its catalog and schema
+  (by default all account users have these on `system.ai`), or `CAN_QUERY` on a legacy chat model
+  endpoint.
 
 Report jobs run as the app's service principal. It needs `USE CATALOG`, `USE SCHEMA` and `SELECT`
 on the silver data, and additionally `MODIFY` and `CREATE TABLE` on the gold schema; see

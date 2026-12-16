@@ -72,7 +72,7 @@ Without Git and the CLI, create the app from GitHub in the workspace:
    app** on this page skips the next step.
 3. Under **Configure**, add the resource **SQL warehouse** with the permission **Can use** and keep
    its resource key `sql-warehouse`. Add the user authorization scopes `sql`, `workspace.workspace`,
-   `model-serving`, `catalog.catalogs:read`, `catalog.schemas:read` and `catalog.tables:read`.
+   `model-serving`, `ai-gateway`, `catalog.catalogs:read`, `catalog.schemas:read` and `catalog.tables:read`.
 4. Click **Create app**. The app deploys as soon as its compute is running.
 5. Click **Share** and give the group `users` **Can use**.
 
