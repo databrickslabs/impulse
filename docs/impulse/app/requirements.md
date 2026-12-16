@@ -15,8 +15,10 @@ title: Requirements
 - **Chat models** for the assistant: [Unity Gateway](https://docs.databricks.com/aws/en/ai-gateway/)
   model services such as `system.ai.claude-sonnet-5`, or legacy Foundation Model API endpoints. The
   app uses the first available Claude Sonnet or GPT model and prefers model services; each user can
-  choose another chat model under Settings. Set the app environment variable `IMPULSE_MODELS` to a
-  comma-separated list to change the order, for example where a model needs cross-geo processing.
+  choose another chat model under Settings. Settings offers the legacy chat endpoints and the model
+  services of the preferred list that the user can query. Set the app environment variable
+  `IMPULSE_MODELS` to a comma-separated list to change that list and its order, for example to add a
+  custom model service or to skip a model that needs cross-geo processing.
   Workspaces with **Enforce Unity Gateway** turned on only allow model services.
 - **Access from serverless compute to PyPI**, or to a Python package repository set up for the
   workspace. The Databricks Apps runtime installs the app's Python dependencies from it, and report

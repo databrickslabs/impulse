@@ -265,12 +265,15 @@ def test_put_accepts_a_model_service(frozen):
     assert rejected.status_code == 400 and "can query" in rejected.json()["error"]["message"]
 
 
-def test_options_list_model_services_and_endpoints():
-    services = ["main.team.assistant", "system.ai.claude-sonnet-5"]
+def test_options_list_preferred_model_services_and_endpoints(monkeypatch):
+    services = ["main.team.assistant", "system.ai.claude-sonnet-5", "system.ai.gte-large-en"]
     user = User(EMAIL, client(endpoints=[endpoint("databricks-claude-sonnet-5")], services=services), obo=True)
     body = api(user).get("/api/settings/options").json()
-    assert [m["name"] for m in body["models"]] == ["system.ai.claude-sonnet-5", "databricks-claude-sonnet-5", "main.team.assistant"]
+    assert [m["name"] for m in body["models"]] == ["system.ai.claude-sonnet-5", "databricks-claude-sonnet-5"]
     assert body["models_error"] is None
+    monkeypatch.setenv("IMPULSE_MODELS", "main.team.assistant,system.ai.claude-sonnet-5")
+    body = api(user).get("/api/settings/options").json()
+    assert [m["name"] for m in body["models"]] == ["main.team.assistant", "system.ai.claude-sonnet-5", "databricks-claude-sonnet-5"]
 
 
 def test_options_keep_endpoints_when_model_services_fail():

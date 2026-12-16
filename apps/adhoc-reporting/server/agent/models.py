@@ -78,10 +78,13 @@ def check(client, name: str) -> None:
 
 
 def listed(client) -> tuple[list[dict], str | None]:
-    """Chat models the user can see, in preferred order, and the error of a source that failed."""
+    """Preferred model services the user can query, then the legacy chat endpoints, and the error of a source that failed.
+
+    The Unity Gateway models list has no task, so only the model services named in preferred() are offered."""
     found, errors = [], []
     try:
-        found += [{"name": name, "ready": True} for name in services(client)]
+        queryable = set(services(client))
+        found += [{"name": name, "ready": True} for name in preferred() if is_service(name) and name in queryable]
     except DatabricksError as e:
         logger.warning("Listing model services failed: %s", e)
         errors.append(e)
