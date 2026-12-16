@@ -1786,8 +1786,8 @@ class DefaultSolver(QuerySolver):
         :meth:`PushdownPlan.native_targets`), the rows are produced in Spark from
         the derived rows and no pandas UDF runs.
         """
-        # Read (and validate) the silver channel_id type before the prelude runs a Spark job.
-        # The ids are carried as long and cast to this type on output.
+        # Validate the silver channel_id type first: it reads only the schema, while the
+        # prelude runs Spark jobs. Both paths carry the ids as long and cast them to this type.
         channel_id_type = self.channel_id_type(self.spark, query)
         col_map = self.config.col_map
         q, joined_df, container_count, plan, targets = self._prepare_channels_join(
@@ -1822,10 +1822,11 @@ class DefaultSolver(QuerySolver):
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
             plan=plan,
         )
-        ch_col = self.config.channel_id_col
-        res = res.withColumn(ch_col, F.col(ch_col).cast(channel_id_type))
+        res = res.withColumn(
+            self.config.channel_id_col, F.col(self.config.channel_id_col).cast(channel_id_type)
+        )
 
-        return attach_identity(res, selections, ch_col)
+        return attach_identity(res, selections, self.config.channel_id_col)
 
 
 def _native_result(calculated_channels, solve_selections):
