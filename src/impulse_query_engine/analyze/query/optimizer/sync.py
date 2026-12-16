@@ -275,6 +275,19 @@ def _guard(column: Column) -> Column:
     return F.when(F.spark_partition_id() >= 0, column)
 
 
+#: Experiment switch: evaluate each fold step inside a higher-order function.
+ISOLATE_STEPS = True
+
+
+def _isolated(column: Column) -> Column:
+    """*column* evaluated inside a higher-order function: Spark interprets it, so its generated
+    code stays one call however large *column* is (whole-stage codegen does not split the
+    projections of the sweep into methods: pruning drops columns between them)."""
+    if not ISOLATE_STEPS:
+        return column
+    return F.element_at(F.transform(F.array(F.lit(0)), lambda _: column), 1)
+
+
 def _opaque_join(df: DataFrame, small: DataFrame, on: Sequence[str]) -> DataFrame:
     from .pipeline import _opaque_join as join
 
@@ -632,8 +645,9 @@ class SyncPass:
             _G,
             _CH,
             _E,
-            F.col("_ps_feed.node").alias(_NODE),
-            F.col("_ps_feed.role").alias(_ROLE),
+            # Not nullable: no inferred null filter splits the sweep's projections.
+            F.coalesce(F.col("_ps_feed.node"), F.lit(0)).alias(_NODE),
+            F.coalesce(F.col("_ps_feed.role"), F.lit(0)).alias(_ROLE),
         )
 
     # --- 5: the sweep ------------------------------------------------------------------------
@@ -658,7 +672,8 @@ class SyncPass:
                 ).alias("_ps_feed"),
             )
         )
-        pivot = per_role.groupBy(cid, _G, _CH, F.col("_ps_feed.node").alias(_NODE)).agg(
+        node = F.coalesce(F.col("_ps_feed.node"), F.lit(0)).alias(_NODE)
+        pivot = per_role.groupBy(cid, _G, _CH, node).agg(
             *[
                 F.max_by("_ps_chunk_elem", F.when(F.col("_ps_feed.role") == r, F.lit(1))).alias(
                     f"_ps_inc{r}"
@@ -694,7 +709,7 @@ class SyncPass:
             nonlocal df
             name = f"_ps_step{state['n']}"
             state["n"] += 1
-            df = df.withColumn(name, _guard(F.when(state["branch"], column)))
+            df = df.withColumn(name, _guard(_isolated(F.when(state["branch"], column))))
             return F.col(name)
 
         def evaluate(tree, root: bool):
@@ -780,11 +795,11 @@ class SyncPass:
             branch = F.col(_NODE) == F.lit(node.id)
             by_node = F.when(branch, rows) if by_node is None else by_node.when(branch, rows)
         df = df.select(cid, _NODE, F.explode(by_node).alias("_ps_row"))
+        # The channel of the first input present in the container (the left operand's, mostly).
         left = (
             feeds.select(cid, chid, F.explode(FEEDS_COL).alias("_ps_feed"))
-            .where(F.col("_ps_feed.role") == 0)
-            .select(cid, F.col("_ps_feed.node").alias(_NODE), chid)
-            .distinct()
+            .groupBy(cid, F.coalesce(F.col("_ps_feed.node"), F.lit(0)).alias(_NODE))
+            .agg(F.min_by(chid, F.col("_ps_feed.role")).alias(chid))
         )
         df = df.join(F.broadcast(left), on=[cid, _NODE])
         types = {f.name: f.dataType for f in schema.fields}

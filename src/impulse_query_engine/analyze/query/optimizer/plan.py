@@ -36,6 +36,9 @@ class PushedNode:
     shape: Shape
     selectors: tuple[TimeSeriesSelector, ...]
     converted: bool = False
+    #: The rows ship on the channel of the first of :attr:`selectors` present in a container
+    #: (a sync node's inputs), not on every selector's channel.
+    any_channel: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -162,13 +165,24 @@ class PushdownPlan:
                 variants_by_selector.setdefault(selector.selector_id, [])
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
+                selectors = (pushdown.selector,)
+                base = pushdown.sync_base if pushdown.chain is None else None
+                if base is not None:
+                    from .sync import build_tree
+
+                    _, roles = build_tree(base)
+                    seen: dict[int, TimeSeriesSelector] = {}
+                    for role in roles:
+                        seen.setdefault(role.selector.selector_id, role.selector)
+                    selectors = tuple(seen.values())
                 pushed_nodes.append(
                     PushedNode(
                         node,
                         variant,
                         pushdown.contract.emits,
-                        (pushdown.selector,),
+                        selectors,
                         converted=pushdown.values_converted,
+                        any_channel=base is not None,
                     )
                 )
         return PushdownPlan(

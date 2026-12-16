@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+
 import logging
 from collections.abc import Iterable
 from functools import partial
@@ -249,7 +251,15 @@ class TimeSeriesCache(SeriesCache):
             The result decoded by the codec of the rows' shape, or ``None``.
         """
         entry = self._pushed.get(id(expression))
-        if entry is None or not all(self._has_rows(s, entry.variant) for s in entry.selectors):
+        if entry is None:
+            return None
+        if entry.any_channel:
+            # A sync node's rows ship on the first of its inputs' channels in the container.
+            shipping = [s for s in entry.selectors if self._has_rows(s, entry.variant)]
+            if not shipping:
+                return None
+            entry = dataclasses.replace(entry, selectors=(shipping[0],))
+        elif not all(self._has_rows(s, entry.variant) for s in entry.selectors):
             return None
         return codec_for(entry.shape).decode(entry, self)
 
