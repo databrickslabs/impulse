@@ -8,6 +8,7 @@ import pyspark.sql.types as T
 from impulse_query_engine.analyze.metadata.tag_expression import TagExpression
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
+    TimeSeriesOp,
     TimeSeriesSelector,
 )
 from impulse_query_engine.analyze.query.aggregations.statistic_type import StatisticType
@@ -36,7 +37,9 @@ class StatsAggregator(Aggregation):
 
     This aggregator evaluates input expressions to get SampleSeries instances,
     filters them by event intervals, and computes the requested statistics
-    for each interval.
+    for each interval. With an event expression, each input is held as
+    ``input.where(event_expression)``, so the filter is part of the expression
+    tree the query optimizer sees.
 
     Besides the built-in statistics, two kinds of custom statistics can be
     injected:
@@ -63,7 +66,9 @@ class StatsAggregator(Aggregation):
         ----------
         input_expressions : list of TimeSeriesExpression
             List of TimeSeriesExpression instances to compute statistics on.
-            When evaluated, each expression will yield a SampleSeries.
+            When evaluated, each expression will yield a SampleSeries. With an
+            ``event_expression``, they are stored wrapped as
+            ``input.where(event_expression)``.
         statistics : list of str, optional
             List of statistic types to compute (e.g., ['min', 'max', 'mean', 'median']).
             Supported numeric statistics: 'min', 'max', 'mean', 'median'.
@@ -94,7 +99,13 @@ class StatsAggregator(Aggregation):
             Names of the input expressions, parallel to ``input_expressions``.
             Required when any cross-channel statistic declares ``inputs``.
         """
-        self.input_expressions = input_expressions
+        # Only the wrapped inputs are kept: the optimizer walks this node's attributes,
+        # and a raw input found there would keep its raw channel data required.
+        self.input_expressions = (
+            [TimeSeriesOp("where", "cls", expr, event_expression) for expr in input_expressions]
+            if event_expression is not None
+            else list(input_expressions)
+        )
         self.event_expression = event_expression
         self.statistics = statistics if statistics is not None else []
         self.input_names = input_names
@@ -275,10 +286,10 @@ class StatsAggregator(Aggregation):
         Build the statistics aggregation from the cache.
 
         This method:
-        1. Evaluates each TimeSeriesExpression in input_expressions to get SampleSeries.
-        2. Evaluates event_expression to get Intervals defining event time ranges.
-        3. Filters each SampleSeries to only include samples within event intervals.
-        4. Computes requested statistics within each event interval.
+        1. Evaluates event_expression to get Intervals defining event time ranges.
+        2. Evaluates each input expression (filtered by the event intervals) to get
+           SampleSeries.
+        3. Computes requested statistics within each event interval.
 
         Parameters
         ----------
@@ -299,14 +310,10 @@ class StatsAggregator(Aggregation):
               non-degenerate event interval, aligned with ``event_timestamps``;
               empty when no cross-channel statistics are configured
         """
-        # Step 1: Evaluate input expressions to get SampleSeries instances
-        sample_series_list: list[SampleSeries] = []
-        for expr in self.input_expressions:
-            series = expr.build(cache)
-            sample_series_list.append(series)
-
-        # Step 2: Evaluate event_expression to get Intervals
         if self.event_expression is None:
+            sample_series_list: list[SampleSeries] = [
+                expr.build(cache) for expr in self.input_expressions
+            ]
             # Create a single interval covering the entire series
             # Find min start and max end across all series
             start_times = [series.start_time() for series in sample_series_list if len(series) > 0]
@@ -320,12 +327,13 @@ class StatsAggregator(Aggregation):
                 # All series are empty
                 intervals = Intervals.empty()
 
-            # No pre-filtering needed when there's no event expression
             sample_series_filtered = sample_series_list
 
         else:
             intervals = self.event_expression.build(cache)
-            sample_series_filtered = [s.where(intervals) for s in sample_series_list]
+            sample_series_filtered = [
+                self._build_filtered(expr, intervals, cache) for expr in self.input_expressions
+            ]
 
         # Canonical list of non-degenerate intervals, in order. event_timestamps,
         # each numeric_values[signal], and cross_channel_values are all aligned to it.
@@ -354,6 +362,18 @@ class StatsAggregator(Aggregation):
             ]
 
         return (event_timestamps, numeric_values, string_values, cross_channel_values)
+
+    @staticmethod
+    def _build_filtered(
+        expr: TimeSeriesOp, intervals: Intervals, cache: SeriesCache
+    ) -> SampleSeries:
+        """Evaluate a wrapped ``input.where(event)`` node, reusing the built *intervals*."""
+        # A result precomputed for the node (e.g. pushed down to Spark) wins, as in
+        # TimeSeriesOp.build; otherwise the event is not evaluated once per input.
+        materialized = getattr(type(cache), "materialized", None)
+        if materialized is not None and (result := materialized(cache, expr)) is not None:
+            return result
+        return expr.args[0].build(cache).where(intervals)
 
     def _calculate_aggregations(self, sample_series, t_start, t_end) -> dict[str, float]:
         """

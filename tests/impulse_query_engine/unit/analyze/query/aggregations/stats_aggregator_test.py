@@ -590,10 +590,62 @@ def test_stats_aggregator_get_selectors_with_event():
         event_expression=evt,
         statistics=["mean"],
     )
-    result = agg.get_selectors()
-    assert len(result) == 2
-    assert sel in result
-    assert evt in result
+    # The event is read by each input's where node and for the interval bounds.
+    assert [s.selector_id for s in agg.get_selectors()] == [
+        sel.selector_id,
+        evt.selector_id,
+        evt.selector_id,
+    ]
+
+
+def test_inputs_are_held_as_where_nodes_with_event():
+    sel_a = TimeSeriesSelector(TagSelector("name") == "a")
+    sel_b = TimeSeriesSelector(TagSelector("name") == "b")
+    evt = TimeSeriesSelector(TagSelector("name") == "event") > 0
+    agg = StatsAggregator(input_expressions=[sel_a, sel_b], event_expression=evt, statistics=[])
+
+    assert [str(expr) for expr in agg.input_expressions] == [
+        str(sel_a.where(evt)),
+        str(sel_b.where(evt)),
+    ]
+    assert all(expr.args[1] is evt for expr in agg.input_expressions)
+
+
+def test_inputs_are_kept_as_given_without_event():
+    sel = TimeSeriesSelector(TagSelector("name") == "a")
+    agg = StatsAggregator(input_expressions=[sel], statistics=[])
+    assert len(agg.input_expressions) == 1 and agg.input_expressions[0] is sel
+
+
+def test_build_evaluates_event_once():
+    inputs = [_mock_expr([0.0, 2.0], [1.0, 3.0], [1.0, 2.0]) for _ in range(3)]
+    event = _mock_event([0.0], [3.0])
+    agg = StatsAggregator(input_expressions=inputs, event_expression=event, statistics=["min"])
+
+    agg.build(cache=None)
+
+    assert event.build.call_count == 1
+    assert all(expr.build.call_count == 1 for expr in inputs)
+
+
+def test_build_uses_materialized_where_result():
+    filtered = SampleSeries(tstarts=np.array([0.0]), tends=np.array([1.0]), values=np.array([7.0]))
+    raw = _mock_expr([0.0, 2.0], [1.0, 3.0], [1.0, 2.0])
+    agg = StatsAggregator(
+        input_expressions=[raw],
+        event_expression=_mock_event([0.0], [3.0]),
+        statistics=["max"],
+    )
+    where_node = agg.input_expressions[0]
+
+    class _Cache:
+        def materialized(self, expression):
+            return filtered if expression is where_node else None
+
+    _, numeric_values, _, _ = agg.build(cache=_Cache())
+
+    assert numeric_values == [[{"max": 7.0}]]
+    raw.build.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

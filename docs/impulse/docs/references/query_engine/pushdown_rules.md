@@ -175,3 +175,6 @@ interpreted (`test_generated_methods_stay_below_the_jit_limit` checks the built-
   `eng_rpm * eng_torque.resample(5)`.
 - **Interval operations**: `&`, `|`, `~`, `expand`, `shrink`.
 - **Per-series aggregates**: statistics and histograms in Spark.
+
+Aggregations with an event (`StatsAggregator`, histograms) hold each input as
+`input.where(event)`, so the `where` rules also apply to them.
