@@ -1479,8 +1479,9 @@ class Report:
         # ``_detect_upserted_containers``) rather than computing the whole population.
         # A non-capped incremental run still bootstraps in full mode (nothing to batch).
         # Incremental is requested by the config, or by the hint when no config is set.
+        # Sinkless runs stay in full mode: nothing is deferred, and full mode chunks by the cap.
         if not self._gold_layer_exists():
-            if not hasattr(self, "config"):
+            if not hasattr(self, "config") or not self._has_sink:
                 return False
             incremental = getattr(self.config, "incremental", None)
             requested = incremental.enabled if incremental is not None else bool(is_incremental)

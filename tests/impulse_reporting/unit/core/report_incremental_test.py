@@ -489,6 +489,21 @@ class TestDetermineReportProcessingMode:
         with patch.object(report, "_gold_layer_exists", return_value=False):
             assert report._resolve_is_incremental(hint) is expected
 
+    @pytest.mark.parametrize(
+        "incremental, hint",
+        [({"enabled": True}, None), (None, True)],
+    )
+    def test_capped_sinkless_run_is_full(self, spark, incremental, hint):
+        """Sinkless + cap: full mode even when incremental is requested, so the cap chunks."""
+        config = {k: v for k, v in DUMMY_CONFIG.items() if k != "unity_sink"}  # sinkless report
+        config["query_engine"] = {"solver": "KeyValueStoreSolver", "max_containers_per_batch": 2}
+        if incremental is not None:
+            config["incremental"] = incremental
+        report = _build_report(spark, config_dict=config)
+
+        assert report._has_sink is False
+        assert report._resolve_is_incremental(hint) is False
+
     def test_uncapped_bootstrap_without_gold_is_full(self, spark):
         """No gold and no cap: full mode, even when incremental is requested."""
         report = _build_report(spark, config_dict=DUMMY_CONFIG)

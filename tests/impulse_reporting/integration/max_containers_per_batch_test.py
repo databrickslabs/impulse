@@ -11,7 +11,7 @@ baseline (computed once) so each determine+persist cycle stays cheap.
 """
 
 import logging
-from unittest.mock import create_autospec
+from unittest.mock import create_autospec, patch
 
 import pyspark.sql.functions as F
 import pytest
@@ -29,6 +29,7 @@ from impulse_reporting.config.config_parser import (
     Source,
     UnitySink,
 )
+from impulse_reporting.core import report_utils
 from impulse_reporting.core.page import Page
 from impulse_reporting.core.report import Report
 from impulse_reporting.events.basic_event import BasicEvent
@@ -348,8 +349,8 @@ def test_full_mode_container_chunked_solve_matches_uncapped(spark, uncapped_base
         assert got == uncapped_baseline["plain"][t], f"{t}: chunked full solve must match uncapped"
 
 
-def _sinkless_hist(spark, *, max_containers_per_batch):
-    """Sinkless full-mode report over the basic silver DB; return its HISTOGRAM fact."""
+def _sinkless_hist(spark, *, max_containers_per_batch, incremental=None, is_incremental=None):
+    """Sinkless report over the basic silver DB; return its HISTOGRAM fact."""
     report = Report(
         name="cap_report",
         spark=spark,
@@ -364,11 +365,12 @@ def _sinkless_hist(spark, *, max_containers_per_batch):
                 # No unity_sink -> sinkless (has_sink=False), so the chunked solve combines
                 # via the reduce(unionByName) branch of _combine_container_chunks.
                 query_engine=QueryEngine(max_containers_per_batch=max_containers_per_batch),
+                incremental=incremental,
             )
         ),
     )
     _add_light_aggs(report)
-    report.run(persist_results=False)
+    assert report.run(is_incremental=is_incremental, persist_results=False) is False
     return report.aggregation_dfs["HISTOGRAM"]["changed"]
 
 
@@ -383,6 +385,32 @@ def test_sinkless_capped_chunked_solve_matches_uncapped(spark):
 
     cap_ids = {r.container_id for r in capped.select("container_id").distinct().collect()}
     assert len(cap_ids) > 1, "cap=1 must produce multiple chunks to exercise the union"
+    assert capped.filter(F.col("hist_value") > 0).count() > 0
+    assert _rows_without_meta(capped) == _rows_without_meta(uncapped)
+
+
+@pytest.mark.parametrize(
+    "incremental, is_incremental",
+    [(IncrementalConfig(enabled=True), None), (None, True)],
+    ids=["incremental_config", "run_argument"],
+)
+def test_sinkless_capped_run_stays_chunked_when_incremental_requested(
+    spark, incremental, is_incremental
+):
+    """Sinkless runs have nothing to defer to, so they stay in full mode and chunk by the cap."""
+    with patch(
+        "impulse_reporting.core.report_utils._container_chunks",
+        wraps=report_utils._container_chunks,
+    ) as chunks:
+        capped = _sinkless_hist(
+            spark,
+            max_containers_per_batch=1,
+            incremental=incremental,
+            is_incremental=is_incremental,
+        )
+        assert chunks.called, "the cap must chunk the solve"
+    uncapped = _sinkless_hist(spark, max_containers_per_batch=None)
+
     assert capped.filter(F.col("hist_value") > 0).count() > 0
     assert _rows_without_meta(capped) == _rows_without_meta(uncapped)
 
