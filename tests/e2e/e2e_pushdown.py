@@ -8,8 +8,9 @@
 # MAGIC in Spark (one channel at two rates, so its samples fan out into two variants), pushed
 # MAGIC subtrees inside events and aggregations, a nested op above a pushdown, and a channel also
 # MAGIC used raw, which is not pushed down. Two outlier reports cover comparisons with a number:
-# MAGIC one of such events only, solved without the pandas UDF, and one that mixes them with
-# MAGIC debounced events, where the comparisons are pushed down below the UDF.
+# MAGIC one of such events and debounced, merged and filtered ones, solved without the pandas UDF,
+# MAGIC and one that mixes them with an expanded event, where the comparisons are pushed down
+# MAGIC below the UDF.
 
 # COMMAND ----------
 
@@ -212,9 +213,9 @@ for table in [*EXACT[1:], "calculated_channel_metrics"]:
 
 # COMMAND ----------
 
-# Outlier detection: events that compare a channel with a number. On their own they are solved
-# in Spark without the pandas UDF; next to a debounced event the UDF runs, on the pushed-down
-# intervals.
+# Outlier detection: events that compare a channel with a number, also debounced, merged and
+# filtered. On their own they are solved in Spark without the pandas UDF; next to an expanded
+# event (no pushdown rule) the UDF runs, on the pushed-down intervals.
 
 
 def build_outliers(prefix, pushdown, mixed):
@@ -229,9 +230,12 @@ def build_outliers(prefix, pushdown, mixed):
         BasicEvent(name="rpm_outlier", expr=rpm > 4000),
         BasicEvent(name="rpm_stall", expr=500 > rpm),
         BasicEvent(name="coolant_hot", expr=coolant >= 100),
+        BasicEvent(name="speeding", expr=(speed > 120).debounce(5)),
+        # Merged, then filtered on the finished intervals.
+        BasicEvent(name="rpm_high_long", expr=(rpm > 4000).merge_intervals(2).filter(5)),
     ]
     if mixed:
-        events.append(BasicEvent(name="speeding", expr=(speed > 120).debounce(5)))
+        events.append(BasicEvent(name="speeding_around", expr=(speed > 120).expand(5)))
     for event in events:
         report.add_event(event)
     return report

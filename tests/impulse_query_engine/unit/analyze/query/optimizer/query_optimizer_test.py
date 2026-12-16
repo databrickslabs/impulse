@@ -403,7 +403,7 @@ class TestRuleNames:
             [rpm.selector_id, spd.selector_id],
         )
         with pytest.raises(ValueError, match="two different pushdown rules"):
-            plan.variants_by_rule()
+            plan.producer_groups()
 
 
 class _Opaque(TimeSeriesExpression):

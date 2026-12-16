@@ -415,7 +415,7 @@ def test_native_selections_are_all_or_nothing():
     assert [variant for _, variant in hits] == [1, 2]
 
     # A raw selection, a nested condition and a resample selection keep the UDF.
-    for other in (y.max().alias("b"), (y > 1).debounce(5).alias("b"), y.resample(2).alias("b")):
+    for other in (y.max().alias("b"), (y > 1).expand(5).alias("b"), y.resample(2).alias("b")):
         plan, selections = plan_of([(_X > 1).alias("a"), other])
         assert plan.variant_of(selections[0]) is not None
         assert plan.native_selections(selections) is None

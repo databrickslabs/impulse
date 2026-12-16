@@ -133,6 +133,33 @@ class TestNativeSolve:
         samples = [e for e in shuffles(df_on) if "_pd_chunk" in e]
         assert len(samples) == 1 and samples[0].startswith(SAMPLE_SHUFFLE)
 
+    def test_debounced_and_merged_limits_run_without_the_udf(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        # Interval rules on the finished comparisons, also of a resample, in one solve.
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            spd = q.channel(channel_name="Vehicle Speed Sensor")
+            return [
+                (rpm <= 900).debounce(2e6).merge_intervals(5e6).alias("rpm_low"),
+                (rpm <= 900).filter(1e6).alias("rpm_low_long"),
+                (rpm.resample(RATE) <= 900).debounce(1.5e7).alias("rpm_low_10s"),
+                (spd != 0).merge_intervals(5e6).filter(1e7).alias("moving"),
+                # Never 2 s above the limit: no interval in any container.
+                (rpm > RPM_HIGH).debounce(2e6).alias("rpm_high"),
+            ]
+
+        off, on, df_on = _rows_both(spark, key_value_store_db, selections, config=_kvs_config())
+        assert on == off
+        columns = ("rpm_low", "rpm_low_long", "rpm_low_10s", "moving")
+        assert all(any(len(r[c]) > 0 for r in on) for c in columns)
+        assert len(on) > 1 and all(r["rpm_high"] == [] for r in on)
+        assert len(udf_rows) == 1
+        _assert_udf_free(df_on)
+        assert channel_data_scans(df_on) == PUSHED_SCANS
+        samples = [e for e in shuffles(df_on) if "_pd_chunk" in e]
+        assert len(samples) == 1 and samples[0].startswith(SAMPLE_SHUFFLE)
+
     def test_condition_that_never_holds_keeps_every_container(
         self, spark: SparkSession, key_value_store_db
     ):
@@ -242,12 +269,32 @@ class TestUdfRoute:
         assert {v for (ch, v) in udf_rows[1] if ch == 5} == {1, PRESENCE_VARIANT}
         assert {v for (ch, v) in udf_rows[1] if ch == 7} == {2}
 
+    def test_debounced_next_to_a_raw_selection(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            spd = q.channel(channel_name="Vehicle Speed Sensor")
+            return [
+                (rpm <= 900).debounce(2e6).merge_intervals(5e6).alias("rpm_low"),
+                spd.max().alias("spd_max"),
+            ]
+
+        off, on, _ = _rows_both(spark, key_value_store_db, selections, config=_kvs_config())
+        assert on == off
+        assert any(len(r["rpm_low"]) > 0 for r in on)
+        # The UDF gets the intervals of rpm and the raw rows of spd, which pass the finishing
+        # levels unchanged (spd_max equals the solve without pushdown).
+        rows_on = udf_rows[1]
+        assert {v for (ch, v) in rows_on if ch == 5} == {1, PRESENCE_VARIANT}
+        assert {v for (ch, v) in rows_on if ch == 7} == {RAW_VARIANT}
+
     @pytest.mark.parametrize(
         "build",
         [
-            lambda rpm, _: (rpm > RPM_HIGH).debounce(2e6),
+            # An interval operation no rule pushes down.
+            lambda rpm, _: (rpm > RPM_HIGH).expand(2e6),
             lambda rpm, spd: spd.where(rpm > RPM_HIGH).mean(),
-            lambda rpm, _: (rpm > RPM_HIGH).merge_intervals(5e6),
         ],
     )
     def test_nested_conditions(self, spark: SparkSession, key_value_store_db, build):
@@ -265,10 +312,10 @@ class TestUdfRoute:
         _assert_same(on, off)
 
     def test_nested_resampled_comparison(self, spark: SparkSession, key_value_store_db):
-        # The comparison runs on the resample's rows; the debounce in the UDF on its intervals.
+        # The comparison runs on the resample's rows; the expand in the UDF on its intervals.
         def selections(q):
             rpm = q.channel(channel_name="Engine RPM")
-            return [(rpm.resample(RATE) > RPM_HIGH).debounce(2e7).alias("nested")]
+            return [(rpm.resample(RATE) > RPM_HIGH).expand(2e7).alias("nested")]
 
         plan = QueryOptimizer().optimize(
             selections(key_value_store_db.query), PushdownContext(T.LongType(), T.LongType())

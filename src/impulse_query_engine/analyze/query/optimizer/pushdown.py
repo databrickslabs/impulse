@@ -201,8 +201,36 @@ class Pushdown:
 
     @property
     def finishes(self) -> bool:
-        """Whether the pushdown's rows need the finishing pass (a ``CONTAINER`` phase)."""
-        return Phase.CONTAINER in self.contract.phases
+        """Whether the pushdown's rows need the finishing pass: a link has a ``CONTAINER`` phase."""
+        head = self.pass_head
+        return Phase.CONTAINER in (self if head is None else head).contract.phases
+
+    @cached_property
+    def pass_chain(self) -> tuple[Pushdown, ...] | None:
+        """The links of :attr:`chain` the pipeline pass computes, or ``None`` unless a chain.
+
+        Up to the first link with a ``CONTAINER`` phase, the :attr:`pass_head`; all links
+        when none has one.  The links above it (:attr:`tail`) compute on its finished rows.
+        """
+        chain = self.chain
+        if chain is None:
+            return None
+        for i, link in enumerate(chain):
+            if Phase.CONTAINER in link.contract.phases:
+                return chain[: i + 1]
+        return chain
+
+    @property
+    def pass_head(self) -> Pushdown | None:
+        """The last link the pass computes: its rows are what the pass ships for the variant."""
+        links = self.pass_chain
+        return None if links is None else links[-1]
+
+    @property
+    def tail(self) -> tuple[Pushdown, ...]:
+        """The links above the :attr:`pass_head`, computed in the finishing pass."""
+        chain, links = self.chain, self.pass_chain
+        return () if chain is None else chain[len(links) :]
 
     @cached_property
     def on_converted_values(self) -> bool:
@@ -323,6 +351,17 @@ def series_input(classified: TimeSeriesSelector | Pushdown | None) -> SeriesInpu
     return None
 
 
+def intervals_input(classified: TimeSeriesSelector | Pushdown | None) -> SeriesInput | None:
+    """The intervals an operand classified as *classified* gives a rule, or ``None``.
+
+    A pushdown emitting intervals (e.g. a comparison) is read as the source of a chain;
+    other operands are not intervals a rule can compute on in Spark.
+    """
+    if isinstance(classified, Pushdown) and classified.contract.emits is Shape.INTERVALS:
+        return SeriesInput(classified.selector, classified.consumed, (classified,))
+    return None
+
+
 class PushdownRule(abc.ABC):
     """Recognizes a subtree and computes it in Spark ahead of the pandas UDF.
 
@@ -341,7 +380,8 @@ class PushdownRule(abc.ABC):
       rows of a kept sample.  ``CHANNEL`` sees the series in order, ``ROW`` one sample.
     * ``ROW`` on a source: the step, :meth:`step_keep` and :meth:`step_row`, each seeing
       one derived row of the source, in the source's pass (e.g. a comparison of a
-      resampled channel).
+      resampled channel), or, above a link with a ``CONTAINER`` phase, one finished row
+      of it in the finishing pass (e.g. ``(rpm > 4000).filter(1e6)``).
     * ``CHUNK``: the sample hooks once more, on the stepped rows of each chunk in series
       order; they may only see the sample's chunk (the in-chunk window,
       :attr:`~.context.SeriesContext.first_in_chunk`, the neighbours inside the
@@ -350,7 +390,9 @@ class PushdownRule(abc.ABC):
     * ``CONTAINER``: the finishing hooks, over all derived rows of a series in order,
       once they are grouped by container (:func:`~.pipeline.finish_rows`, with a
       :class:`RowsContext`): :meth:`finish_columns` per derived row, :meth:`finish_keep`
-      selects the rows that are shipped, :meth:`finish_row` the shipped row.
+      selects the rows that are shipped, :meth:`finish_row` the shipped row.  Links
+      above the first such link of a chain see its finished rows, one ``CONTAINER``
+      phase after the other (e.g. ``(rpm > 4000).debounce(1e6).merge_intervals(2e6)``).
 
     How the result leaves Spark depends only on the shape the pushdown emits
     (:mod:`.codecs`), so any rule's result can be decoded in the UDF.

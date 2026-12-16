@@ -11,10 +11,11 @@ from .context import (
 from .contract import LinkContract, Phase, Shape
 from .pipeline import (
     CHUNK_ROWS,
+    FinishLevel,
     SeriesPipeline,
     apply_pushdowns,
+    finish_levels,
     finish_rows,
-    finishing_rules,
     series_order,
 )
 from .plan import ProducerGroup, PushedNode, PushdownPlan, producer_groups
@@ -29,10 +30,18 @@ from .pushdown import (
     PushdownContext,
     PushdownRule,
     SeriesInput,
+    intervals_input,
     series_input,
 )
 from .query_optimizer import QueryOptimizer, default_rules
-from .rules import ConditionPushdownRule, MapPushdownRule, ResamplePushdownRule
+from .rules import (
+    ConditionPushdownRule,
+    DebouncePushdownRule,
+    FilterPushdownRule,
+    MapPushdownRule,
+    MergeIntervalsPushdownRule,
+    ResamplePushdownRule,
+)
 from .traversal import Classifier
 
 __all__ = [
@@ -45,8 +54,12 @@ __all__ = [
     "VARIANTS_COL",
     "Classifier",
     "ConditionPushdownRule",
+    "DebouncePushdownRule",
+    "FilterPushdownRule",
+    "FinishLevel",
     "LinkContract",
     "MapPushdownRule",
+    "MergeIntervalsPushdownRule",
     "Operand",
     "Phase",
     "ProducerGroup",
@@ -70,8 +83,9 @@ __all__ = [
     "apply_pushdowns",
     "codec_for",
     "default_rules",
+    "finish_levels",
     "finish_rows",
-    "finishing_rules",
+    "intervals_input",
     "producer_groups",
     "series_input",
     "series_order",

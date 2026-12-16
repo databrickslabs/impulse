@@ -7,8 +7,11 @@ import pytest
 from impulse_query_engine.analyze.query.optimizer import (
     Classifier,
     ConditionPushdownRule,
+    DebouncePushdownRule,
+    FilterPushdownRule,
     LinkContract,
     MapPushdownRule,
+    MergeIntervalsPushdownRule,
     Phase,
     Pushdown,
     PushdownContext,
@@ -18,7 +21,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     default_rules,
 )
 from impulse_query_engine.analyze.query.optimizer.contract import order_kept, shapes_match
-from impulse_query_engine.analyze.query.optimizer.pipeline import runs
+from impulse_query_engine.analyze.query.optimizer.pipeline import computes, runs
 from impulse_query_engine.analyze.query.optimizer.query_optimizer import _accepted
 from impulse_query_engine.model.series.intervals import Intervals
 from impulse_query_engine.model.series.sample_series import SampleSeries
@@ -74,6 +77,16 @@ class TestLinkContract:
         assert on_source.contract == LinkContract((_R, _L, _K), **intervals)
         mapped = MapPushdownRule().match(_X * 2, lambda operand: operand)
         assert mapped.contract == LinkContract((_R,), keeps_order=True, keeps_row_count=True)
+        on_intervals = {"reads": Shape.INTERVALS, "emits": Shape.INTERVALS, "keeps_order": True}
+        for rule, phases, may_emit_nothing in (
+            (DebouncePushdownRule(), (_K,), True),
+            (MergeIntervalsPushdownRule(), (_K,), False),
+            (FilterPushdownRule(), (_R,), True),
+        ):
+            pushdown = rule.match(getattr(_X > 1, rule.name)(2), lambda _: on_channel)
+            assert pushdown.contract == LinkContract(
+                phases, may_emit_nothing=may_emit_nothing, **on_intervals
+            )
 
 
 class TestValueDomain:
@@ -151,16 +164,44 @@ class TestChainChecks:
         assert not order_kept([*_links("C", **in_order), *_links("R", "RLK")])
         assert not order_kept(_links("C", "RLK"))
 
+    def test_finishing_links_below_another_keep_the_order(self):
+        # Every level of the finishing pass orders its rows by the keys of the first.
+        in_order = {"keeps_order": True}
+        assert order_kept([*_links("CK", **in_order), *_links("K")])
+        assert not order_kept([*_links("CK"), *_links("K")])
+        # A step between two levels too; a link above the last level may reorder.
+        assert not order_kept([*_links("CK", **in_order), *_links("R"), *_links("K")])
+        assert order_kept([*_links("CK", "R", **in_order), *_links("K")])
+        assert order_kept(_links("CK", "R"))
+
     @pytest.mark.parametrize(
         "letters",
-        ["C", "R", "CK", "C R", "R R", "C RK", "C RLK", "R RLK", "C R R RLK", "C K", "C LK"],
+        [
+            "C",
+            "R",
+            "CK",
+            "C R",
+            "R R",
+            "C RK",
+            "C RLK",
+            "R RLK",
+            "C R R RLK",
+            "C K",
+            "C LK",
+            # Links on the finished rows: steps and further finishing links.
+            "CK R",
+            "C RK R",
+            "C RK K",
+            "C RLK K R K",
+            "CK RK",
+        ],
     )
     def test_phase_sequences_the_pipeline_runs(self, letters):
         assert runs(_links(*letters.split()))
 
     @pytest.mark.parametrize(
         "letters",
-        ["C C", "R C", "CK R", "CK RLK", "C RK R", "C RK K", "CA", "C A", "C RKA", "K", "LK"],
+        ["C C", "R C", "CK RLK", "CK C", "C RK LK", "CA", "C A", "C RKA", "K", "LK"],
     )
     def test_phase_sequences_the_pipeline_does_not_run(self, letters):
         assert not runs(_links(*letters.split()))
@@ -194,6 +235,11 @@ def _chain(*rules) -> Pushdown:
 
 _RESAMPLE, _CONDITION = ResamplePushdownRule(), ConditionPushdownRule()
 _DIFF, _OFFSET, _SCALE = DiffRule(), OffsetRule(), ScaleRule()
+_DEBOUNCE, _MERGE, _FILTER = (
+    DebouncePushdownRule(),
+    MergeIntervalsPushdownRule(),
+    FilterPushdownRule(),
+)
 
 
 class TestAcceptedChains:
@@ -212,12 +258,18 @@ class TestAcceptedChains:
             ((_DIFF, _SCALE, _SCALE), "C R R"),
             ((_DIFF, _SCALE, _CONDITION), "C R RLK"),
             ((_OFFSET, _SCALE, _CONDITION), "R R RLK"),
+            # Links on the finished intervals.
+            ((_CONDITION, _DEBOUNCE), "CK K"),
+            ((_CONDITION, _FILTER), "CK R"),
+            ((_CONDITION, _DEBOUNCE, _DEBOUNCE), "CK K K"),
+            ((_CONDITION, _FILTER, _MERGE), "CK R K"),
+            ((_DIFF, _CONDITION, _MERGE, _FILTER), "C RLK K R"),
         ],
     )
     def test_accepted(self, rules, letters):
         pushdown = _chain(*rules)
         assert " ".join(link.contract.letters for link in pushdown.chain) == letters
-        node = _X > 1 if rules[-1] is _CONDITION else _X.diff()
+        node = _X > 1 if pushdown.contract.emits is Shape.INTERVALS else _X.diff()
         assert node.evaluation_type() is codec_for(pushdown.contract.emits).result_type
         assert _accepted(node, pushdown, _LONG)
 
@@ -227,10 +279,14 @@ class TestAcceptedChains:
             # A second pass over the series in order.
             ((_DIFF, _DIFF), "C C"),
             ((_OFFSET, _DIFF), "R C"),
-            # Links after the finishing pass, reading intervals.
+            # Links reading samples above the finishing pass, which emits intervals.
             ((_CONDITION, _SCALE), "CK R"),
             ((_CONDITION, _CONDITION), "CK RLK"),
             ((_DIFF, _CONDITION, _SCALE), "C RLK R"),
+            ((_CONDITION, _MERGE, _SCALE), "CK K R"),
+            # Links reading intervals on samples, or as a chain's first link.
+            ((_DIFF, _FILTER), "C R"),
+            ((_DEBOUNCE,), "K"),
         ],
     )
     def test_rejected(self, rules, letters):
@@ -242,6 +298,69 @@ class TestAcceptedChains:
     def test_node_of_another_result_type_is_rejected(self):
         assert not _accepted(_X > 1, _chain(_DIFF), _LONG)
         assert not _accepted(_X.diff(), _chain(_DIFF, _CONDITION), _LONG)
+
+
+class TestPassAndTail:
+    """Where a chain's links run: the pass up to its first finishing link, then the tail."""
+
+    @pytest.mark.parametrize(
+        ("build", "passed", "tail", "finishes"),
+        [
+            (lambda x: x.resample(2) * 2, ["resample", "map"], [], False),
+            (lambda x: x > 1, ["condition"], [], True),
+            (lambda x: x.resample(2) > 1, ["resample", "condition"], [], True),
+            (lambda x: (x > 1).filter(2), ["condition"], ["filter"], True),
+            (
+                lambda x: ((x * 2) > 1).debounce(1).merge_intervals(2),
+                ["map", "condition"],
+                ["debounce", "merge_intervals"],
+                True,
+            ),
+        ],
+    )
+    def test_split(self, build, passed, tail, finishes):
+        pushdown = Classifier(default_rules())(build(_X))
+        assert [link.rule.name for link in pushdown.pass_chain] == passed
+        assert pushdown.pass_head is pushdown.pass_chain[-1]
+        assert [link.rule.name for link in pushdown.tail] == tail
+        assert pushdown.finishes is finishes
+        assert computes(pushdown.chain)
+
+    def test_a_finishing_link_below_another_must_keep_the_order(self):
+        # A debounce that reorders its rows: fine as the root, not below a merge.
+        class _Unordered(DebouncePushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((_K,), reads=Shape.INTERVALS, emits=Shape.INTERVALS)
+
+        classify = Classifier(
+            [ConditionPushdownRule(), _Unordered(), MergeIntervalsPushdownRule()]
+        )
+        alone = (_X > 1).debounce(2)
+        below = alone.merge_intervals(3)
+        assert _accepted(alone, classify(alone), _LONG)
+        assert not _accepted(below, classify(below), _LONG)
+        assert _accepted(below, Classifier(default_rules())(below), _LONG)
+
+    def test_a_link_of_the_finishing_pass_must_not_convert(self):
+        # Its rows carry no conversion factor.
+        class _RawCondition(ConditionPushdownRule):
+            def contract(self, pushdown):
+                return LinkContract((_C, _K), emits=Shape.INTERVALS, keeps_order=True)
+
+        class _ConvertingFilter(FilterPushdownRule):
+            def contract(self, pushdown):
+                return LinkContract(
+                    (_R,), reads=Shape.INTERVALS, emits=Shape.INTERVALS, converted=True
+                )
+
+        aliased = _channel(uses_alias=True)
+        for rules, converts in (
+            ((_RawCondition(), _ConvertingFilter()), True),
+            ((_RawCondition(), FilterPushdownRule()), False),
+        ):
+            pushdown = Classifier(rules)((aliased > 1).filter(2))
+            assert pushdown.converts is converts
+            assert computes(pushdown.chain) is not converts
 
 
 class TestCodecs:

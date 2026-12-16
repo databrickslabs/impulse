@@ -8,8 +8,8 @@
 - `build_limits_report` (`limits`, `limits_debounced`, `limits_resampled_10hz`,
   `limits_aliased_mapped` and their `_pushdown` runs): limit detection, events of 60 signals above
   their p90 and below their p10. `limits` compares the raw signals, which pushdown solves without
-  the pandas UDF; `limits_debounced` debounces and merges the limits, so with pushdown the
-  comparisons run in Spark and the rest in the UDF; `limits_resampled_10hz` compares the signals
+  the pandas UDF; `limits_debounced` debounces and merges the limits, which pushdown also solves
+  without the UDF; `limits_resampled_10hz` compares the signals
   resampled to 0.1 s, many rows per signal, which pushdown solves without the UDF too;
   `limits_aliased_mapped` selects the signals by their aliases in `channel_mapping`, in their
   target units (`unit_conversion`), through a scalar map, `signal * 1.8 + 32`, also without the
@@ -166,6 +166,8 @@ _PLAN_INVARIANTS = {
     "limits_debounced_pushdown": [
         *_PUSHED_PLAN,
         PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        # Every solve holds debounced and merged comparisons only: no pandas UDF.
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
     "limits_resampled_10hz_pushdown": [
         *_PUSHED_PLAN,
@@ -725,7 +727,7 @@ def build_limits_report(
 
     Only events, so a solve holds nothing but the limits. Raw comparisons are solved without the
     pandas UDF with pushdown; `debounced` limits drop violations shorter than 0.5 s and merge
-    those less than 2 s apart, as limit toolboxes do, which keeps the UDF. `resampled` limits
+    those less than 2 s apart, as limit toolboxes do, also without the UDF. `resampled` limits
     compare the signals resampled to that rate in Hz, also solved without the UDF with pushdown.
     With `aliases` (as returned by `signal_aliases`), the signals are selected by alias and
     compared in their target units. `mapped` limits compare `signal * MAP_SCALE + MAP_OFFSET`

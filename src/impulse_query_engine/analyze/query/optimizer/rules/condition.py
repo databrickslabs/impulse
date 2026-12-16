@@ -16,6 +16,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 
 from ..context import RowsContext, Sample, SeriesContext, StepContext
 from ..contract import LinkContract, Phase, Shape
+from ._common import at_most, equal, greater, run_ends, run_keep, run_row, run_start
 from ..pushdown import (
     Operand,
     Pushdown,
@@ -146,10 +147,10 @@ class ConditionPushdownRule(PushdownRule):
             "joins": F.coalesce(
                 selected
                 & ~ctx.first_in_chunk
-                & _greater(ctx.tend, ctx.tstart)
+                & greater(ctx.tend, ctx.tstart)
                 & F.coalesce(F.lag(selected).over(ctx.in_chunk), F.lit(False))
                 & ctx.prev.tstart.isNotNull()
-                & _at_most(ctx.tstart, ctx.prev.tend),
+                & at_most(ctx.tstart, ctx.prev.tend),
                 F.lit(False),
             ),
             # The piece's first tstart, wrapped so a null tstart is not skipped.
@@ -179,29 +180,20 @@ class ConditionPushdownRule(PushdownRule):
 
     def finish_columns(self, ctx: RowsContext) -> Mapping[str, Column]:
         starts = ctx.col("starts")
-        trailing_point = (
-            ctx.is_last & _equal(ctx.tstart, ctx.tend) & _equal(ctx.prev.tend, ctx.tend)
-        )
+        trailing_point = ctx.is_last & equal(ctx.tstart, ctx.tend) & equal(ctx.prev.tend, ctx.tend)
         return {
             # The piece starts a merged interval (pandas: tstarts[i] > tends[i - 1]); a
             # trailing zero-duration piece ending with the previous one stays apart.
-            "starts": ctx.is_first | ~_at_most(ctx.tstart, ctx.prev.tend) | trailing_point,
-            "start": F.last(
-                F.when(starts, F.struct(ctx.tstart.alias("t"))), ignorenulls=True
-            ).over(ctx.running),
-            "ends": F.coalesce(F.lead(starts).over(ctx.series), F.lit(True)),
+            "starts": ctx.is_first | ~at_most(ctx.tstart, ctx.prev.tend) | trailing_point,
+            "start": run_start(ctx, starts),
+            "ends": run_ends(ctx, starts),
         }
 
     def finish_keep(self, ctx: RowsContext) -> Column:
-        start = ctx.col("start").getField("t")
-        # pandas drops empty intervals, the last one only if it ends before it starts.
-        empty = F.when(ctx.is_last, _greater(start, ctx.tend)).otherwise(
-            _greater_equal(start, ctx.tend)
-        )
-        return ctx.col("ends") & ~empty
+        return run_keep(ctx)
 
     def finish_row(self, ctx: RowsContext) -> Column:
-        return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
+        return run_row(ctx)
 
 
 def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, float] | None:
@@ -231,24 +223,3 @@ def _holds(pushdown: Pushdown, value: Column) -> Column:
         return F.lit(False)
     compared = _OPS[op](value, F.lit(threshold))
     return ~missing & F.coalesce(compared, F.lit(False))
-
-
-def _numpy(compared: Column, a: Column, b: Column) -> Column:
-    """*compared* as numpy evaluates it on *a* and *b*: false with NaN or null; never null."""
-    return F.coalesce(~F.isnan(a) & ~F.isnan(b) & compared, F.lit(False))
-
-
-def _at_most(a: Column, b: Column) -> Column:
-    return _numpy(a <= b, a, b)
-
-
-def _greater(a: Column, b: Column) -> Column:
-    return _numpy(a > b, a, b)
-
-
-def _greater_equal(a: Column, b: Column) -> Column:
-    return _numpy(a >= b, a, b)
-
-
-def _equal(a: Column, b: Column) -> Column:
-    return _numpy(a == b, a, b)
