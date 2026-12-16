@@ -85,7 +85,14 @@ def _add_light_aggs_changed(report):
     _add_light_aggs(report, rpm_bins=[float(i) for i in range(0, 8000, 1000)])
 
 
-def _config(silver_table, prefix, *, max_containers_per_batch=None, container_filters=None):
+def _config(
+    silver_table,
+    prefix,
+    *,
+    max_containers_per_batch=None,
+    container_filters=None,
+    stop_after_first_container_batch=False,
+):
     return ImpulseConfig(
         source=Source(
             container_metrics_table=f"spark_catalog.silver.{silver_table}",
@@ -99,7 +106,10 @@ def _config(silver_table, prefix, *, max_containers_per_batch=None, container_fi
             gold_last_modified_column="_created_at",
         ),
         container_filters=container_filters,
-        query_engine=QueryEngine(max_containers_per_batch=max_containers_per_batch),
+        query_engine=QueryEngine(
+            max_containers_per_batch=max_containers_per_batch,
+            stop_after_first_container_batch=stop_after_first_container_batch,
+        ),
     )
 
 
@@ -111,6 +121,7 @@ def _make_report(
     max_containers_per_batch=None,
     add_aggs=_add_light_aggs,
     container_filters=None,
+    stop_after_first_container_batch=False,
 ):
     report = Report(
         name="cap_report",
@@ -122,6 +133,7 @@ def _make_report(
                 prefix,
                 max_containers_per_batch=max_containers_per_batch,
                 container_filters=container_filters,
+                stop_after_first_container_batch=stop_after_first_container_batch,
             )
         ),
     )
@@ -220,11 +232,45 @@ def test_bootstrap_capped_defers_beyond_cap_and_matches_uncapped(spark, uncapped
 
 def test_bootstrap_capped_drains_in_one_run_call(spark, uncapped_baseline):
     """A single run() call drains the whole population from an empty gold."""
-    _make_report(spark, "container_metrics", "bootrun", max_containers_per_batch=1).run()
+    report = _make_report(spark, "container_metrics", "bootrun", max_containers_per_batch=1)
+    assert report.run() is False
+    assert report.more_batches_pending is False
     assert _container_ids(spark, "bootrun") == [1, 2, 3]
     for t in _BASELINE_TABLES:
         got = _rows_without_meta(spark.read.table(f"spark_catalog.gold.bootrun_{t}"))
         assert got == uncapped_baseline["plain"][t], f"{t}: run() drain must match uncapped"
+
+
+def test_stop_after_first_container_batch_spreads_drain_over_runs(
+    spark, uncapped_baseline, caplog
+):
+    """Each run() commits one batch and reports pending containers; repeated runs match uncapped."""
+    expected = [([1], True), ([1, 2], True), ([1, 2, 3], False)]
+    for ids, pending in expected:
+        # A fresh report per run, like separate job runs.
+        report = _make_report(
+            spark,
+            "container_metrics",
+            "firstbatch",
+            max_containers_per_batch=1,
+            stop_after_first_container_batch=True,
+        )
+        with caplog.at_level(logging.INFO, logger="impulse_reporting.core.report"):
+            caplog.clear()
+            assert report.run() is pending
+        assert report.more_batches_pending is pending
+        assert _container_ids(spark, "firstbatch") == ids
+        assert ("more containers remain" in caplog.text) is pending
+
+    for t in _BASELINE_TABLES:
+        got = _rows_without_meta(spark.read.table(f"spark_catalog.gold.firstbatch_{t}"))
+        assert got == uncapped_baseline["plain"][t], f"{t}: batch-per-run drain must match"
+    total = (
+        spark.read.table("spark_catalog.gold.firstbatch_histogram_fact")
+        .agg(F.sum("hist_value").alias("s"))
+        .collect()[0]["s"]
+    )
+    assert total is not None and total > 0
 
 
 def test_capped_run_caps_after_metric_container_filters(spark):
@@ -444,7 +490,7 @@ def test_run_stops_when_drain_makes_no_progress(spark, caplog):
             spark, "container_metrics_future", "stuck", max_containers_per_batch=1
         )
         with caplog.at_level(logging.WARNING, logger="impulse_reporting.core.report"):
-            report.run()
+            assert report.run() is True  # the stuck containers are still pending
         assert "no forward progress" in caplog.text
         # Only the first batch (container 1) was ever committed; the drain stalled on it,
         # so the remaining containers were left unprocessed rather than looped on.

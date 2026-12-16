@@ -159,6 +159,11 @@ class Report:
     def _has_sink(self) -> bool:
         return self.sink is not None
 
+    @property
+    def more_batches_pending(self) -> bool:
+        """Whether the last :meth:`run` left upserted containers for a later run."""
+        return getattr(self, "_more_batches_pending", False)
+
     def get_id(self) -> int:
         """
         Returns a unique identifier for the report.
@@ -1011,7 +1016,7 @@ class Report:
         is_incremental: bool = None,
         persist_results: bool = True,
         cleanup_temp_tables: bool | None = None,
-    ):
+    ) -> bool:
         """Determine and persist a report, draining all container batches.
 
         The entry point for executing a report. Computes events, aggregations, calculated
@@ -1034,7 +1039,9 @@ class Report:
         until a run observes at most that many remaining (the last batch clears the rest).
         After the first iteration all definition hashes are current, so later iterations
         recompute only unchanged entities over the next batch of new containers. Without a
-        cap (or in full mode) it is a single determine+persist pass.
+        cap (or in full mode) it is a single determine+persist pass. With
+        ``stop_after_first_container_batch`` set, ``run()`` stops after the first batch;
+        the next run continues with the next batch.
 
         Parameters
         ----------
@@ -1055,6 +1062,12 @@ class Report:
             - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
               (which itself defaults to False).
 
+        Returns
+        -------
+        bool
+            True when upserted containers remain for a later run (also exposed as
+            :attr:`more_batches_pending`), False once all of them are processed.
+
         Notes
         -----
         If a batch is detected again unchanged after being persisted (no forward
@@ -1067,12 +1080,18 @@ class Report:
         while True:
             self._determine_report(is_incremental)
             if not persist_results:
-                return
+                return self._more_batches_pending
             self._persist_results(cleanup_temp_tables)
             # Stop once a run processed the remainder (uncapped upserted <= cap); also
             # covers no cap / full mode, where the flag stays False.
             if not self._more_batches_pending:
-                return
+                return False
+            if self.config.query_engine.stop_after_first_container_batch:
+                logger.info(
+                    "Stopped after the first container batch (stop_after_first_container_batch); "
+                    "more containers remain, the next run continues with them."
+                )
+                return True
             # Forward-progress guard: each iteration commits a deterministic batch (the
             # lowest ``cap`` container ids). If the just-persisted batch is detected again
             # unchanged, the persist removed nothing from detection, so the drain has
@@ -1087,7 +1106,7 @@ class Report:
                     len(current_batch_ids),
                     sorted(current_batch_ids)[:10],
                 )
-                return
+                return True
             previous_batch_ids = current_batch_ids
 
     def determine_report(self, is_incremental: bool = None):

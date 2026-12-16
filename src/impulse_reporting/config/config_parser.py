@@ -396,6 +396,11 @@ class QueryEngine(BaseModel):
     measurement_db_config : dict, optional
         Keyword arguments for that implementation's config class,
         merged with the ``source`` tables.
+    stop_after_first_container_batch : bool, default=False
+        On an incremental run, ``Report.run()`` stops after committing the first
+        batch of ``max_containers_per_batch`` containers instead of processing all
+        of them; the next run continues with the next batch.  Requires
+        ``max_containers_per_batch``; has no effect in full mode.
     enable_pushdown : bool, default=False
         Compute supported expression subtrees (``channel.resample(rate)``,
         comparisons and arithmetic with a number, and ``debounce``,
@@ -436,6 +441,7 @@ class QueryEngine(BaseModel):
     measurement_db_config: dict[str, Any] | None = None
     max_channels_per_batch: int = 500
     max_containers_per_batch: int | None = None
+    stop_after_first_container_batch: bool = False
     enable_pushdown: bool = False
     pushdown_chunk_rows: int = CHUNK_ROWS
 
@@ -514,6 +520,15 @@ class QueryEngine(BaseModel):
         if value < 1:
             raise ValueError("pushdown_chunk_rows must be >= 1.")
         return value
+
+    @model_validator(mode="after")
+    def validate_stop_after_first_container_batch_requires_cap(self):
+        """Stopping after the first container batch needs a ``max_containers_per_batch``."""
+        if self.stop_after_first_container_batch and self.max_containers_per_batch is None:
+            raise ValueError(
+                "stop_after_first_container_batch=True requires max_containers_per_batch."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_drop_implausible_data_requires_raw(self):

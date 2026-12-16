@@ -36,6 +36,14 @@ Initialize the Report object.
 - `ValueError`: If neither config nor config_path is provided.
 - `DatabricksError`: If the workspace is not reachable.
 
+#### more\_batches\_pending
+
+```python
+def more_batches_pending() -> bool
+```
+
+Whether the last `run` left upserted containers for a later run.
+
 #### get\_id
 
 ```python
@@ -320,7 +328,7 @@ it does not drain capped incremental batches.
 ```python
 def run(is_incremental: bool = None,
         persist_results: bool = True,
-        cleanup_temp_tables: bool | None = None)
+        cleanup_temp_tables: bool | None = None) -> bool
 ```
 
 Determine and persist a report, draining all container batches.
@@ -345,7 +353,9 @@ iteration commits at most that many upserted containers, and the loop continues
 until a run observes at most that many remaining (the last batch clears the rest).
 After the first iteration all definition hashes are current, so later iterations
 recompute only unchanged entities over the next batch of new containers. Without a
-cap (or in full mode) it is a single determine+persist pass.
+cap (or in full mode) it is a single determine+persist pass. With
+``stop_after_first_container_batch`` set, ``run()`` stops after the first batch;
+the next run continues with the next batch.
 
 **Arguments**:
 
@@ -362,6 +372,11 @@ cap (or in full mode) it is a single determine+persist pass.
   - True/False: use this value, overriding the config flag.
   - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
     (which itself defaults to False).
+
+**Returns**:
+
+`bool`: True when upserted containers remain for a later run (also exposed as
+`more_batches_pending`), False once all of them are processed.
 
 **Notes**:
 

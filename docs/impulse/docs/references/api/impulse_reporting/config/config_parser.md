@@ -229,6 +229,10 @@ Configuration for the query engine solver.
 - `measurement_db` (`str, default="MeasurementDB"`): Registered name of the MeasurementDB implementation to use.
 - `measurement_db_config` (`dict, optional`): Keyword arguments for that implementation's config class,
   merged with the ``source`` tables.
+- `stop_after_first_container_batch` (`bool, default=False`): On an incremental run, ``Report.run()`` stops after committing the first
+  batch of ``max_containers_per_batch`` containers instead of processing all
+  of them; the next run continues with the next batch.  Requires
+  ``max_containers_per_batch``; has no effect in full mode.
 - `enable_pushdown` (`bool, default=False`): Compute supported expression subtrees (``channel.resample(rate)``,
   comparisons and arithmetic with a number, and ``debounce``,
   ``merge_intervals`` and ``filter`` of comparisons) natively in Spark before
@@ -260,6 +264,14 @@ def batch_size() -> int
 ```
 
 Deprecated alias for `max_channels_per_batch`.
+
+#### validate\_stop\_after\_first\_container\_batch\_requires\_cap
+
+```python
+def validate_stop_after_first_container_batch_requires_cap()
+```
+
+Stopping after the first container batch needs a ``max_containers_per_batch``.
 
 #### validate\_drop\_implausible\_data\_requires\_raw
 
