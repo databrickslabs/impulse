@@ -10,9 +10,8 @@
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
 # MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression of both; a pair
 # MAGIC whose other half failed or didn't run doesn't join a baseline either. A pandas reference
-# MAGIC that didn't run is replaced by its stored row; `WARNED` metrics only warn. A pushdown
-# MAGIC scenario must ship no more rows into the container repartition than its pair
-# MAGIC (`PAIR_INVARIANTS`): a regression where `PAIR_INVARIANTS_GATED`, else a warning. Reports the plan
+# MAGIC that didn't run is replaced by its stored row; `WARNED` metrics only warn, and
+# MAGIC `PAIR_INVARIANTS` where not `PAIR_INVARIANTS_GATED`. Reports the plan
 # MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
 # MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
 # MAGIC facts that differ from the baseline's.

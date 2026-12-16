@@ -18,14 +18,14 @@ pushdown scenario and its pair.
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 #: Column of the pushdown pipeline's chunk id: its hash shuffles partition by it.
 CHUNK_KEY = "_pd_chunk"
 #: The channel data's value column: scans reading it are full scans.
 VALUE_COLUMN = "value"
-#: The container column: a shuffle by it alone is the container repartition, the pandas UDF's input.
+#: The container column: a shuffle by it alone is the container repartition.
 CONTAINER_KEY = "container_id"
 
 #: Normalized names of the operators the facts count. `SINGLE` is an exchange into one partition
@@ -81,9 +81,7 @@ COUNT_FACTS = [
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
 _STATS = {"max": max, "min": min, "sum": sum}
 _OP_STATS = ("max", "sum")
-#: Measures per query from the operators' metrics, where the source has them: rows read from the
-#: channel data, rows through the chunk shuffle and the container repartition, seconds in the pandas
-#: UDF, the largest broadcast's bytes, and operators outside Photon (serverless only).
+#: Measures per query from the operators' metrics, where the source has them (`measures`).
 MEASURES = [
     "channel_scan_rows",
     "chunk_shuffle_rows",
@@ -132,7 +130,7 @@ class Operator:
     fallback : bool
         Ran outside Photon, though it computes (`photon_fallbacks`).
     execution : int
-        The Spark execution of the query it belongs to (query profiles have one plan each).
+        Index of the query's Spark execution it belongs to.
     """
 
     name: str
@@ -278,7 +276,7 @@ def _parse_formatted(query_id, text, sections) -> QueryPlan:
             reused = _REUSES.search(header)
             if reused and reused.group(1) in sections:
                 detail = arguments(sections[reused.group(1)][1])
-        operators.append(Operator(name, detail=detail))
+        operators.append(Operator(name, detail=detail, keys=_hash_keys(detail)))
     return QueryPlan(query_id, operators, complete=complete and bool(operators))
 
 
@@ -334,8 +332,92 @@ def _parse_tree(query_id: str, text: str) -> QueryPlan:
         name = normalize(match.group(0))
         if name == SHUFFLE:
             name = _exchange(detail)
-        operators.append(Operator(name, detail=detail))
+        operators.append(Operator(name, detail=detail, keys=_hash_keys(detail)))
     return QueryPlan(query_id, operators, complete=final and bool(operators))
+
+
+_HASH = re.compile(r"hashpartitioning\(([^)]*)\)")
+
+
+def _hash_keys(detail: str) -> tuple[str, ...] | None:
+    """The columns of a `hashpartitioning(...)` in an exchange's arguments, without its count."""
+    match = _HASH.search(detail)
+    if not match:
+        return None
+    keys = [k.strip() for k in match.group(1).split(",")]
+    return tuple(k for k in keys if k and not k.isdigit())
+
+
+# --- job cluster: operator metrics ---------------------------------------------------------------
+
+_UNITS = {
+    "B": 1,
+    "KiB": 2**10,
+    "MiB": 2**20,
+    "GiB": 2**30,
+    "TiB": 2**40,
+    "ms": 1,
+    "s": 1e3,
+    "m": 6e4,
+    "h": 3.6e6,
+    "d": 8.64e7,
+}
+_AMOUNT = re.compile(r"^([\d,]+(?:\.\d+)?)\s*([A-Za-z]*)")
+
+
+def _amount(value: str | None) -> float | None:
+    """A Spark UI metric value in its base unit (rows, bytes, ms); a total where it has one."""
+    if value is None:
+        return None
+    value = value.split("\n")[-1] if value.startswith("total") else value
+    match = _AMOUNT.match(value.strip())
+    if not match or match.group(2) not in ("", *_UNITS):
+        return None
+    return float(match.group(1).replace(",", "")) * _UNITS.get(match.group(2), 1)
+
+
+def parse_spark_detail(query_id: str, detail: Mapping) -> QueryPlan:
+    """The plan text's operators of a Spark UI SQL execution (`details=true`), with the metrics
+    of the SQL graph's scans, exchanges and pandas UDFs in order; none if their counts differ."""
+    plan = parse_spark_plan_text(query_id, detail.get("planDescription") or "")
+    nodes = sorted(detail.get("nodes") or [], key=lambda n: n.get("nodeId", 0))
+    if not nodes:
+        return plan
+
+    def metrics(node):
+        return {m.get("name"): m.get("value") for m in node.get("metrics") or []}
+
+    names = [normalize((n.get("nodeName") or "").split(" ")[0]) for n in nodes]
+    graph = {
+        SCAN: [n for n, name in zip(nodes, names, strict=True) if name == SCAN],
+        "exchange": [
+            n for n, name in zip(nodes, names, strict=True) if name in (SHUFFLE, BROADCAST)
+        ],
+        PYTHON: [n for n, name in zip(nodes, names, strict=True) if name == PYTHON],
+    }
+    text = {
+        SCAN: [i for i, o in enumerate(plan.operators) if o.name == SCAN],
+        "exchange": [
+            i for i, o in enumerate(plan.operators) if o.name in (SHUFFLE, SINGLE, BROADCAST)
+        ],
+        PYTHON: [i for i, o in enumerate(plan.operators) if o.name == PYTHON],
+    }
+    if any(len(graph[k]) != len(text[k]) for k in graph):
+        return plan
+    operators = list(plan.operators)
+    for kind, indexes in text.items():
+        for i, node in zip(indexes, graph[kind], strict=True):
+            op, m = operators[i], metrics(node)
+            if kind == SCAN:
+                rows = _amount(m.get("number of output rows"))
+                operators[i] = replace(op, rows=rows)
+            elif op.name == BROADCAST:
+                operators[i] = replace(op, size_bytes=_amount(m.get("data size")))
+            elif kind == "exchange":
+                operators[i] = replace(op, rows=_amount(m.get("shuffle records written")))
+            else:
+                operators[i] = replace(op, time_ms=_amount(m.get("time to run Python workers")))
+    return replace(plan, operators=operators, measured=True)
 
 
 def submission_ms(submission_time: str) -> int:
@@ -399,8 +481,7 @@ def _names(values) -> tuple[str, ...]:
     return tuple(str(v) for v in values or ())
 
 
-#: Query-profile tags of operators that don't compute (wrappers, stages, transitions, commands):
-#: outside Photon, but no fallback.
+#: Query-profile tags outside Photon that don't compute: wrappers, stages, transitions, commands.
 _STRUCTURAL_TAGS = {
     "EXECUTED_COMMAND_EXEC",
     "UNKNOWN.AtomicReplaceTableAsSelect",
@@ -415,7 +496,6 @@ _STRUCTURAL_TAGS = {
     "WHOLE_STAGE_CODEGEN_EXEC",
     "UNKNOWN.ColumnarToRow",
 }
-#: Query-profile metric labels the measures read.
 _HASHED_RELATION_SIZE = "Hashed relation size"
 _PYTHON_TIME = "Time to run Python workers"
 
@@ -432,12 +512,8 @@ def _metric(node: Mapping, label: str) -> float | None:
 
 
 def _fallbacks(tags: Sequence[str]) -> list[bool]:
-    """Per node of a plan (listed parent first): whether it is a Photon fallback.
-
-    A fallback runs outside Photon and computes: not a `_STRUCTURAL_TAGS` operator, nor a pandas
-    UDF, nor one of the row-based operators listed directly above a pandas UDF, which take its
-    output.
-    """
+    """Per node, listed parent first: computes outside Photon, apart from a pandas UDF and the
+    row-based operators directly above it, which take its output."""
     python = [_profile_name(t) == PYTHON for t in tags]
     result = [
         not _in_photon(t) and t not in _STRUCTURAL_TAGS and not p
@@ -457,8 +533,7 @@ def parse_query_profile(query_id: str, response: Mapping) -> QueryPlan:
     Every plan of the query (one per Spark execution) counts. Scans name their table
     (`SCAN_IDENTIFIER`) and columns (`OUTPUT`); a shuffle's partitioning is its
     `PARTITIONING_TYPE` and `SHUFFLE_ATTRIBUTES`; a reused exchange is identified by its output.
-    The operators carry their rows (`rows_num`), a broadcast join its build side's size, a pandas
-    UDF its Python time, and whether they fell out of Photon.
+    Operators carry their metrics for `measures`.
     """
     state = response.get("plans_state")
     if state not in PROFILE_STATES:
@@ -518,7 +593,7 @@ def parse_query_profile(query_id: str, response: Mapping) -> QueryPlan:
 
 def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
     """Counts of one query's operators: `COUNT_FACTS`, the channel scans by width and `op.*`,
-    and its `MEASURES` (`measures`).
+    plus its `measures`.
 
     `channel_full_scans` (reading `VALUE_COLUMN`) and `channel_narrow_scans` are only present
     when every channel scan's columns are known.
@@ -548,12 +623,8 @@ def _total(values) -> float | None:
 
 
 def measures(plan: QueryPlan, channel_table: str) -> dict[str, float]:
-    """One query's `MEASURES` from its operators' metrics; empty if they carry none.
-
-    A measure whose operators lack the metric is missing, not zero. Fallbacks count in the Spark
-    executions that read the channel data, not in others of the query (e.g. a write's read of the
-    Delta log), also by operator as `op.fallback.<name>`.
-    """
+    """One query's `MEASURES`, missing where a metric is; fallbacks only in the executions that
+    read the channel data, also as `op.fallback.<name>`."""
     if not plan.measured:
         return {}
     ops = plan.operators
@@ -697,12 +768,8 @@ def check_pair(
     plan_map: Mapping[str, float] | None,
     pair_map: Mapping[str, float] | None,
 ) -> list[str]:
-    """The broken invariants between a pushdown scenario's `plan` map and its pair's, as messages.
-
-    Each invariant is a key and a comparison: e.g. `("solve.sum.container_shuffle_rows", "<=")`
-    holds if the pushdown scenario's value is at most its pair's. Incomplete plan facts or a
-    missing key make it unverifiable, as in `check`.
-    """
+    """The broken `(key, comparison)` invariants of a pushdown scenario's `plan` map against its
+    pair's, as messages; unverifiable ones too, as in `check`."""
     broken = []
     for key, op in invariants:
         missing = []

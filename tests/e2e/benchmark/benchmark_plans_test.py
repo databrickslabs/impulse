@@ -467,6 +467,86 @@ def test_check_pair():
     assert "its plan facts incomplete" in message and "its pair's plan facts incomplete" in message
 
 
+_DETAIL_TEXT = """== Physical Plan ==
+*(1) Project [a#1]
++- FlatMapGroupsInPandas [a#1], f(a#1)#2, [a#1]
+   +- Exchange hashpartitioning(container_id#1L, 99), REPARTITION_BY_NUM
+      +- BroadcastHashJoin [channel_id#2L], [channel_id#5L], Inner, BuildRight
+         :- Exchange hashpartitioning(container_id#1L, channel_id#2L, _pd_chunk#3L, 200)
+         :  +- FileScan parquet cat.sch.channels[container_id#1L,value#3] Batched
+         +- Exchange SinglePartition, EXECUTOR_BROADCAST
+            +- LocalTableScan [channel_id#5L]
+"""
+
+
+def _graph_node(node_id, name, **metrics):
+    return {
+        "nodeId": node_id,
+        "nodeName": name,
+        "metrics": [{"name": k.replace("_", " "), "value": v} for k, v in metrics.items()],
+    }
+
+
+# The shape of a Spark UI SQL execution with `details=true`: the plan text and the SQL graph's
+# nodes, in the text's order by node id.
+_DETAIL = {
+    "planDescription": _DETAIL_TEXT,
+    "nodes": [
+        _graph_node(0, "Project"),
+        _graph_node(
+            1,
+            "FlatMapGroupsInPandas",
+            time_to_run_Python_workers="total (min, med, max (stageId: taskId))\n1.5 m (0 ms)",
+        ),
+        _graph_node(2, "Exchange", shuffle_records_written="1,234"),
+        _graph_node(3, "BroadcastHashJoin", number_of_output_rows="5,000,000"),
+        _graph_node(4, "Exchange", shuffle_records_written="5,000,000"),
+        _graph_node(5, "Scan parquet cat.sch.channels", number_of_output_rows="6,000,000"),
+        _graph_node(6, "Exchange", data_size="1.5 KiB"),
+        _graph_node(7, "LocalTableScan", number_of_output_rows="3"),
+    ],
+}
+
+
+def test_measures_of_a_spark_ui_execution():
+    plan = bp.parse_spark_detail("1", json.loads(json.dumps(_DETAIL)))
+    assert plan.measured and plan.complete
+    facts = bp.facts(plan, _CHANNELS)
+    assert facts["channel_scan_rows"] == 6_000_000
+    assert facts["chunk_shuffle_rows"] == 5_000_000
+    assert facts["container_shuffle_rows"] == 1234
+    assert facts["udf_time_s"] == 90
+    assert facts["broadcast_bytes"] == 1536
+    # No Photon on the job cluster.
+    assert "photon_fallbacks" not in facts
+
+
+def test_spark_ui_metrics_need_matching_operators():
+    detail = json.loads(json.dumps(_DETAIL))
+    detail["nodes"] = [n for n in detail["nodes"] if n["nodeId"] != 6]
+    plan = bp.parse_spark_detail("1", detail)
+    assert not plan.measured and not set(bp.MEASURES) & set(bp.facts(plan, _CHANNELS))
+    # The plan facts stay.
+    assert bp.facts(plan, _CHANNELS)["chunk_shuffles"] == 1
+
+
+@pytest.mark.parametrize(
+    "value, amount",
+    [
+        ("1,234", 1234),
+        ("1.5 KiB", 1536),
+        (
+            "total (min, med, max (stageId: taskId))\n2.0 s (0 ms, 1 s, 1 s (stage 1.0: task 2))",
+            2000,
+        ),
+        ("disabled", None),
+        (None, None),
+    ],
+)
+def test_spark_ui_metric_values(value, amount):
+    assert bp._amount(value) == amount
+
+
 @pytest.mark.parametrize(
     "state, complete, final",
     [

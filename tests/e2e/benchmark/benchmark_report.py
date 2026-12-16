@@ -180,15 +180,14 @@ _PLAN_INVARIANTS = {
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
 }
-# Scenarios solved without the pandas UDF: on serverless, their solves stay in Photon.
+# Scenarios solved without the pandas UDF; on serverless they stay in Photon.
 _NATIVE = [
     s
     for s, i in _PLAN_INVARIANTS.items()
     if PlanInvariant("solve.max.python_udf_ops", "==", 0) in i
 ]
 _IN_PHOTON = PlanInvariant("solve.max.photon_fallbacks", "==", 0)
-# By compute; both computes' plans show the same facts for these scenarios, and serverless tells
-# which operators ran in Photon.
+# By compute; only serverless tells which operators ran in Photon.
 PLAN_INVARIANTS = {
     "cluster": _PLAN_INVARIANTS,
     "serverless": {
@@ -206,8 +205,7 @@ def broken_invariants(scenario, compute, plan):
 
 
 def broken_pair_invariants(plan, pair_plan):
-    """The messages of the broken or unverifiable `PAIR_INVARIANTS` of a pushdown scenario's
-    `plan` map against its pair's."""
+    """The broken `PAIR_INVARIANTS` of a pushdown scenario's `plan` map against its pair's."""
     return check_pair(PAIR_INVARIANTS, plan, pair_plan)
 
 
@@ -215,11 +213,10 @@ def broken_pair_invariants(plan, pair_plan):
 # warning. Turn a compute off while its plan facts are being worked out (e.g. a new runtime).
 PLAN_INVARIANTS_GATED = {"cluster": True, "serverless": True}
 
-# Bounds of a pushdown scenario's `plan` keys by its pair's (`benchmark_plans.check_pair`): with
-# pushdown, no more rows reach the container repartition, the pandas UDF's input, than without.
+# A pushdown scenario's `plan` keys bounded by its pair's: no more rows into the container
+# repartition than without pushdown.
 PAIR_INVARIANTS = [("solve.sum.container_shuffle_rows", "<=")]
-# Whether a broken or unverifiable pair invariant fails the gate, by compute; otherwise it's a
-# warning.
+# Whether a broken pair invariant fails the gate, by compute; else a warning.
 PAIR_INVARIANTS_GATED = {"cluster": False, "serverless": False}
 
 # Report config of a scenario, by compute, merged per section after the compute's overrides and
