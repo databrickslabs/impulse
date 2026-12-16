@@ -5,9 +5,9 @@ Runs the same reports through ``Report.run()`` on the integer-keyed
 ``spark_catalog.silver`` tables and on ``spark_catalog.silver_string_ids``, the same
 data with ``channel_id`` cast to string (see ``setup_string_channel_id_db``). A full
 report (event, histograms, statistics and a calculated channel) must give the same gold
-rows on both. The string-keyed calculated-channel tables must carry the id as a string,
-be recognised as unchanged by an incremental re-run, and refuse to mix with
-integer-keyed calculated-channel tables.
+rows on both. The string-keyed calculated-channel tables must carry the id as a string
+and be recognised as unchanged by an incremental re-run. An incremental run must refuse
+to mix them with integer-keyed calculated-channel tables, while a full run rewrites those.
 """
 
 from unittest.mock import create_autospec
@@ -198,7 +198,7 @@ def test_string_ids_are_unchanged_on_incremental_rerun(spark, setup_string_chann
 _MIXED_ID_TYPES = "stores channel_id as \\w+, but the silver channel_id of this report is string"
 
 
-def test_string_ids_into_integer_id_tables_raise_before_the_solve(
+def test_incremental_string_ids_into_integer_id_tables_raise_before_the_solve(
     spark, setup_string_channel_id_db, monkeypatch
 ):
     int_report = _report(spark, _INT_SILVER, prefix="shared")
@@ -209,10 +209,26 @@ def test_string_ids_into_integer_id_tables_raise_before_the_solve(
         raise AssertionError("the report was solved before the channel_id check")
 
     monkeypatch.setattr(Report, "_solve_expressions_batched", _solve)
-    str_report = _report(spark, _STRING_SILVER, prefix="shared")
+    str_report = _report(spark, _STRING_SILVER, prefix="shared", incremental=True)
     _add_speed_kmh(str_report)
     with pytest.raises(ValueError, match=_MIXED_ID_TYPES):
         str_report.run()
+
+
+def test_full_run_rewrites_integer_id_tables_with_string_ids(spark, setup_string_channel_id_db):
+    int_report = _report(spark, _INT_SILVER, prefix="shared")
+    _add_speed_kmh(int_report)
+    int_report.run()
+
+    # A full run overwrites the calculated-channel tables together with their schema.
+    str_report = _report(spark, _STRING_SILVER, prefix="shared")
+    str_ch = _add_speed_kmh(str_report)
+    str_report.run()
+
+    for table in _gold_tables("shared"):
+        df = spark.read.table(table)
+        assert df.schema["channel_id"].dataType == T.StringType(), table
+        assert _rows(df, ["channel_id"]) == {(str_ch.get_id(),)}, table
 
 
 def test_string_ids_into_integer_fact_without_dimension_raise(spark, setup_string_channel_id_db):

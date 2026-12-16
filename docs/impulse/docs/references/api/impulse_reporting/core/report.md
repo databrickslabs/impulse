@@ -381,11 +381,12 @@ naming the stuck containers, and stops (partial completion) rather than hanging.
 
 **Raises**:
 
-- `ValueError`: If an existing calculated-channel table of this ``table_prefix`` holds another
-``channel_id`` type than the silver ``channel_id`` (string ids into tables with
-integer ids, or the other way round; integer and long count as the same type).
-Raised before anything is computed. Use another ``table_prefix``, or drop those
-tables first.
+- `ValueError`: On an incremental run, if an existing calculated-channel table of this
+``table_prefix`` holds another ``channel_id`` type than the silver ``channel_id``
+(string ids into tables with integer ids, or the other way round; integer and
+long count as the same type). Raised before container detection and the solve.
+A full run rewrites those tables instead; alternatively use another
+``table_prefix``, or drop those tables first.
 
 #### determine\_report
 

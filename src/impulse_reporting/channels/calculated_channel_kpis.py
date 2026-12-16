@@ -42,14 +42,14 @@ class KpiColumns:
     weighted_value: Column
 
     @classmethod
-    def from_fact(cls, config: SolverConfig) -> "KpiColumns":
+    def from_fact(cls, config: SolverConfig = SolverConfig()) -> "KpiColumns":
         """Build the shared expressions from the internal column names in ``config``.
 
         Parameters
         ----------
-        config : SolverConfig
+        config : SolverConfig, optional
             Solver config providing the internal ``tstart`` / ``tend`` / ``value``
-            column names of the fact rows.
+            column names of the fact rows. Defaults to ``SolverConfig()``.
 
         Returns
         -------
@@ -101,15 +101,16 @@ KPI_BUILDERS: dict[str, Callable[[KpiColumns], Column]] = {
 DEFAULT_KPIS: list[str] = ["duration", "min", "max", "mean"]
 
 
-def build_kpi_columns(names: list[str], config: SolverConfig) -> list[Column]:
+def build_kpi_columns(names: list[str], config: SolverConfig = SolverConfig()) -> list[Column]:
     """Return the aggregation columns for ``names`` in the given order.
 
     Parameters
     ----------
     names : list of str
         KPI names to compute; each must be a key of :data:`KPI_BUILDERS`.
-    config : SolverConfig
-        Solver config providing the internal column names of the fact rows.
+    config : SolverConfig, optional
+        Solver config providing the internal column names of the fact rows. Defaults to
+        ``SolverConfig()``.
 
     Returns
     -------

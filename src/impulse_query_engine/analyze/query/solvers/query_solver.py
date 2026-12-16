@@ -146,15 +146,17 @@ class QuerySolver(ABC):
         appended by :meth:`solve_calculated_channels` after the UDF runs, so it
         never crosses the Arrow boundary.
 
-        The ``container_id``, ``channel_id``, ``tstart``, and ``tend`` field types
-        are derived from *channels* (the column-mapped channels DataFrame) so they
-        match the physical source types.
+        The ``container_id``, ``tstart``, and ``tend`` field types are derived from
+        *channels* (the column-mapped channels DataFrame) so they match the physical
+        source types.  ``channel_id`` is carried as ``long`` (the integer
+        :attr:`CalculatedChannel.channel_id`) and cast to the silver ``channel_id`` type
+        after the UDF, like the native path does.
 
         Parameters
         ----------
         channels : pyspark.sql.DataFrame
-            The column-mapped channels DataFrame whose ``container_id`` /
-            ``channel_id`` / ``tstart`` / ``tend`` column types are authoritative.
+            The column-mapped channels DataFrame whose ``container_id`` / ``tstart`` /
+            ``tend`` column types are authoritative.
 
         Returns
         -------
@@ -167,10 +169,7 @@ class QuerySolver(ABC):
                     self.config.container_id_col,
                     channels.schema[self.config.container_id_col].dataType,
                 ),
-                T.StructField(
-                    self.config.channel_id_col,
-                    channels.schema[self.config.channel_id_col].dataType,
-                ),
+                T.StructField(self.config.channel_id_col, T.LongType()),
                 T.StructField(
                     self.config.tstart_col,
                     channels.schema[self.config.tstart_col].dataType,
@@ -186,9 +185,9 @@ class QuerySolver(ABC):
     def channel_id_type(self, spark, query) -> T.DataType:
         """Return the type of the silver ``channels.channel_id`` column after column mapping.
 
-        Calculated channels write their ids in this type (see
-        :meth:`CalculatedChannel.set_channel_id_type`). Only the table schema is read,
-        so no Spark job runs.
+        Calculated channels write their ids in this type: the output ``channel_id`` column
+        of :meth:`solve_calculated_channels` is cast to it, and the reporting layer stores
+        its ids in it. Only the table schema is read, so no Spark job runs.
 
         Parameters
         ----------
@@ -201,11 +200,23 @@ class QuerySolver(ABC):
         -------
         pyspark.sql.types.DataType
             Type of the column-mapped ``channel_id`` column.
+
+        Raises
+        ------
+        ValueError
+            If the column is not an integer, long or string column, the types calculated
+            channels support.
         """
         channels = self._apply_column_mapping(
             query.db.channels(spark), self.config.channels.column_name_mapping
         )
-        return channels.schema[self.config.channel_id_col].dataType
+        dtype = channels.schema[self.config.channel_id_col].dataType
+        if not isinstance(dtype, T.IntegerType | T.LongType | T.StringType):
+            raise ValueError(
+                "Calculated channels support integer, long or string channel_id columns; "
+                f"{dtype.simpleString()} channel_id columns are not implemented yet."
+            )
+        return dtype
 
     def _empty_channel_match_df(self, spark, db: MeasurementDB) -> DataFrame:
         """Return an empty ``(container_id, channel_id, selector_ids)`` DataFrame.

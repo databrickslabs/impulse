@@ -4,9 +4,9 @@ import warnings
 import zlib
 from typing import Any
 from databricks.sdk import WorkspaceClient
+import pyspark.sql.types as T
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import DataType, StringType, StructType
 
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
@@ -136,7 +136,7 @@ class Report:
         self._is_incremental = None
         self._changed_channel_ids = {}
         # Silver channel_id type, read once when the first calculated channel is added.
-        self._silver_channel_id_type: DataType | None = None
+        self._silver_channel_id_type: T.DataType | None = None
 
         if config:
             self.config = Report.load_config_from_dict(config)
@@ -518,7 +518,7 @@ class Report:
         channel.set_report_id(self.report_id)
         self.calculated_channels.append(channel)
 
-    def _resolve_silver_channel_id_type(self) -> DataType:
+    def _resolve_silver_channel_id_type(self) -> T.DataType:
         """Return the silver ``channel_id`` type, reading the channels schema once."""
         if self._silver_channel_id_type is None:
             self._silver_channel_id_type = self.solver.channel_id_type(self.spark, self.query)
@@ -541,8 +541,9 @@ class Report:
         Integer and long silver ids are stored as ``long``, string ids as ``string``. A table
         of the other kind can't take this report's ids: an incremental MERGE would cast them
         into it, no stored id would match ``get_id()`` again, and every channel would be
-        recomputed on every run. The check reads table schemas only and runs before anything
-        is computed.
+        recomputed on every run. Only incremental runs are checked: a full run overwrites
+        these tables together with their schema. The check reads table schemas only and runs
+        before container detection and the solve.
 
         Raises
         ------
@@ -564,13 +565,13 @@ class Report:
                 if not self.spark.catalog.tableExists(uri):
                     continue
                 stored = self.spark.read.table(uri).schema[channel_id_col].dataType
-                if isinstance(stored, StringType) != isinstance(silver_type, StringType):
+                if isinstance(stored, T.StringType) != isinstance(silver_type, T.StringType):
                     raise ValueError(
                         f"{uri} stores channel_id as {stored.simpleString()}, but the silver "
                         f"channel_id of this report is {silver_type.simpleString()}. The "
                         "calculated-channel tables of a table_prefix hold one channel_id type: "
-                        "write this report to another table_prefix, or drop its "
-                        "calculated-channel tables."
+                        "run the report as a full run to rewrite them, write it to another "
+                        "table_prefix, or drop its calculated-channel tables."
                     )
 
     def _validate_unique_calculated_channels(self):
@@ -939,7 +940,7 @@ class Report:
     def _transform_for_persistence(
         self,
         df: DataFrame,
-        schema: StructType,
+        schema: T.StructType,
         transformer: "ReportEntityTransformer",
     ) -> DataFrame:
         """
@@ -1115,11 +1116,12 @@ class Report:
         Raises
         ------
         ValueError
-            If an existing calculated-channel table of this ``table_prefix`` holds another
-            ``channel_id`` type than the silver ``channel_id`` (string ids into tables with
-            integer ids, or the other way round; integer and long count as the same type).
-            Raised before anything is computed. Use another ``table_prefix``, or drop those
-            tables first.
+            On an incremental run, if an existing calculated-channel table of this
+            ``table_prefix`` holds another ``channel_id`` type than the silver ``channel_id``
+            (string ids into tables with integer ids, or the other way round; integer and
+            long count as the same type). Raised before container detection and the solve.
+            A full run rewrites those tables instead; alternatively use another
+            ``table_prefix``, or drop those tables first.
 
         Notes
         -----
@@ -1191,10 +1193,8 @@ class Report:
         # Validate that any scoped full-recalculation names match registered entities
         self._validate_full_recalculation_scope()
 
-        # Validate the calculated channels: unique identities, and gold tables that can
-        # take their channel ids
+        # Validate that calculated channels have unique identities
         self._validate_unique_calculated_channels()
-        self._validate_calculated_channel_id_type()
 
         # Pin one consistent Delta snapshot of every configured silver input for
         # the whole run so mid-run table changes cannot leak across lazy stages
@@ -1228,6 +1228,9 @@ class Report:
         # defaults False (full mode without a cap / sinkless).
         self._has_processed_containers = False
         if self._is_incremental:
+            # A full run rewrites the calculated-channel tables with their schema, so only an
+            # incremental run can write ids of the wrong type into them.
+            self._validate_calculated_channel_id_type()
             pre_filtered_containers_df = self._detect_upserted_containers()
             # Cap containers per run: committed containers get a fresh
             # measurement_dimension timestamp and drop out of the next run's detection,

@@ -389,6 +389,28 @@ def _resampled_rpm(q):
     return [CalculatedChannel(rpm.resample(RATE), {"channel_name": "rpm"})]
 
 
+@pytest.mark.parametrize(
+    "channel_id_type, expected",
+    [("int", T.IntegerType()), ("long", T.LongType()), ("string", T.StringType())],
+)
+def test_channel_id_type_is_the_silver_type(
+    spark, setup_key_value_store_db, mock_workspace_client, channel_id_type, expected
+):
+    db = _kvs_db_with_channel_id(spark, mock_workspace_client, channel_id_type)
+    solver = DefaultSolver(spark, config=_kvs_config())
+    assert solver.channel_id_type(spark, db.query) == expected
+
+
+@pytest.mark.parametrize("channel_id_type", ["short", "double", "decimal(10,0)"])
+def test_channel_id_type_rejects_unsupported_types(
+    spark, setup_key_value_store_db, mock_workspace_client, channel_id_type
+):
+    db = _kvs_db_with_channel_id(spark, mock_workspace_client, channel_id_type)
+    solver = DefaultSolver(spark, config=_kvs_config())
+    with pytest.raises(ValueError, match="not implemented yet"):
+        solver.channel_id_type(spark, db.query)
+
+
 @pytest.mark.parametrize("channel_id_type", ["short", "double"])
 @pytest.mark.parametrize("enable_pushdown", [False, True])
 def test_unsupported_channel_id_type_raises_before_prelude(
@@ -414,13 +436,20 @@ def test_string_channel_id_matches_long_source(
     spark, setup_key_value_store_db, mock_workspace_client, udf_calls
 ):
     """String silver ids give the long-source rows, with the id as a string, on both paths."""
+    selected = []
+
+    def channels(q):
+        selected.extend(_resampled_rpm(q))
+        return selected[-1:]
+
     string_db = _kvs_db_with_channel_id(spark, mock_workspace_client, "string")
-    string_rows, native = _solve_both(
-        spark, string_db, _resampled_rpm, udf_calls, config=_kvs_config()
-    )
-    # Pushdown off ran the pandas UDF, pushdown on solved natively; both agree.
+    string_rows, native = _solve_both(spark, string_db, channels, udf_calls, config=_kvs_config())
+    # Pushdown off ran the pandas UDF, pushdown on solved natively; both agree, schema included.
     assert udf_calls == [1, 0]
     assert native.schema["channel_id"].dataType == T.StringType()
+    # Only the output column takes the silver type; the caller's channels keep their int ids.
+    assert len(selected) == 2
+    assert all(type(cc.channel_id) is int for cc in selected)
 
     long_db = _kvs_db_with_channel_id(spark, mock_workspace_client)
     long_rows = _rows(_solve(spark, long_db, _resampled_rpm, False, config=_kvs_config()))

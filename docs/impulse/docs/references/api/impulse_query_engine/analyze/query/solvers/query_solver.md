@@ -55,14 +55,19 @@ def channel_id_type(spark, query) -> T.DataType
 
 Return the type of the silver ``channels.channel_id`` column after column mapping.
 
-Calculated channels write their ids in this type (see
-:meth:`CalculatedChannel.set_channel_id_type`). Only the table schema is read,
-so no Spark job runs.
+Calculated channels write their ids in this type: the output ``channel_id`` column
+of :meth:`solve_calculated_channels` is cast to it, and the reporting layer stores
+its ids in it. Only the table schema is read, so no Spark job runs.
 
 **Arguments**:
 
 - `spark` (`SparkSession`): Spark session used to read the channels table.
 - `query` (`QueryBuilder`): Query whose measurement DB provides the channels table.
+
+**Raises**:
+
+- `ValueError`: If the column is not an integer, long or string column, the types calculated
+channels support.
 
 **Returns**:
 

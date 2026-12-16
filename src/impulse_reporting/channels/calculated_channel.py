@@ -110,6 +110,8 @@ class CalculatedChannel:
         # canonical identity encoding, so fact.channel_id == get_id() ==
         # dimension.channel_id with a single source of truth.
         self.expression = QeCalculatedChannel(expr, self.identity)
+        # Type in which get_id() returns the id; set by Report.add_calculated_channel.
+        self._channel_id_type: T.DataType = T.LongType()
 
     def canonical_identity(self) -> str:
         """Public, order-independent identity key.
@@ -130,29 +132,37 @@ class CalculatedChannel:
         self.report_id = report_id
 
     def set_channel_id_type(self, dtype: T.DataType) -> None:
-        """Write the channel id in the type of the silver ``channel_id`` column.
+        """Set the type of the silver ``channel_id`` column that :meth:`get_id` follows.
 
-        Called by :meth:`Report.add_calculated_channel`; delegates to the wrapped
-        query-engine channel, see ``CalculatedChannel.set_channel_id_type`` there.
+        Called by :meth:`Report.add_calculated_channel` with the type read (and
+        validated) by ``QuerySolver.channel_id_type``. The solver casts the solved
+        ``channel_id`` column to the same type, so :meth:`get_id` matches the fact rows,
+        and the gold tables are looked up and written with ids of this type.
 
         Parameters
         ----------
         dtype : pyspark.sql.types.DataType
-            Type of the silver ``channel_id`` column.
-
-        Raises
-        ------
-        ValueError
-            If ``dtype`` is not ``IntegerType``, ``LongType`` or ``StringType``.
+            Type of the silver ``channel_id`` column: ``IntegerType``, ``LongType`` or
+            ``StringType``.
         """
-        self.expression.set_channel_id_type(dtype)
+        self._channel_id_type = dtype
+
+    @property
+    def channel_id_type(self) -> T.DataType:
+        """Type of the silver ``channel_id`` column that :meth:`get_id` follows."""
+        return self._channel_id_type
 
     def get_id(self) -> int | str:
         """Return the deterministic entity id (also the fact/dimension ``channel_id``).
 
-        An ``int``, or the same number as a ``str`` for string silver channel ids.
+        The id takes the silver ``channel_id`` type once the channel is added to a
+        report (:meth:`Report.add_calculated_channel`): the integer
+        ``CalculatedChannel.channel_id`` of the wrapped query-engine channel, or the same
+        number as a ``str`` for string silver channel ids. Before that, it is the
+        integer.
         """
-        return self.expression.channel_id
+        channel_id = self.expression.channel_id
+        return str(channel_id) if isinstance(self._channel_id_type, T.StringType) else channel_id
 
     def get_expression(self) -> TimeSeriesExpression:
         """
@@ -202,7 +212,7 @@ class CalculatedChannel:
         channels: list[CalculatedChannel],
         *,
         solved_df: DataFrame = None,
-        solver_config: SolverConfig,
+        solver_config: SolverConfig = SolverConfig(),
     ) -> DataFrame | None:
         """Shape the already-solved narrow rows into this type's fact rows.
 
@@ -223,8 +233,9 @@ class CalculatedChannel:
         solved_df : DataFrame, optional
             Narrow batched solve output (``container_id, channel_id, tstart, tend,
             value, identity``). ``None`` (no channels solved) returns ``None``.
-        solver_config : SolverConfig
-            Solver config providing the internal ``channel_id`` column name.
+        solver_config : SolverConfig, optional
+            Solver config providing the internal ``channel_id`` column name. Defaults to
+            ``SolverConfig()``.
 
         Returns
         -------
@@ -250,7 +261,7 @@ class CalculatedChannel:
         (all channels of a report share it, see :meth:`set_channel_id_type`).
         """
         rows = [channel.as_spark_row() for channel in channels]
-        channel_id_type = channels[0].expression.channel_id_type if channels else T.LongType()
+        channel_id_type = channels[0].channel_id_type if channels else T.LongType()
         schema = calculated_channel_dimension_schema(channel_id_type)
         return spark.createDataFrame(rows, schema=schema)
 
@@ -261,7 +272,7 @@ class CalculatedChannel:
         channels: list[CalculatedChannel],
         fact_df: DataFrame | None,
         *,
-        solver_config: SolverConfig,
+        solver_config: SolverConfig = SolverConfig(),
         attribute_columns: list[str] | None = None,
         kpis: list[str] | None = None,
     ) -> DataFrame | None:
@@ -291,8 +302,9 @@ class CalculatedChannel:
         fact_df : DataFrame or None
             Narrow fact DataFrame (output of :meth:`determine_calculated_channels`).
             ``None`` returns ``None``.
-        solver_config : SolverConfig
-            Solver config providing the internal column names of the fact rows.
+        solver_config : SolverConfig, optional
+            Solver config providing the internal column names of the fact rows. Defaults
+            to ``SolverConfig()``.
         attribute_columns : list of str, optional
             Attribute keys to surface as columns.  Default/empty → no attribute
             columns.  A key no channel defines yields an all-null column.
