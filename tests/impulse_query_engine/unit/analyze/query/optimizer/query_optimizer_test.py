@@ -212,9 +212,9 @@ class TestDiscovery:
         )
         # Only the event's own selector is reached outside the where nodes, and the
         # walk agrees with get_selectors().
-        assert [s.selector_id for s in leaves] == [spd.selector_id]
-        walked = [s.selector_id for s in leaves]
-        walked += [s.selector_id for _, p in found for s in p.consumed]
+        leaf_ids = [s.selector_id for s in leaves]
+        assert leaf_ids == [spd.selector_id]
+        walked = leaf_ids + [s.selector_id for _, p in found for s in p.consumed]
         assert sorted(walked) == sorted(s.selector_id for s in stats.get_selectors())
 
     def test_inside_histogram_and_sequence_of_events(self, rpm, spd):
@@ -254,7 +254,7 @@ class _MatchesAnyNode(ResamplePushdownRule):
         return True
 
 
-class _MatchesWhere(ResamplePushdownRule):
+class _MatchesWhere(_MatchesAnyNode):
     """Claims every ``where`` node, consuming all selectors below it."""
 
     name = "any_where"
@@ -264,9 +264,6 @@ class _MatchesWhere(ResamplePushdownRule):
             return None
         selectors = node.get_selectors()
         return Pushdown(rule=self, selector=selectors[0], params=(), consumed=tuple(selectors))
-
-    def supports(self, pushdown, context):
-        return True
 
 
 class TestOnlyOperationsArePushedDown:

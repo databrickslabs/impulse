@@ -66,9 +66,7 @@ class StatsAggregator(Aggregation):
         ----------
         input_expressions : list of TimeSeriesExpression
             List of TimeSeriesExpression instances to compute statistics on.
-            When evaluated, each expression will yield a SampleSeries. With an
-            ``event_expression``, they are stored wrapped as
-            ``input.where(event_expression)``.
+            When evaluated, each expression will yield a SampleSeries.
         statistics : list of str, optional
             List of statistic types to compute (e.g., ['min', 'max', 'mean', 'median']).
             Supported numeric statistics: 'min', 'max', 'mean', 'median'.
@@ -311,13 +309,11 @@ class StatsAggregator(Aggregation):
               empty when no cross-channel statistics are configured
         """
         if self.event_expression is None:
-            sample_series_list: list[SampleSeries] = [
-                expr.build(cache) for expr in self.input_expressions
-            ]
+            sample_series_filtered = [expr.build(cache) for expr in self.input_expressions]
             # Create a single interval covering the entire series
             # Find min start and max end across all series
-            start_times = [series.start_time() for series in sample_series_list if len(series) > 0]
-            end_times = [series.end_time() for series in sample_series_list if len(series) > 0]
+            start_times = [s.start_time() for s in sample_series_filtered if len(s) > 0]
+            end_times = [s.end_time() for s in sample_series_filtered if len(s) > 0]
 
             if start_times and end_times:
                 min_start = min(t for t in start_times if not np.isnan(t))
@@ -326,8 +322,6 @@ class StatsAggregator(Aggregation):
             else:
                 # All series are empty
                 intervals = Intervals.empty()
-
-            sample_series_filtered = sample_series_list
 
         else:
             intervals = self.event_expression.build(cache)

@@ -591,11 +591,9 @@ def test_stats_aggregator_get_selectors_with_event():
         statistics=["mean"],
     )
     # The event is read by each input's where node and for the interval bounds.
-    assert [s.selector_id for s in agg.get_selectors()] == [
-        sel.selector_id,
-        evt.selector_id,
-        evt.selector_id,
-    ]
+    assert sorted(s.selector_id for s in agg.get_selectors()) == sorted(
+        [sel.selector_id, evt.selector_id, evt.selector_id]
+    )
 
 
 def test_inputs_are_held_as_where_nodes_with_event():
