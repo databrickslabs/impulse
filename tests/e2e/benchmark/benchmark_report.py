@@ -774,7 +774,7 @@ def build_limits_report(
     With `aliases` (as returned by `signal_aliases`), the signals are selected by alias and
     compared in their target units. `mapped` limits compare `signal * MAP_SCALE + MAP_OFFSET`
     with the mapped thresholds, also solved without the UDF with pushdown. `gated` limits only
-    hold while the vehicle moves (`signal.where(Vhcl.v > GATE_SPEED)`), solved in the sync pass
+    hold while the vehicle moves (`signal.where(Vhcl.v > 1.0)`, `GATE`), solved in the sync pass
     without the UDF with pushdown.
     """
     query = report.get_db().query

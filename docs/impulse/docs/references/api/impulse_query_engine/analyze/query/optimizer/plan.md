@@ -208,6 +208,23 @@ Variant ids a matched channel ships, given its ``selector_ids`` array.
 A channel ships only its raw data (``[0]``) unless every one of its
 selectors is pushed down; then it ships the derived variants instead.
 
+#### variants\_frame
+
+```python
+def variants_frame(channels: DataFrame,
+                   container_col: str,
+                   channel_col: str,
+                   factor: Column | None = None) -> DataFrame
+```
+
+The variants frame of `apply_pushdowns`, one row per matched channel.
+
+*channels* has the key columns and the channel's ``selector_ids``.  Each row holds the
+variants the channel ships (`channel_variants`), its unit-conversion *factor*
+(`FACTOR_COL`) if given and, with sync trees, what it feeds
+(`FEEDS_COL`).  Where a selector is not pushed down, a container's sync
+trees may be served from raw rows (`with_raw_fallback`).
+
 #### channel\_selector\_ids
 
 ```python

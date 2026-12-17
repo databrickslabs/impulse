@@ -202,11 +202,13 @@ class Result:
 
 @dataclass
 class Shipped:
-    """The pipeline of a solve: its plan, channel data, channel matches and finished rows."""
+    """The pipeline of a solve: its plan, channel data, channel matches, the rows the passes
+    ship and the finished rows."""
 
     plan: PushdownPlan
     rows: DataFrame
     channels: DataFrame
+    shipped: DataFrame
     finished: DataFrame
 
 
@@ -253,25 +255,13 @@ def ship(
         matches,
         "container_id long, channel_id long, selector_ids array<long>, conversion_factor double",
     )
-    columns = [
-        "container_id",
-        "channel_id",
-        plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL),
-    ]
-    if factors:
-        columns.append(F.col("conversion_factor").alias(FACTOR_COL))
-    layout = plan.sync_layout
-    if not layout.is_empty:
-        ids = PushdownPlan.channel_selector_ids(F.col("selector_ids"))
-        columns.append(layout.channel_feeds(ids).alias(FEEDS_COL))
-    variants = channels.select(*columns)
-    if not layout.is_empty:
-        variants = with_raw_fallback(variants, "container_id")
+    factor = F.col("conversion_factor") if factors else None
+    variants = plan.variants_frame(channels, "container_id", "channel_id", factor)
     shipped = apply_pushdowns(
         df, variants, plan, CONFIG, include_raw=bool(plan.raw_selector_ids), chunk_rows=chunk_rows
     )
     finished = finish_rows(shipped.repartition(3, "container_id"), plan, CONFIG)
-    return Shipped(plan, df, channels, finished)
+    return Shipped(plan, df, channels, shipped, finished)
 
 
 def selector_ids(exprs: list) -> dict[str, set[int]]:
@@ -301,8 +291,8 @@ def compare(
     Every container with samples of a matched channel is compared, as it reaches the solve.
     """
     shipped = ship(spark, data, exprs, time_type, chunk_rows, factors)
-    finished = shipped.finished.join(shipped.channels, ["container_id", "channel_id"]).toPandas()
-    raw = shipped.rows.join(shipped.channels, ["container_id", "channel_id"]).toPandas()
+    finished = _local(shipped.finished.join(shipped.channels, ["container_id", "channel_id"]))
+    raw = _local(shipped.rows.join(shipped.channels, ["container_id", "channel_id"]))
     pushed = {int(cid): rows for cid, rows in finished.groupby("container_id")}
     raws = {int(cid): rows for cid, rows in raw.groupby("container_id")}
     matched = selector_ids(exprs)
@@ -310,20 +300,31 @@ def compare(
         {cid for (cid, name), series in data.items() if matched.get(name) and series[0]}
     )
     mismatches = []
-    for i, expr in enumerate(exprs):
-        for cid in solved:
-            expected = expr.build(TimeSeriesCache(raws.get(cid, raw.iloc[0:0]), CONFIG.col_map))
-            rows_in = pushed.get(cid)
-            got = (
-                None
-                if rows_in is None
-                else expr.build(
-                    TimeSeriesCache(rows_in, CONFIG.col_map, pushed=shipped.plan.pushed_nodes)
-                )
-            )
+    for cid in solved:
+        # One cache per container for all expressions, as in the UDF.
+        reference = TimeSeriesCache(raws.get(cid, raw.iloc[0:0]).copy(), CONFIG.col_map)
+        rows_in = pushed.get(cid)
+        derived = (
+            None
+            if rows_in is None
+            else TimeSeriesCache(rows_in.copy(), CONFIG.col_map, pushed=shipped.plan.pushed_nodes)
+        )
+        for i, expr in enumerate(exprs):
+            expected = expr.build(reference)
+            got = None if derived is None else expr.build(derived)
             if got is None or not same(got, expected):
                 mismatches.append((i, cid, show(expected), show(got)))
     return Result(mismatches, shipped.plan, len(finished))
+
+
+def _local(df: DataFrame):
+    """*df* as pandas, with ``selector_ids`` as numpy arrays, as the UDF receives them."""
+    pdf = df.toPandas()
+    pdf["selector_ids"] = [
+        None if ids is None else np.asarray(list(ids), dtype=np.int64)
+        for ids in pdf["selector_ids"]
+    ]
+    return pdf
 
 
 def sweep(spark, time_type: T.DataType, chunk_rows: int, containers: int) -> list[tuple]:

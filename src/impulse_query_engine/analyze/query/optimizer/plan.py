@@ -8,7 +8,7 @@ from functools import cached_property
 from typing import Any
 
 import pyspark.sql.functions as F
-from pyspark.sql import Column
+from pyspark.sql import Column, DataFrame
 
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
@@ -17,8 +17,8 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 
 from .codecs import codec_for
 from .contract import Shape
-from .pushdown import RAW_VARIANT, Pushdown, PushdownRule
-from .sync import SyncLayout
+from .pushdown import FACTOR_COL, RAW_VARIANT, VARIANTS_COL, Pushdown, PushdownRule
+from .sync import FEEDS_COL, SyncLayout, with_raw_fallback
 
 
 @dataclass(frozen=True, eq=False)
@@ -322,6 +322,35 @@ class PushdownPlan:
         return F.when(F.coalesce(needs_raw, F.lit(True)), F.array(F.lit(RAW_VARIANT))).otherwise(
             derived
         )
+
+    def variants_frame(
+        self,
+        channels: DataFrame,
+        container_col: str,
+        channel_col: str,
+        factor: Column | None = None,
+    ) -> DataFrame:
+        """The variants frame of :func:`~.pipeline.apply_pushdowns`, one row per matched channel.
+
+        *channels* has the key columns and the channel's ``selector_ids``.  Each row holds the
+        variants the channel ships (:meth:`channel_variants`), its unit-conversion *factor*
+        (:data:`~.pushdown.FACTOR_COL`) if given and, with sync trees, what it feeds
+        (:data:`~.sync.FEEDS_COL`).  Where a selector is not pushed down, a container's sync
+        trees may be served from raw rows (:func:`~.sync.with_raw_fallback`).
+        """
+        columns = [
+            container_col,
+            channel_col,
+            self.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL),
+            *([] if factor is None else [factor.alias(FACTOR_COL)]),
+        ]
+        layout = self.sync_layout
+        if layout.is_empty:
+            return channels.select(*columns)
+        ids = PushdownPlan.channel_selector_ids(F.col("selector_ids"))
+        variants = channels.select(*columns, layout.channel_feeds(ids).alias(FEEDS_COL))
+        # Only a selector that is not pushed down makes a channel ship its raw rows.
+        return with_raw_fallback(variants, container_col) if self.raw_selector_ids else variants
 
     @staticmethod
     def channel_selector_ids(selector_ids: Column | str) -> Column:

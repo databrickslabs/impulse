@@ -22,8 +22,9 @@ Per solve, for the channels feeding the trees (`FEEDS_COL`):
    tree's fold holds; the fold steps are evaluated in higher-order functions, so the generated
    code stays small.
 5. **Shipping.** The links above a tree run as row-local steps on the emitted rows, built once
-   per template.  Rows ship on the channel of the first input present in the container; each
-   channel feeding a tree ships a presence row.
+   per template; a pass head with a ``CHUNK`` phase (a comparison's pieces) then runs its hooks
+   on each slice's rows.  Rows ship on the channel of the first input present in the container;
+   each channel feeding a tree ships a presence row.
 
 Comparisons follow numpy (NaN compares false, Spark would order it above numbers), ``min`` and
 ``max`` follow Python's builtins (the first operand wins on NaN), and null times read as NaN, as

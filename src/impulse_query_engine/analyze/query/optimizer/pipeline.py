@@ -161,7 +161,7 @@ def apply_pushdowns(
         per sample.
     variants : pyspark.sql.DataFrame
         ``(container_id, channel_id, VARIANTS_COL)``: the variant ids each matched
-        channel ships, one row per channel (see :meth:`PushdownPlan.channel_variants`).
+        channel ships, one row per channel, as :meth:`PushdownPlan.variants_frame` builds it.
         Channels without a row are dropped.  An optional :data:`FACTOR_COL` holds the
         channel's unit-conversion factor, for links that convert
         (:attr:`~.pushdown.Pushdown.converts`).  If the plan has sync trees
@@ -541,27 +541,17 @@ class SeriesPipeline:
             self.rule_runs[rule.name] = names
 
     def _context(
-        self,
-        rule: PushdownRule,
-        variants: Mapping[int, Pushdown],
-        has_factor: bool,
-        chunk_local: bool = False,
+        self, rule: PushdownRule, variants: Mapping[int, Pushdown], has_factor: bool
     ) -> SeriesContext:
-        """The context of *rule*'s hooks computing *variants*' pushdowns.
-
-        *variants* are keyed by what :data:`VARIANT_COL` holds: the producers by group
-        id in the pass, the staged variants chunk by chunk.
-        """
+        """The context of *rule*'s hooks computing *variants*' pushdowns, by producer group id."""
         return SeriesContext(
             rule,
             variants,
             self.key,
             self.order,
             True,
-            # Chunk by chunk, no runs are available.
-            {} if chunk_local else self.rule_runs[rule.name],
+            self.rule_runs[rule.name],
             has_factor=has_factor,
-            chunk_local=chunk_local,
         )
 
     def run(self, rows: DataFrame, variants: DataFrame) -> DataFrame:
@@ -626,29 +616,9 @@ class SeriesPipeline:
         return self._chunk_stage(df, schema, has_factor) if self.staged else df
 
     def _chunk_stage(self, df: DataFrame, schema: T.StructType, has_factor: bool) -> DataFrame:
-        """The staged variants' rows after their last link's hooks, run chunk by chunk.
-
-        *df* holds the emitted rows with their chunk; rows of other variants and
-        presence rows pass unchanged.  The hooks see the rows of a chunk in series
-        order, as they see samples (the ``CHUNK`` phase).  The
-        window is partitioned like the chunk pass, so it adds a sort, no shuffle.
-        """
-        in_chunk = Window.partitionBy(*self.key, CHUNK).orderBy(*self.order)
-        df = _with_neighbours(
-            _with_times(df, self.order).withColumn(
-                FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1
-            ),
-            in_chunk,
-            self.order,
-            (PREV_TS, PREV_TE, PREV_VALUE, NEXT_TS, NEXT_TE, NEXT_VALUE),
-        )
-        contexts = [
-            (rule, self._context(rule, variants, has_factor, chunk_local=True))
-            for rule, variants in _grouped(self.staged, lambda pushdown: pushdown.rule)
-        ]
-        passing = ~_member(self.staged, F.col(VARIANT_COL))
-        df, kept = _rule_pass(df, contexts, extra=passing)
-        return _emit(df, kept, schema, self.order, raw=passing)
+        """The staged variants' rows after their last link's hooks, run chunk by chunk
+        (:func:`chunk_stage`); the window is partitioned like the chunk pass."""
+        return chunk_stage(df, self.staged, self.key, self.order, schema, has_factor)
 
     # --- stages ----------------------------------------------------------------------
 
@@ -920,6 +890,44 @@ class SeriesPipeline:
             F.last(here, ignorenulls=True).over(reverse), F.col("_pd_tail_block_end")
         )
         return df.withColumn(BLOCK_END, found.getField("end"))
+
+
+def chunk_stage(
+    df: DataFrame,
+    staged: Mapping[int, Pushdown],
+    key: Sequence[str],
+    order: Sequence[str],
+    schema: T.StructType,
+    has_factor: bool,
+) -> DataFrame:
+    """The rows of the *staged* variants after their last link's hooks, run chunk by chunk.
+
+    *staged* maps variant ids to that link.  *df* holds the emitted rows with their chunk
+    (:data:`~.context.CHUNK`); rows of other variants and presence rows pass unchanged.
+    The hooks see the rows of a series' chunk (*key* and the chunk) in series order
+    (*order*), as they see samples (the ``CHUNK`` phase).  With *key* and the chunk a
+    superset of the rows' partitioning, it adds a sort, no shuffle.  Returns the columns
+    of *schema*.
+    """
+    in_chunk = Window.partitionBy(*key, CHUNK).orderBy(*order)
+    df = _with_neighbours(
+        _with_times(df, order).withColumn(FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1),
+        in_chunk,
+        order,
+        (PREV_TS, PREV_TE, PREV_VALUE, NEXT_TS, NEXT_TE, NEXT_VALUE),
+    )
+    contexts = [
+        (
+            rule,
+            SeriesContext(
+                rule, variants, key, order, True, {}, has_factor=has_factor, chunk_local=True
+            ),
+        )
+        for rule, variants in _grouped(staged, lambda pushdown: pushdown.rule)
+    ]
+    passing = ~_member(staged, F.col(VARIANT_COL))
+    df, kept = _rule_pass(df, contexts, extra=passing)
+    return _emit(df, kept, schema, order, raw=passing)
 
 
 def _row_branch(

@@ -1445,23 +1445,12 @@ class DefaultSolver(QuerySolver):
         channel-data columns and types, except a numeric value column, which ships as
         double; raw rows are kept only if *include_raw*.
         """
-        key = [self.config.container_id_col, self.config.channel_id_col]
         conv = self.config.conversion_factor_col
         # Rules computing on converted values read the channel's factor in Spark.
-        factor = [F.col(conv).alias(FACTOR_COL)] if conv in channels_df.columns else []
-        layout = plan.sync_layout
-        feeds = []
-        if not layout.is_empty:
-            ids = PushdownPlan.channel_selector_ids(F.col("selector_ids"))
-            feeds = [layout.channel_feeds(ids).alias(FEEDS_COL)]
-        variants = channels_df.select(
-            *key,
-            plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL),
-            *factor,
-            *feeds,
+        factor = F.col(conv) if conv in channels_df.columns else None
+        variants = plan.variants_frame(
+            channels_df, self.config.container_id_col, self.config.channel_id_col, factor
         )
-        if feeds:
-            variants = with_raw_fallback(variants, self.config.container_id_col)
         return apply_pushdowns(
             channels_q,
             variants,

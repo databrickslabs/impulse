@@ -3,6 +3,7 @@
 
 import re
 
+import pyspark.sql.functions as F
 import pyspark.sql.types as T
 import pytest
 from pyspark.sql import SparkSession
@@ -13,11 +14,13 @@ from impulse_query_engine.analyze.query.channels.calculated_channel import Calcu
 from impulse_query_engine.analyze.query.optimizer import (
     PRESENCE_VARIANT,
     RAW_VARIANT,
+    VARIANT_COL,
     PushdownContext,
     QueryOptimizer,
 )
 from impulse_query_engine.analyze.query.optimizer.sync import computes
 from tests.conftest import spark
+from tests.impulse_query_engine.unit.analyze.query.optimizer import sync_parity
 from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_condition_pushdown_test import (  # noqa: E501
     _assert_udf_free,
     _rows_both,
@@ -334,3 +337,34 @@ class TestSolve:
         samples = sample_shuffles(native)
         assert len(samples) == 1 and SYNC_SHUFFLE.fullmatch(samples[0]), shuffles(native)
         assert container_shuffles_of_channel_data(native) == 0
+
+
+class TestPass:
+    def test_a_comparison_above_a_where_ships_its_pieces(self, spark: SparkSession):
+        # 20 consecutive samples above the limit while the gate holds: the comparison's pieces,
+        # built per slice as in the ordered pass, ship one row per slice, not one per sample.
+        x = ([float(t) for t in range(20)], [float(t + 1) for t in range(20)], [10.0] * 20)
+        v = ([0.0], [20.0], [5.0])
+        limit = sync_parity.sel("x").where(sync_parity.sel("v") > 1) > 5
+        for chunk_rows, pieces in ((1000, 1), (10, 3)):
+            shipped = sync_parity.ship(
+                spark, {(1, "x"): x, (1, "v"): v}, [limit], T.DoubleType(), chunk_rows
+            )
+            (vid,) = shipped.plan.pushdowns_by_variant
+            rows = shipped.shipped.where(F.col(VARIANT_COL) == vid).count()
+            assert 1 <= rows <= pieces
+            finished = shipped.finished.where(F.col(VARIANT_COL) == vid).collect()
+            assert [(r["tstart"], r["tend"]) for r in finished] == [(0.0, 20.0)]
+
+    def test_raw_fallback_only_where_a_selector_is_raw(self, spark: SparkSession):
+        channels = spark.createDataFrame(
+            [(1, 1, [X.selector_id]), (1, 2, [V.selector_id])],
+            "container_id long, channel_id long, selector_ids array<long>",
+        )
+
+        def plan_text(*selections) -> str:
+            frame = _plan(*selections).variants_frame(channels, "container_id", "channel_id")
+            return frame._jdf.queryExecution().optimizedPlan().toString()
+
+        assert "_sy_fallback" not in plan_text(X.where(V > 1))
+        assert "_sy_fallback" in plan_text(X.where(V > 1), Y.max())

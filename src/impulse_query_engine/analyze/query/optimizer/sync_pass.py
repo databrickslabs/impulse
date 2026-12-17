@@ -17,8 +17,9 @@ Per solve, for the channels feeding the trees (:data:`~.sync.FEEDS_COL`):
    tree's fold holds; the fold steps are evaluated in higher-order functions, so the generated
    code stays small.
 5. **Shipping.** The links above a tree run as row-local steps on the emitted rows, built once
-   per template.  Rows ship on the channel of the first input present in the container; each
-   channel feeding a tree ships a presence row.
+   per template; a pass head with a ``CHUNK`` phase (a comparison's pieces) then runs its hooks
+   on each slice's rows.  Rows ship on the channel of the first input present in the container;
+   each channel feeding a tree ships a presence row.
 
 Comparisons follow numpy (NaN compares false, Spark would order it above numbers), ``min`` and
 ``max`` follow Python's builtins (the first operand wins on NaN), and null times read as NaN, as
@@ -34,6 +35,7 @@ import pyspark.sql.types as T
 from pyspark.sql import Column, DataFrame, Window
 
 from .context import (
+    CHUNK,
     ELEMENT_TYPE,
     TE,
     TS,
@@ -45,7 +47,8 @@ from .context import (
     converted,
     nan_to_null,
 )
-from .pipeline import _opaque_join, _stepped_rows
+from .contract import Phase
+from .pipeline import _opaque_join, _stepped_rows, chunk_stage
 from .pushdown import FACTOR_COL, PRESENCE_VARIANT, VARIANT_COL, Pushdown
 from .rules.condition import ConditionPushdownRule
 from .rules.map import MapPushdownRule
@@ -598,7 +601,7 @@ class SyncPass:
         )
         df = df.withColumn(TS, F.col(f"{_E}.ts")).withColumn(TE, F.col(f"{_E}.te"))
         rows = F.flatten(F.transform(node_variants, variant_rows))
-        df = df.select(cid, _NODE, F.explode(rows).alias("_ps_row"))
+        df = df.select(cid, _G, _CH, _NODE, F.explode(rows).alias("_ps_row"))
         # The channel of the first input present in the container.
         shipping = (
             feeds.select(cid, chid, F.explode(FEEDS_COL).alias(_FEED))
@@ -622,12 +625,28 @@ class SyncPass:
             value: F.col("_ps_row.value").cast(types[value]).alias(value),
             VARIANT_COL: F.col("_ps_row.variant").cast("int").alias(VARIANT_COL),
         }
-        return df.select(
+        # A pass head above the tree with a CHUNK phase runs its hooks on the stepped rows of
+        # each slice, as in the ordered pass (e.g. a comparison's pieces), before the merge.
+        staged = {
+            vid: pushdown.pass_head
+            for node in nodes
+            for vid, pushdown in node.variants.items()
+            if pushdown.pass_head.variant_key != node.base.variant_key
+            and Phase.CHUNK in pushdown.pass_head.contract.phases
+        }
+        chunked = [F.col(_G), F.col(_CH).alias(CHUNK)] if staged else []
+        df = df.select(
             *[
                 select.get(f.name, F.lit(None).cast(f.dataType).alias(f.name))
                 for f in schema.fields
-            ]
+            ],
+            *chunked,
         )
+        if not staged:
+            return df
+        # Partitioned by the group too: the rows are, so the stage adds a sort, no shuffle.
+        key = [cid, _G, chid, VARIANT_COL]
+        return chunk_stage(df, staged, key, [ts, te, value], schema, has_factor=False)
 
     def _presence(self, feeds: DataFrame, schema: T.StructType) -> DataFrame:
         """One presence row per channel feeding a tree, so its container reaches the UDF."""
