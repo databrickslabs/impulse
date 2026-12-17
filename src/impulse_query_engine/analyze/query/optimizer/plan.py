@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 import pyspark.sql.functions as F
@@ -17,6 +18,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 from .codecs import codec_for
 from .contract import Shape
 from .pushdown import RAW_VARIANT, Pushdown, PushdownRule
+from .sync import SyncLayout
 
 
 @dataclass(frozen=True, eq=False)
@@ -28,7 +30,8 @@ class PushedNode:
     identity.  :attr:`shape` is what the variant's rows are; its codec decodes them
     (:func:`~.codecs.codec_for`).  :attr:`converted` tells whether their values are unit
     converted already (:attr:`~.pushdown.Pushdown.values_converted`), so decoding does not
-    convert them again.
+    convert them again.  With :attr:`any_channel` (a sync tree's inputs), the rows ship on
+    the channel of the first of :attr:`selectors` present in a container, not on each.
     """
 
     node: TimeSeriesExpression
@@ -36,6 +39,7 @@ class PushedNode:
     shape: Shape
     selectors: tuple[TimeSeriesSelector, ...]
     converted: bool = False
+    any_channel: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -79,6 +83,9 @@ def producer_groups(pushdowns: Mapping[int, Pushdown]) -> list[ProducerGroup]:
     groups: dict[tuple, tuple[Pushdown, dict[int, Pushdown]]] = {}
     rules: dict[str, PushdownRule] = {}
     for variant, pushdown in sorted(pushdowns.items()):
+        if pushdown.chain is None:
+            # Sync chains are computed by the sync pass.
+            continue
         producer = pushdown.chain[0]
         if rules.setdefault(producer.rule.name, producer.rule) is not producer.rule:
             raise ValueError(f"two different pushdown rules are named {producer.rule.name!r}")
@@ -135,8 +142,8 @@ class PushdownPlan:
         Raises
         ------
         ValueError
-            If a pushdown is not a chain (:attr:`Pushdown.chain`): the pipeline
-            cannot compute a pushdown with several sources.
+            If a pushdown is neither a chain nor a sync chain (:attr:`Pushdown.links`):
+            the pipeline cannot compute it.
         """
         variant_ids: dict[tuple, int] = {}
         pushdowns_by_variant: dict[int, Pushdown] = {}
@@ -144,7 +151,7 @@ class PushdownPlan:
         by_node: dict[int, tuple[Pushdown, int]] = {}
         pushed_nodes: list[PushedNode] = []
         for node, pushdown in nodes:
-            if pushdown.chain is None:
+            if pushdown.links is None:
                 raise ValueError(f"pushdown {pushdown.describe()} has several sources")
             key = pushdown.variant_key
             if key not in variant_ids:
@@ -154,15 +161,20 @@ class PushdownPlan:
             variants = variants_by_selector.setdefault(pushdown.selector.selector_id, [])
             if variant not in variants:
                 variants.append(variant)
+            # A sync chain's other inputs ship nothing for it: their channels feed the sync pass.
+            for selector in pushdown.consumed:
+                variants_by_selector.setdefault(selector.selector_id, [])
             if id(node) not in by_node:
                 by_node[id(node)] = (pushdown, variant)
+                sync = pushdown.chain is None
                 pushed_nodes.append(
                     PushedNode(
                         node,
                         variant,
                         pushdown.contract.emits,
-                        (pushdown.selector,),
+                        _input_selectors(pushdown) if sync else (pushdown.selector,),
                         converted=pushdown.values_converted,
+                        any_channel=sync,
                     )
                 )
         return PushdownPlan(
@@ -173,6 +185,11 @@ class PushdownPlan:
             pushed_nodes=tuple(pushed_nodes),
             _by_node=by_node,
         )
+
+    @cached_property
+    def sync_layout(self) -> SyncLayout:
+        """The plan's sync trees, and the variants they absorb (:class:`~.sync.SyncLayout`)."""
+        return SyncLayout(self.pushdowns_by_variant, self.variants_by_selector)
 
     @property
     def is_empty(self) -> bool:
@@ -188,7 +205,8 @@ class PushdownPlan:
         """Group the variants by their producer (a chain's first link).
 
         The pipeline runs each producer once, on one copy of a channel's samples,
-        for all variants of its group (:func:`producer_groups`).
+        for all variants of its group (:func:`producer_groups`).  Sync chains and the
+        variants the sync pass absorbs (:attr:`sync_layout`) are in no group.
 
         Raises
         ------
@@ -196,7 +214,10 @@ class PushdownPlan:
             If two different rules share a name: their pipeline columns would
             collide.
         """
-        return producer_groups(self.pushdowns_by_variant)
+        absorbed = self.sync_layout.absorbed
+        return producer_groups(
+            {vid: p for vid, p in self.pushdowns_by_variant.items() if vid not in absorbed}
+        )
 
     def variant_of(self, node: TimeSeriesExpression) -> tuple[Pushdown, int] | None:
         """``(pushdown, variant)`` if the node object *node* is pushed down, else ``None``.
@@ -326,6 +347,14 @@ class PushdownPlan:
             f"variants [{variants}]; pushed selectors {sorted(self.pushed_selector_ids)}; "
             f"raw selectors {sorted(self.raw_selector_ids)}"
         )
+
+
+def _input_selectors(pushdown: Pushdown) -> tuple[TimeSeriesSelector, ...]:
+    """The distinct selectors of a sync chain's inputs, in operand order."""
+    selectors: dict[int, TimeSeriesSelector] = {}
+    for source in pushdown.sync_base.sources:
+        selectors.setdefault(source.selector.selector_id, source.selector)
+    return tuple(selectors.values())
 
 
 def _has_channel_rows(pushdown: Pushdown) -> bool:

@@ -63,12 +63,13 @@ TASKS = {
             "limits_debounced_pushdown",
             "limits_resampled_10hz_pushdown",
             "limits_aliased_mapped_pushdown",
+            "limits_gated_pushdown",
         ],
     ),
     # The pandas references that run only when needed (`REFERENCE_SCENARIOS`).
     "run_references": (
         "_references",
-        ["limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped"],
+        ["limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped", "limits_gated"],
     ),
 }
 SCENARIOS = [scenario for _, scenarios in TASKS.values() for scenario in scenarios]
@@ -83,6 +84,8 @@ LIMITS_SCENARIOS = {
     "limits_resampled_10hz_pushdown": {"resampled": 10},
     "limits_aliased_mapped": {"aliased": True, "mapped": True},
     "limits_aliased_mapped_pushdown": {"aliased": True, "mapped": True},
+    "limits_gated": {"gated": True},
+    "limits_gated_pushdown": {"gated": True},
 }
 # The limit scenarios that select their signals by alias, with unit conversion.
 ALIASED_SCENARIOS = {s for s, options in LIMITS_SCENARIOS.items() if options.get("aliased")}
@@ -96,6 +99,8 @@ FRESH_GOLD_SCENARIOS = {
     "limits_resampled_10hz_pushdown",
     "limits_aliased_mapped",
     "limits_aliased_mapped_pushdown",
+    "limits_gated",
+    "limits_gated_pushdown",
 }
 
 # Scenarios run with Spark pushdown, by the scenario they must equal bit for bit.
@@ -105,6 +110,7 @@ PUSHDOWN_PAIRS = {
     "limits_debounced_pushdown": "limits_debounced",
     "limits_resampled_10hz_pushdown": "limits_resampled_10hz",
     "limits_aliased_mapped_pushdown": "limits_aliased_mapped",
+    "limits_gated_pushdown": "limits_gated",
 }
 
 # Pandas references that cost as much as `limits`: run only when needed (`references_to_run`).
@@ -181,6 +187,15 @@ _PLAN_INVARIANTS = {
         # Every solve holds comparisons of mapped, converted signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
+    # Every solve synchronizes its signals with the gate in the sync pass: one shuffle of the
+    # samples, by group and chunk, and no pandas UDF.
+    "limits_gated_pushdown": [
+        PlanInvariant("solve.count", ">=", 1),
+        PlanInvariant("solve.min.sync_shuffles", ">=", 1),
+        PlanInvariant("solve.max.sync_shuffles", "<=", 1),
+        PlanInvariant("solve.max.chunk_shuffles", "==", 0),
+        PlanInvariant("solve.max.python_udf_ops", "==", 0),
+    ],
 }
 # Scenarios solved without the pandas UDF; on serverless they stay in Photon.
 _NATIVE = {
@@ -188,6 +203,7 @@ _NATIVE = {
     "limits_debounced_pushdown",
     "limits_resampled_10hz_pushdown",
     "limits_aliased_mapped_pushdown",
+    "limits_gated_pushdown",
 }
 _IN_PHOTON = PlanInvariant("solve.max.photon_fallbacks", "==", 0)
 # By compute; only serverless tells which operators ran in Photon.
@@ -741,10 +757,12 @@ def signal_aliases(spark, source):
 
 # The map of `build_limits_report(mapped=True)`: `signal * MAP_SCALE + MAP_OFFSET`.
 MAP_SCALE, MAP_OFFSET = 1.8, 32
+# The gate of `build_limits_report(gated=True)`: the vehicle moves (m/s).
+GATE = ("Vhcl.v", 1.0)
 
 
 def build_limits_report(
-    report, signals, debounced=False, resampled=None, aliases=None, mapped=False
+    report, signals, debounced=False, resampled=None, aliases=None, mapped=False, gated=False
 ):
     """Adds limit events to `report`: each of the wide report's limit signals above its p90 and
     below its p10; `signals` as returned by `wide_signal_stats`.
@@ -755,9 +773,12 @@ def build_limits_report(
     compare the signals resampled to that rate in Hz, also solved without the UDF with pushdown.
     With `aliases` (as returned by `signal_aliases`), the signals are selected by alias and
     compared in their target units. `mapped` limits compare `signal * MAP_SCALE + MAP_OFFSET`
-    with the mapped thresholds, also solved without the UDF with pushdown.
+    with the mapped thresholds, also solved without the UDF with pushdown. `gated` limits only
+    hold while the vehicle moves (`signal.where(Vhcl.v > GATE_SPEED)`), solved in the sync pass
+    without the UDF with pushdown.
     """
     query = report.get_db().query
+    gate = query.channel(channel_name=GATE[0]) > GATE[1] if gated else None
     for i, s in enumerate(limit_signals(signals)):
         p10, p90 = s["p10"], s["p90"]
         if aliases:
@@ -772,6 +793,8 @@ def build_limits_report(
         if mapped:
             signal = signal * MAP_SCALE + MAP_OFFSET
             p10, p90 = p10 * MAP_SCALE + MAP_OFFSET, p90 * MAP_SCALE + MAP_OFFSET
+        if gated:
+            signal = signal.where(gate)
         for side, expr in [
             ("high", signal > _round(p90)),
             ("low", signal < _round(p10)),

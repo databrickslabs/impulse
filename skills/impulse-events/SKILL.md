@@ -65,7 +65,8 @@ report.add_event(rpm_band)
 With Spark pushdown on (`query_engine.enable_pushdown`, see `impulse-config`), a comparison of a
 channel with a number, e.g. `eng_rpm > 2000`, also of a resampled or mapped channel, e.g.
 `eng_rpm.resample(1e6) > 2000` or `(eng_rpm * 60 / 1000) > 120`, is computed in Spark, and so are
-`debounce`, `merge_intervals` and `filter` of it, e.g. `(eng_rpm > 2000).debounce(5e5).merge_intervals(2e6)`.
+`debounce`, `merge_intervals` and `filter` of it, e.g. `(eng_rpm > 2000).debounce(5e5).merge_intervals(2e6)`,
+also of a gated channel, e.g. `eng_rpm.where(veh_spd > 0) > 2000`.
 When every event and aggregation of a solve batch is such a comparison (limit or outlier
 detection), the batch runs without the pandas UDF. In `(eng_rpm > 2000) & (eng_rpm < 5000)` the two comparisons run in Spark and
 the `&` in pandas. Results are the same either way.

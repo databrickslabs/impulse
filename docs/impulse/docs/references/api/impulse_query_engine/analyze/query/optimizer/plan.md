@@ -18,7 +18,8 @@ the rule computes from) are the objects inside them; the UDF finds the node by
 identity.  `shape` is what the variant's rows are; its codec decodes them
 (`codec_for`).  `converted` tells whether their values are unit
 converted already (`values_converted`), so decoding does not
-convert them again.
+convert them again.  With `any_channel` (a sync tree's inputs), the rows ship on
+the channel of the first of `selectors` present in a container, not on each.
 
 ## ProducerGroup
 
@@ -96,8 +97,16 @@ Assign variant ids to the pushdowns of *nodes*, in discovery order.
 
 **Raises**:
 
-- `ValueError`: If a pushdown is not a chain (`Pushdown.chain`): the pipeline
-  cannot compute a pushdown with several sources.
+- `ValueError`: If a pushdown is neither a chain nor a sync chain (`Pushdown.links`):
+  the pipeline cannot compute it.
+
+#### sync\_layout
+
+```python
+def sync_layout() -> SyncLayout
+```
+
+The plan's sync trees, and the variants they absorb (`SyncLayout`).
 
 #### is\_empty
 
@@ -124,7 +133,8 @@ def producer_groups() -> list[ProducerGroup]
 Group the variants by their producer (a chain's first link).
 
 The pipeline runs each producer once, on one copy of a channel's samples,
-for all variants of its group (`producer_groups`).
+for all variants of its group (`producer_groups`).  Sync chains and the
+variants the sync pass absorbs (`sync_layout`) are in no group.
 
 **Raises**:
 

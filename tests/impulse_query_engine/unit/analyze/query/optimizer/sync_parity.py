@@ -1,0 +1,296 @@
+"""Random parity of the sync pass against pandas: cases, data and a pipeline-level runner.
+
+Shared by ``sync_parity_test.py`` (a small, pinned subset) and the Databricks e2e task
+``sync_parity`` (``tests/e2e/e2e_sync_parity.py``, the full sweep).  Imports nothing from the
+test suite, so the e2e notebook can load it by path.
+"""
+
+from __future__ import annotations
+
+import math
+import zlib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+import numpy as np
+import pyspark.sql.functions as F
+import pyspark.sql.types as T
+from pyspark.sql import DataFrame
+
+from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
+from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
+from impulse_query_engine.analyze.query.optimizer import (
+    FACTOR_COL,
+    FEEDS_COL,
+    VARIANTS_COL,
+    PushdownContext,
+    PushdownPlan,
+    QueryOptimizer,
+    apply_pushdowns,
+    finish_rows,
+    with_raw_fallback,
+)
+from impulse_query_engine.analyze.query.solvers.default_solver import TimeSeriesCache
+from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
+from impulse_query_engine.model.series.intervals import Intervals
+from impulse_query_engine.model.series.sample_series import SampleSeries
+
+CONFIG = SolverConfig()
+NAMES = ("a", "b", "c", "d")
+#: ns-epoch longs above 2**53, with an odd offset that doubles round.
+_NS_BASE = 1_774_000_000_000_000_000 + 333
+
+
+def sel(name: str, alias: bool = False) -> TimeSeriesSelector:
+    """The selector of channel *name*; aliased selectors compare converted values."""
+    return TimeSeriesSelector(TagSelector("channel_name") == name, uses_alias=alias)
+
+
+a, b, c = sel("a"), sel("b"), sel("c")
+aa, ba, ca = sel("a", alias=True), sel("b", alias=True), sel("c", alias=True)
+
+
+@dataclass(frozen=True)
+class Case:
+    """Expressions solved together, and the conversion factors of aliased channels."""
+
+    exprs: Callable[[], list]
+    factors: Mapping[str, float] = field(default_factory=dict)
+
+
+CASES: dict[str, Case] = {
+    "where": Case(lambda: [a.where(b > 4)]),
+    "where_same_channel": Case(lambda: [a.where(a < 5)]),
+    "where_map_leaf": Case(lambda: [(a * 2).where(b > 4)]),
+    "where_map_condition": Case(lambda: [a.where((b * 2) > 9)]),
+    "where_thresholds": Case(lambda: [a.where(b > 2), a.where(b > 6), c.where(b <= 3)]),
+    "above_condition": Case(lambda: [a.where(b > 4) > 3]),
+    "above_debounce": Case(lambda: [(a.where(b > 4) > 3).debounce(2.0)]),
+    "above_merge_filter": Case(lambda: [(a.where(b > 4) >= 3).merge_intervals(2.0).filter(2.0)]),
+    "above_map": Case(lambda: [a.where(b > 4) * 2 + 1, (a.where(b > 4) * 2) > 9]),
+    "two_nodes_shared": Case(lambda: [a.where(c > 4), b.where(c > 4)]),
+    "mixed_with_single": Case(lambda: [a.where(b > 4), b > 4, c > 4]),
+    "absorb_debounce_map": Case(
+        lambda: [a.where(b > 4), (b > 4).debounce(2.0), (b < 2).filter(1.0), a * 2 > 5]
+    ),
+    "raw_elsewhere": Case(lambda: [a.where(b > 4), a.max(), c.where(b < 3)]),
+    "alias": Case(
+        lambda: [aa.where(ba > 4), (aa * 3).where(ca > 2), aa.where(b > 4) > 3],
+        factors={"a": 2.5, "b": 0.1, "c": 1.7},
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DataConfig:
+    """How the random series of a run are drawn and typed."""
+
+    time_type: T.DataType
+    p_point: float = 0.25
+    p_nan_end: float = 0.0
+    #: NaN ends inside a series (double times only).
+    p_inner_nan_end: float = 0.0
+    unit: float = 1.0
+    #: Zero-duration samples inside a series (outside the input contract), each before a gap.
+    p_inner_point: float = 0.0
+    ns_epoch: bool = False
+    p_missing: float = 0.0
+
+
+CONFIGS: dict[str, DataConfig] = {
+    "double": DataConfig(T.DoubleType(), p_nan_end=0.1, p_inner_nan_end=0.1),
+    "long": DataConfig(T.LongType(), unit=1000.0),
+    "nslong": DataConfig(T.LongType(), ns_epoch=True),
+    "missing": DataConfig(T.DoubleType(), p_nan_end=0.05, p_missing=0.15),
+    "inner_points": DataConfig(T.DoubleType(), p_inner_point=0.15),
+}
+
+
+def random_series(rng, n: int, config: DataConfig) -> tuple[list, list, list]:
+    """*n* samples in series order: gaps, integer values with NaN, and per *config* a
+    zero-duration last sample, NaN ends (last and inside) and zero-duration samples inside."""
+    ts, te, vals = [], [], []
+    t = float(rng.choice([0, 1, 3])) * config.unit
+    inner_point = False
+    for i in range(n):
+        if ts and (inner_point or rng.random() < 0.3):
+            t += float(rng.choice([1, 2])) * config.unit
+        last = i == n - 1
+        inner_point = not last and rng.random() < config.p_inner_point
+        point = inner_point or (last and rng.random() < config.p_point)
+        d = 0.0 if point else float(rng.choice([1, 2, 3])) * config.unit
+        ts.append(t)
+        te.append(t + d)
+        t += d
+        vals.append(math.nan if rng.random() < 0.05 else float(rng.integers(0, 10)))
+    for i in range(n - 1):
+        if rng.random() < config.p_inner_nan_end:
+            te[i] = math.nan
+    if n and rng.random() < config.p_nan_end:
+        te[-1] = math.nan
+    if isinstance(config.time_type, T.IntegralType):
+        # Integral times have no NaN: a NaN end becomes a zero-duration last sample.
+        te = [ts[i] if math.isnan(x) else x for i, x in enumerate(te)]
+    if config.ns_epoch:
+        ts = [_NS_BASE + int(round(x * 1_000_000)) for x in ts]
+        te = [_NS_BASE + int(round(x * 1_000_000)) for x in te]
+    return ts, te, vals
+
+
+def make_data(case: str, config: str, containers: int, seed: int = 0) -> dict:
+    """``(container_id, name) -> series`` for *case* and *config*, seeded by their names."""
+    rng = np.random.default_rng([seed, zlib.crc32(f"{case}|{config}".encode())])
+    data_config = CONFIGS[config]
+    data = {
+        (cid, name): random_series(rng, int(rng.integers(0, 13)), data_config)
+        for cid in range(1, containers + 1)
+        for name in NAMES
+    }
+    return {k: v for k, v in data.items() if rng.random() >= data_config.p_missing}
+
+
+def same(got, expected) -> bool:
+    """Whether *got* equals *expected* bit for bit (NaN equal to NaN)."""
+    if isinstance(expected, SampleSeries | Intervals):
+        if type(got) is not type(expected):
+            return False
+        arrays = ["tstarts", "tends", *(["values"] if isinstance(expected, SampleSeries) else [])]
+        return all(
+            np.array_equal(getattr(got, n), getattr(expected, n), equal_nan=True) for n in arrays
+        )
+    return got == expected or (
+        isinstance(expected, float) and math.isnan(expected) and math.isnan(got)
+    )
+
+
+def show(x):
+    """*x* as a list of its elements, for messages."""
+    if isinstance(x, SampleSeries):
+        return list(zip(x.tstarts.tolist(), x.tends.tolist(), x.values.tolist(), strict=True))
+    if isinstance(x, Intervals):
+        return list(zip(x.tstarts.tolist(), x.tends.tolist(), strict=True))
+    return x
+
+
+@dataclass
+class Result:
+    """What :func:`run` found: the mismatches ``(expr, container, pandas, spark)``, the plan."""
+
+    mismatches: list
+    plan: PushdownPlan
+    shipped_rows: int
+
+
+@dataclass
+class Shipped:
+    """The pipeline of a solve: its plan, channel data, channel matches and finished rows."""
+
+    plan: PushdownPlan
+    rows: DataFrame
+    channels: DataFrame
+    finished: DataFrame
+
+
+def ship(
+    spark,
+    data: dict,
+    exprs: list,
+    time_type: T.DataType,
+    chunk_rows: int,
+    factors: Mapping[str, float] | None = None,
+) -> Shipped:
+    """The finished rows of *exprs* on *data* (``(container_id, name) -> series``), with the
+    channel matches, variants and feeds built as the solver builds them."""
+    plan = QueryOptimizer().optimize(exprs, PushdownContext(time_type, time_type))
+    channel_of = {name: i + 1 for i, name in enumerate(sorted({n for _, n in data}))}
+    integral = isinstance(time_type, T.IntegralType)
+    rows = [
+        (cid, channel_of[name], *((int(t), int(e)) if integral else (t, e)), v)
+        for (cid, name), series in data.items()
+        for t, e, v in zip(*series, strict=True)
+    ]
+    df = spark.createDataFrame(
+        rows,
+        T.StructType(
+            [
+                T.StructField("container_id", T.LongType()),
+                T.StructField("channel_id", T.LongType()),
+                T.StructField("tstart", time_type),
+                T.StructField("tend", time_type),
+                T.StructField("value", T.DoubleType()),
+            ]
+        ),
+    )
+    matches = [
+        (
+            cid,
+            channel_of[name],
+            sorted(selector_ids(exprs).get(name, ())),
+            (factors or {}).get(name),
+        )
+        for (cid, name) in sorted(data)
+    ]
+    channels = spark.createDataFrame(
+        matches,
+        "container_id long, channel_id long, selector_ids array<long>, conversion_factor double",
+    )
+    columns = [
+        "container_id",
+        "channel_id",
+        plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL),
+    ]
+    if factors:
+        columns.append(F.col("conversion_factor").alias(FACTOR_COL))
+    layout = plan.sync_layout
+    if not layout.is_empty:
+        ids = PushdownPlan.channel_selector_ids(F.col("selector_ids"))
+        columns.append(layout.channel_feeds(ids).alias(FEEDS_COL))
+    variants = channels.select(*columns)
+    if not layout.is_empty:
+        variants = with_raw_fallback(variants, "container_id")
+    shipped = apply_pushdowns(
+        df, variants, plan, CONFIG, include_raw=bool(plan.raw_selector_ids), chunk_rows=chunk_rows
+    )
+    finished = finish_rows(shipped.repartition(3, "container_id"), plan, CONFIG)
+    return Shipped(plan, df, channels, finished)
+
+
+def selector_ids(exprs: list) -> dict[str, set[int]]:
+    """By channel name, the ids of the selectors of *exprs* that select it."""
+    ids: dict[str, set[int]] = {}
+    for expr in exprs:
+        for selector in expr.get_selectors():
+            ids.setdefault(selector._expr.args[1], set()).add(selector.selector_id)
+    return ids
+
+
+def run(spark, data: dict, case: Case, time_type: T.DataType, chunk_rows: int) -> Result:
+    """Each expression of *case* on *data*, through the pipeline and in pandas, compared.
+
+    Every container with samples of a matched channel is compared, as it reaches the solve.
+    """
+    exprs = case.exprs()
+    shipped = ship(spark, data, exprs, time_type, chunk_rows, case.factors)
+    finished = shipped.finished.join(shipped.channels, ["container_id", "channel_id"]).toPandas()
+    raw = shipped.rows.join(shipped.channels, ["container_id", "channel_id"]).toPandas()
+    pushed = {int(cid): rows for cid, rows in finished.groupby("container_id")}
+    raws = {int(cid): rows for cid, rows in raw.groupby("container_id")}
+    matched = selector_ids(exprs)
+    solved = sorted(
+        {cid for (cid, name), series in data.items() if matched.get(name) and series[0]}
+    )
+    mismatches = []
+    for i, expr in enumerate(exprs):
+        for cid in solved:
+            expected = expr.build(TimeSeriesCache(raws.get(cid, raw.iloc[0:0]), CONFIG.col_map))
+            rows_in = pushed.get(cid)
+            got = (
+                None
+                if rows_in is None
+                else expr.build(
+                    TimeSeriesCache(rows_in, CONFIG.col_map, pushed=shipped.plan.pushed_nodes)
+                )
+            )
+            if got is None or not same(got, expected):
+                mismatches.append((i, cid, show(expected), show(got)))
+    return Result(mismatches, shipped.plan, len(finished))

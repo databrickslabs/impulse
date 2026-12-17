@@ -7,7 +7,7 @@ title: Pushdown Rules
 
 With [Spark pushdown](query_solvers.md#spark-pushdown-opt-in) enabled, each rule computes one kind
 of subtree natively in Spark, with the same result as the pandas evaluation. A subtree is pushed
-down only if every use of its channel in the solve is ([When a channel is pushed
+down only if every use of its channels in the solve is ([When a channel is pushed
 down](query_solvers.md#spark-pushdown-opt-in)); otherwise it runs in pandas as before.
 
 | Rule | Subtree | Result | Solve without the UDF |
@@ -18,6 +18,7 @@ down](query_solvers.md#spark-pushdown-opt-in)); otherwise it runs in pandas as b
 | [`debounce`](#debounce-merge_intervals-filter) | `(channel > k).debounce(d)` | `Intervals` | Yes |
 | [`merge_intervals`](#debounce-merge_intervals-filter) | `(channel > k).merge_intervals(d)` | `Intervals` | Yes |
 | [`filter`](#debounce-merge_intervals-filter) | `(channel > k).filter(d)` | `Intervals` | Yes |
+| [`where`](#where) | `x.where(other > k)`, also `x.where(x > k)` | `SampleSeries` | As a calculated channel; comparisons of it: yes |
 
 All apply to continuous `channel()` and `channel_with_alias()` selections, and their subtree can
 sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
@@ -100,12 +101,54 @@ see [map](#map).
 - **API:** [`DebouncePushdownRule`, `MergeIntervalsPushdownRule`,
   `FilterPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/intervals.md)
 
+## where
+
+- **Matches** `x.where(c)` where `x` is a channel or a map of one (`rpm * 60`), and `c` a
+  comparison of a channel or of a map of one with a number (`veh_spd > 0`), on another channel or
+  on the same one: `eng_spd.where(veh_spd > 0)`, `veh_spd.where(veh_spd < 100)`.
+- **Computes** the samples of `x` clipped to the merged intervals of `c`, each with its value of
+  `x`, like `SampleSeries.where`: the channels are synchronized in Spark (zero-order hold, ties and
+  the closed last point as pandas resolves them). Aliased selections use the unit-converted
+  values.
+- **Also matches** comparisons, maps, `debounce`, `merge_intervals` and `filter` on its result,
+  e.g. `(eng_spd.where(veh_spd > 0) > 3000).debounce(5e5)` ([Compositions](#compositions)).
+- **How it runs:** the channels a solve's `where` subtrees combine form a sync group per
+  measurement: one more read of their data and one shuffle of their samples, by time slices of the
+  group, however many subtrees read them. Comparisons and maps on a channel of a group run in the
+  same pass, so the channel is shuffled once. Only the result rows reach the pandas UDF; the
+  condition's channel ships none.
+- **Runs in pandas:** a `where` on intervals that only finish after all of a measurement's rows
+  are seen, e.g. `x.where((c > k).debounce(d))`, or on `&`, `|` and other interval operations;
+  `x.where(a).where(b)` (the inner `where` is pushed down); resampled operands, e.g.
+  `x.resample(1e6).where(c > k)`; and a resample above it.
+- **Input contract:** within a channel, samples neither overlap nor share a `tstart`, and only a
+  channel's last sample may last zero time. Silver tables built by the engine meet it. To check a
+  table (internal column names):
+
+  ```sql
+  SELECT count_if(tstart = tend AND next_ts IS NOT NULL) AS zero_duration_not_last,
+         count_if(next_ts = tstart) AS duplicate_timestamps
+  FROM (
+    SELECT tstart, tend,
+           lead(tstart) OVER (PARTITION BY container_id, channel_id ORDER BY tstart) AS next_ts
+    FROM <catalog>.<schema>.channels
+  )
+  ```
+
+  With zero-duration samples inside a series, `where` still equals pandas.
+- **Without the UDF:** solves whose selections are all comparisons of it, also debounced, merged or
+  filtered ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)), and
+  batches of calculated channels that are all pushed down, e.g. `eng_spd.where(veh_spd > 0)`.
+- **API:** [`WherePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md),
+  [`sync`](../api/impulse_query_engine/analyze/query/optimizer/sync.md)
+
 ## Compositions
 
-A rule can compute on the result of another pushed-down subtree on the same channel: in
-`rpm.resample(1e6) > 4000`, the comparison runs on the resampled rows, in the same Spark pass as
-the resample. The whole expression is pushed down, with the result of the pandas evaluation, and
-without additional reads or shuffles of the channel data.
+A rule can compute on the result of another pushed-down subtree: in `rpm.resample(1e6) > 4000`,
+the comparison runs on the resampled rows, in the same Spark pass as the resample. The whole
+expression is pushed down, with the result of the pandas evaluation, and without additional reads
+or shuffles of the channel data. A `where` combines two subtrees, possibly on two channels, in the
+sync pass ([where](#where)).
 
 | Composition | Example | Solve without the UDF |
 |-------------|---------|-----------------------|
@@ -114,6 +157,9 @@ without additional reads or shuffles of the channel data.
 | Map of a resampled channel | `rpm.resample(1e6) * 60` | As a calculated channel |
 | Maps of maps | `veh_spd * 3.6 - 10` | As a calculated channel |
 | Interval operations on a comparison | `(rpm > 4000).debounce(5e5).merge_intervals(2e6)`, also of a resample or a map | Yes |
+| `where` of mapped channels | `(rpm * 60).where((veh_spd * 3.6) > 10)` | As a calculated channel |
+| Comparisons and interval operations on a `where` | `(eng_spd.where(veh_spd > 0) > 3000).debounce(5e5)` | Yes |
+| Maps of a `where` | `eng_spd.where(veh_spd > 0) * 60` | As a calculated channel |
 
 Compositions on the same pushed-down subtree share its computation: with
 `rpm.resample(1e6) > 4000` and `rpm.resample(1e6) <= 900` in one solve, the resample is computed
@@ -131,7 +177,7 @@ and the contracts alone decide whether rules compose:
 
 | Declared | Values |
 |----------|--------|
-| Phases, in order | Row-local (one row at a time), ordered per channel (the series in order), chunk-local (the rows of one chunk in order), ordered per container (all rows of a series of one container in order), aggregate (one value per container, not run yet) |
+| Phases, in order | Row-local (one row at a time), ordered per channel (the series in order), chunk-local (the rows of one chunk in order), synchronized (several inputs swept together in time order, in the sync pass), ordered per container (all rows of a series of one container in order), aggregate (one value per container, not run yet) |
 | Shape of the rows read and emitted | Samples, intervals, points, scalar |
 | Row order | Whether its rows keep the series order |
 | Presence | Whether a series with samples may emit no rows |
@@ -170,8 +216,7 @@ interpreted (`test_generated_methods_stay_below_the_jit_limit` checks the built-
 
 ## Planned rules
 
-- **`where` on the same channel**, e.g. `veh_spd.where(veh_spd > 0)`.
-- **Compositions across channels**, e.g. `eng_rpm.where(veh_spd > 0)` or
+- **Compositions across channels** beyond `where`, e.g. `(a > 1) & (b > 2)`, `rpm * torque` or
   `eng_rpm * eng_torque.resample(5)`.
 - **Interval operations**: `&`, `|`, `~`, `expand`, `shrink`.
 - **Per-series aggregates**: statistics and histograms in Spark.

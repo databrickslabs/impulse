@@ -26,11 +26,13 @@ topmost classified nodes whose pushdown the channel data supports are the
 candidates; a node that is not supported leaves its operands as candidates.
 
 All selections of a solve share the raw data of their physical channels, so
-a subtree is pushed down only when **every** occurrence of its input selector,
+a subtree is pushed down only when **every** occurrence of its input selectors,
 across all selections, sits inside a pushed-down subtree.  Then the raw rows
-of that selector are no longer needed and are replaced by the derived rows.
+of those selectors are no longer needed and are replaced by the derived rows.
 Selectors used anywhere else keep their raw data, and their subtrees are
-evaluated in pandas as before.
+evaluated in pandas as before.  A subtree on several selectors that is not pushed
+(e.g. ``eng_spd.where(veh_spd > 0)`` next to ``eng_spd.max()``) leaves its operands
+as candidates (here ``veh_spd > 0``).
 
 A pushdown that keeps the row count of its source (e.g. ``rpm * 2``,
 ``rpm.resample(1e6) * 2``) is pushed only where it adds no rows to what its selector

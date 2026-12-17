@@ -16,6 +16,9 @@ does not grow with the number of rules:
   sample is shuffled once, by channel and chunk, however many variants its
   channel ships, and processed per chunk in parallel.
 * **Raw rows and per-sample rules** share one more read, only when present.
+* **Sync trees** (`.sync`), e.g. ``eng_spd.where(veh_spd > 0)``, run in a pass of
+  their own (`.sync_pass`), only when present: the channels feeding them are read
+  in full and narrowly, and their samples shuffled once by (container, group, chunk).
 
 The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``):
 
@@ -86,12 +89,15 @@ The rows a solve ships: raw rows (when *include_raw*) and all derived rows.
   channel ships, one row per channel (see `PushdownPlan.channel_variants`).
   Channels without a row are dropped.  An optional `FACTOR_COL` holds the
   channel's unit-conversion factor, for links that convert
-  (`converts`).
+  (`converts`).  If the plan has sync trees
+  (`PushdownPlan.sync_layout`), `FEEDS_COL` holds what each
+  channel feeds (`channel_feeds`).
 - `plan` (`PushdownPlan`): The solve's pushdown plan.
 - `config` (`SolverConfig`): Provides the internal column names.
 - `include_raw` (`bool`): Whether to keep the raw rows (variant 0).
 - `chunk_rows` (`int`): Average number of rows per chunk of a channel in the ordered pass, counting a
-  sample once per producer (`ProducerGroup`).
+  sample once per producer (`ProducerGroup`), and of a group in the
+  sync pass, counting a sample once per leaf it feeds.
 
 **Returns**:
 
@@ -105,7 +111,9 @@ channel shipping a variant that may emit nothing
 
 **Raises**:
 
-- `ValueError`: If the pipeline cannot compute a variant's chain (`computes`).
+- `ValueError`: If the pipeline cannot compute a variant's chain (`computes`,
+  `computes`), or the plan has sync trees and *variants* no
+  `FEEDS_COL`.
 
 #### runs
 

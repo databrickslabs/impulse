@@ -143,6 +143,23 @@ def contract() -> LinkContract
 
 What the pushdown declares as a link (`PushdownRule.contract`).
 
+#### sync\_base
+
+```python
+def sync_base() -> Pushdown | None
+```
+
+The sync node its links build on, or ``None``: the first link, down single sources,
+whose rule synchronizes several inputs (`PushdownRule.sync`).
+
+#### links
+
+```python
+def links() -> tuple[Pushdown, ...] | None
+```
+
+`chain`, or the sync node (`sync_base`) and the links above it.
+
 #### finishes
 
 ```python
@@ -157,7 +174,7 @@ Whether the pushdown's rows need the finishing pass: a link has a ``CONTAINER`` 
 def pass_chain() -> tuple[Pushdown, ...] | None
 ```
 
-The links of `chain` the pipeline pass computes, or ``None`` unless a chain.
+The links of `links` a pass computes, or ``None`` unless a chain or sync chain.
 
 Up to the first link with a ``CONTAINER`` phase, the `pass_head`; all links
 when none has one.  The links above it (`tail`) compute on its finished rows.
@@ -186,6 +203,8 @@ def on_converted_values() -> bool
 
 Whether it computes on converted values: its contract says so, its selector is aliased.
 
+A sync node never does: its inputs carry converted values.
+
 #### values\_converted
 
 ```python
@@ -193,6 +212,8 @@ def values_converted() -> bool
 ```
 
 Whether its rows carry unit-converted values: it or a link below it converts.
+
+A sync node's always do: the sync pass converts the values of aliased inputs.
 
 #### converts
 
@@ -219,7 +240,8 @@ def variant_key() -> tuple
 
 Identity of the derived series, independent of the input channel.
 
-A link that converts its values is a series of its own: its key says so.
+A link that converts its values is a series of its own: its key says so.  A sync
+node's key holds its inputs' selector ids: its rows depend on several channels.
 
 #### template
 
@@ -347,6 +369,10 @@ shuffles.  Derived rows have the channel-data shape
 
 Unique rule name, part of every `Pushdown.variant_key`; lowercase
 letters, digits and single underscores (see `check_name`).
+
+#### sync
+
+Whether its pushdowns synchronize several inputs, computed by the sync pass (`.sync`).
 
 #### match
 
