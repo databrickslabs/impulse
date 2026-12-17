@@ -566,6 +566,32 @@ def test_impulse_config_pushdown_chunk_rows_rejects_non_positive():
         ImpulseConfig.model_validate(config_json)
 
 
+@pytest.mark.parametrize(
+    ("query_engine", "expected"), [({}, []), ({"disabled_pushdown_rules": ["map"]}, ["map"])]
+)
+def test_impulse_config_disabled_pushdown_rules(query_engine, expected):
+    """No pushdown rule is disabled by default."""
+    config_json = {
+        **impulse_config_JSON,
+        "query_engine": {"solver": "DefaultSolver", **query_engine},
+    }
+    config = ImpulseConfig.model_validate(config_json)
+    assert config.query_engine.disabled_pushdown_rules == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [(["wher"], r"unknown pushdown rules \['wher'\]; available: condition"), ("map", "list")],
+)
+def test_impulse_config_disabled_pushdown_rules_rejects_invalid(value, match):
+    config_json = {
+        **impulse_config_JSON,
+        "query_engine": {"solver": "DefaultSolver", "disabled_pushdown_rules": value},
+    }
+    with pytest.raises(ValidationError, match=match):
+        ImpulseConfig.model_validate(config_json)
+
+
 def test_impulse_config_from_dict_no_measurement_dim_provided():
     """Test ImpulseConfig with no measurement dimension info provided."""
     config_json = impulse_config_JSON.copy()

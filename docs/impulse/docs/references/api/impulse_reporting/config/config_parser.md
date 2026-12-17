@@ -239,6 +239,9 @@ Configuration for the query engine solver.
   counts once per pushed-down expression reading it).  A chunk is processed
   as one group: larger chunks need more memory per group.  Must be
   ``>= 1``; only used with ``enable_pushdown``.
+- `disabled_pushdown_rules` (`list[str], default=[]`): Names of pushdown rules to turn off, e.g. ``["condition"]``; their subtrees
+  are evaluated in pandas, with unchanged results.  Unknown names fail
+  validation.  Only used with ``enable_pushdown``.
 
 **Notes**:
 

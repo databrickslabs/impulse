@@ -30,6 +30,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     ResamplePushdownRule,
     Shape,
+    default_rules,
 )
 from impulse_query_engine.analyze.query.optimizer.traversal import Classifier, discover
 
@@ -404,6 +405,33 @@ class TestRuleNames:
         )
         with pytest.raises(ValueError, match="two different pushdown rules"):
             plan.producer_groups()
+
+
+class TestDisabledRules:
+    _ALL = ["resample", "condition", "map", "debounce", "merge_intervals", "filter"]
+
+    def test_all_built_in_rules_by_default(self):
+        assert [rule.name for rule in default_rules()] == self._ALL
+
+    def test_disabled_rules_are_dropped(self):
+        rules = default_rules(disabled=["condition", "filter", "condition"])
+        assert [rule.name for rule in rules] == ["resample", "map", "debounce", "merge_intervals"]
+
+    def test_unknown_names_are_rejected_listing_the_rules(self):
+        with pytest.raises(ValueError, match=r"\['wher'\]; available: condition, debounce"):
+            default_rules(disabled=["condition", "wher"])
+
+    def test_a_bare_string_is_rejected(self):
+        with pytest.raises(TypeError, match="list of names"):
+            default_rules(disabled="condition")
+
+    def test_a_disabled_rule_is_not_planned(self, rpm, spd):
+        selections = (rpm > 4000, (rpm > 4000).debounce(1e6), spd.resample(1e6))
+        assert len(_plan(*selections).pushdowns_by_variant) == 3
+        # The interval rules compute on the condition's intervals, so they stop too.
+        plan = _plan(*selections, rules=default_rules(disabled=["condition"]))
+        assert _described(plan) == [_RESAMPLE]
+        assert plan.raw_selector_ids == {rpm.selector_id}
 
 
 class _Opaque(TimeSeriesExpression):

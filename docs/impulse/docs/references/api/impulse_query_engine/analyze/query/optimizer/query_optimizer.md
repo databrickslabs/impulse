@@ -8,10 +8,15 @@ Rule-based optimizer choosing the subtrees Spark computes ahead of the pandas UD
 #### default\_rules
 
 ```python
-def default_rules() -> tuple[PushdownRule, ...]
+def default_rules(disabled: Iterable[str] = ()) -> tuple[PushdownRule, ...]
 ```
 
-All built-in pushdown rules.
+All built-in pushdown rules except the *disabled* ones, by rule name.
+
+**Raises**:
+
+- `TypeError`: If *disabled* is a single string instead of a collection of names.
+- `ValueError`: If a name in *disabled* is not a built-in rule.
 
 ## QueryOptimizer
 

@@ -30,6 +30,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     apply_pushdowns,
     codec_for,
+    default_rules,
     finish_levels,
     finish_rows,
 )
@@ -369,6 +370,10 @@ class DefaultSolver(QuerySolver):
         counts once per pushed-down expression reading it).  A chunk is processed
         as one group: larger chunks need more memory per group.  Must be
         ``>= 1``; only used with ``enable_pushdown``.  Default ``500000``.
+    disabled_pushdown_rules : Iterable[str], optional
+        Names of built-in pushdown rules to turn off (see :func:`default_rules`); their
+        subtrees are evaluated in pandas.  Unknown names raise ``ValueError``.  Only
+        used with ``enable_pushdown``.  Default: none, all rules are on.
     """
 
     def __init__(
@@ -380,15 +385,22 @@ class DefaultSolver(QuerySolver):
         raw_encoder: RawEncoder = RawEncoder.RLE,
         enable_pushdown: bool = False,
         pushdown_chunk_rows: int = CHUNK_ROWS,
+        disabled_pushdown_rules: Iterable[str] = (),
     ):
         if pushdown_chunk_rows < 1:
             raise ValueError(f"pushdown_chunk_rows must be >= 1, got {pushdown_chunk_rows}")
+        if not isinstance(disabled_pushdown_rules, str):  # default_rules rejects a bare str
+            disabled_pushdown_rules = tuple(disabled_pushdown_rules)
+        # Validated even with pushdown off, so a misspelt name fails right away.
+        rules = default_rules(disabled=disabled_pushdown_rules)
         super().__init__(config=config)
         self.spark = spark
         self.is_raw_data = is_raw_data
         self.drop_implausible_data: bool = drop_implausible_data
         self.raw_encoder: RawEncoder = raw_encoder
-        self.optimizer: QueryOptimizer | None = QueryOptimizer() if enable_pushdown else None
+        self.optimizer: QueryOptimizer | None = QueryOptimizer(rules) if enable_pushdown else None
+        if enable_pushdown and disabled_pushdown_rules:
+            logger.info("Spark pushdown rules disabled: %s", sorted(set(disabled_pushdown_rules)))
         self.pushdown_chunk_rows: int = pushdown_chunk_rows
         # In RAW mode an is_plausible channels filter drops samples before raw
         # encoding, bridging intervals instead of splitting them. Reject it.

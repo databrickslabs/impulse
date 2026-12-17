@@ -57,6 +57,9 @@ column names exposed by `SolverConfig`.
   counts once per pushed-down expression reading it).  A chunk is processed
   as one group: larger chunks need more memory per group.  Must be
   ``>= 1``; only used with ``enable_pushdown``.  Default ``500000``.
+- `disabled_pushdown_rules` (`Iterable[str], optional`): Names of built-in pushdown rules to turn off (see `default_rules`); their
+  subtrees are evaluated in pandas.  Unknown names raise ``ValueError``.  Only
+  used with ``enable_pushdown``.  Default: none, all rules are on.
 
 #### filter\_container\_tags
 

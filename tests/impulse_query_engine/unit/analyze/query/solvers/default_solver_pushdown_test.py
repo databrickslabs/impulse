@@ -652,6 +652,18 @@ def test_pushdown_chunk_rows_must_be_positive(spark: SparkSession):
         DefaultSolver(spark, enable_pushdown=True, pushdown_chunk_rows=0)
 
 
+@pytest.mark.parametrize("enable_pushdown", [False, True])
+def test_unknown_disabled_pushdown_rules_are_rejected(spark: SparkSession, enable_pushdown):
+    with pytest.raises(ValueError, match="unknown pushdown rules \\['wher'\\]; available"):
+        DefaultSolver(spark, enable_pushdown=enable_pushdown, disabled_pushdown_rules=["wher"])
+
+
+def test_disabled_pushdown_rules_are_not_in_the_optimizer(spark: SparkSession):
+    solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=["map"])
+    assert "map" not in {rule.name for rule in solver.optimizer.rules}
+    assert "condition" in {rule.name for rule in solver.optimizer.rules}
+
+
 @pytest.mark.parametrize(
     ("solver_kwargs", "expected"), [({}, 500_000), ({"pushdown_chunk_rows": 9}, 9)]
 )

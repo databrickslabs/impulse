@@ -8,7 +8,7 @@ from typing import Annotated, Any, Self
 import pydantic
 from pydantic import AfterValidator, BaseModel, field_validator, model_validator, ConfigDict
 
-from impulse_query_engine.analyze.query.optimizer import CHUNK_ROWS
+from impulse_query_engine.analyze.query.optimizer import CHUNK_ROWS, default_rules
 from impulse_query_engine.analyze.query.solvers.solver_config import RawEncoder, SolverConfig
 from impulse_query_engine.measurement_db import AbstractMeasurementDB, MeasurementDBConfig
 from impulse_query_engine.measurement_db_registry import resolve_measurement_db
@@ -408,6 +408,10 @@ class QueryEngine(BaseModel):
         counts once per pushed-down expression reading it).  A chunk is processed
         as one group: larger chunks need more memory per group.  Must be
         ``>= 1``; only used with ``enable_pushdown``.
+    disabled_pushdown_rules : list[str], default=[]
+        Names of pushdown rules to turn off, e.g. ``["condition"]``; their subtrees
+        are evaluated in pandas, with unchanged results.  Unknown names fail
+        validation.  Only used with ``enable_pushdown``.
 
     Notes
     -----
@@ -438,6 +442,7 @@ class QueryEngine(BaseModel):
     max_containers_per_batch: int | None = None
     enable_pushdown: bool = False
     pushdown_chunk_rows: int = CHUNK_ROWS
+    disabled_pushdown_rules: list[str] = []
 
     @model_validator(mode="before")
     @classmethod
@@ -513,6 +518,13 @@ class QueryEngine(BaseModel):
         """Average rows per chunk of a pushed-down channel in the Spark pushdown pass."""
         if value < 1:
             raise ValueError("pushdown_chunk_rows must be >= 1.")
+        return value
+
+    @field_validator("disabled_pushdown_rules", mode="after")
+    @classmethod
+    def _validate_disabled_pushdown_rules(cls, value: list[str]) -> list[str]:
+        """Only names of built-in pushdown rules."""
+        default_rules(disabled=value)
         return value
 
     @model_validator(mode="after")

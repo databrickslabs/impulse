@@ -23,9 +23,19 @@ from .rules import (
 from .traversal import Classifier, discover
 
 
-def default_rules() -> tuple[PushdownRule, ...]:
-    """All built-in pushdown rules."""
-    return (
+def default_rules(disabled: Iterable[str] = ()) -> tuple[PushdownRule, ...]:
+    """All built-in pushdown rules except the *disabled* ones, by rule name.
+
+    Raises
+    ------
+    TypeError
+        If *disabled* is a single string instead of a collection of names.
+    ValueError
+        If a name in *disabled* is not a built-in rule.
+    """
+    if isinstance(disabled, str):
+        raise TypeError(f"disabled pushdown rules must be a list of names, got {disabled!r}")
+    rules = (
         ResamplePushdownRule(),
         ConditionPushdownRule(),
         MapPushdownRule(),
@@ -33,6 +43,12 @@ def default_rules() -> tuple[PushdownRule, ...]:
         MergeIntervalsPushdownRule(),
         FilterPushdownRule(),
     )
+    disabled = set(disabled)
+    available = sorted(rule.name for rule in rules)
+    unknown = sorted(disabled - set(available))
+    if unknown:
+        raise ValueError(f"unknown pushdown rules {unknown}; available: {', '.join(available)}")
+    return tuple(rule for rule in rules if rule.name not in disabled)
 
 
 class QueryOptimizer:
