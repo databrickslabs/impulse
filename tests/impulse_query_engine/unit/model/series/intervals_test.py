@@ -333,6 +333,116 @@ def test_or_nooverlap2():
     nptest.assert_array_equal([3, 5], result.tends)
 
 
+NAN = np.nan
+
+
+def _assert_or(a: Intervals, b: Intervals, tstarts: list, tends: list):
+    """Assert ``a | b`` and ``b | a`` both give the expected intervals."""
+    for result in (a | b, b | a):
+        nptest.assert_array_equal(tstarts, result.tstarts)
+        nptest.assert_array_equal(tends, result.tends)
+
+
+@pytest.mark.parametrize(
+    "a, b, tstarts, tends",
+    [
+        # nested across the operands
+        (([0], [10]), ([2], [3]), [0], [10]),
+        (([0], [10]), ([2, 5], [3, 6]), [0], [10]),
+        (([0], [10]), ([2, 8], [3, 12]), [0], [12]),
+        (([0, 20], [10, 30]), ([2, 22], [3, 23]), [0, 20], [10, 30]),
+        # equal starts
+        (([0], [5]), ([0], [2]), [0], [5]),
+        (([0, 7], [5, 8]), ([0, 7], [2, 9]), [0, 7], [5, 9]),
+        # consecutive intervals
+        (([0], [1]), ([1], [2]), [0], [2]),
+        # NaN ends: ignored in a run's end, never absorb the next interval
+        (([0], [5]), ([2, 4], [NAN, 6]), [0], [6]),
+        (([0], [5]), ([2], [NAN]), [0], [5]),
+        (([0], [NAN]), ([3], [4]), [0, 3], [NAN, 4]),
+        # a trailing zero-duration point at the largest earlier end stays apart
+        (([8, 10], [10, 10]), ([3], [5]), [3, 8, 10], [5, 10, 10]),
+        (([8, 10], [10, 10]), ([0], [10]), [0, 10], [10, 10]),
+        # a trailing point covered by an interval of the other operand merges
+        (([8, 10], [10, 10]), ([0], [12]), [0], [12]),
+        (([8, 10], [10, 10]), ([9], [11]), [8], [11]),
+        # empty operands
+        (([], []), ([2, 5], [3, 6]), [2, 5], [3, 6]),
+        (([], []), ([], []), [], []),
+    ],
+)
+def test_or_cases(a, b, tstarts, tends):
+    _assert_or(Intervals(*a), Intervals(*b), tstarts, tends)
+
+
+def test_or_conditions_nested():
+    veh_spd = SampleSeries([0.0], [10.0], [5.0])
+    eng_spd = SampleSeries([0.0, 2.0, 3.0], [2.0, 3.0, 10.0], [1000.0, 3500.0, 1000.0])
+    _assert_or(veh_spd > 0, eng_spd > 3000, [0], [10])
+
+
+def _random_operand(rng: np.random.Generator, nan_ends: bool) -> Intervals:
+    """Sorted, non-overlapping intervals on an integer grid, like a condition's result."""
+    tstarts, tends = [], []
+    t = int(rng.integers(0, 4))
+    for _ in range(int(rng.integers(0, 6))):
+        t += int(rng.choice([0, 0, 1, 2, 3]))
+        tstarts.append(t)
+        t += int(rng.integers(1, 6))
+        tends.append(t)
+    if tstarts and rng.random() < 0.3:  # the closed last point of a series
+        tstarts.append(t)
+        tends.append(t)
+    tends = np.array(tends, dtype=float)
+    if nan_ends:
+        tends[rng.random(len(tends)) < 0.2] = np.nan
+    return Intervals(np.array(tstarts, dtype=float), tends)
+
+
+def _reference_or(a: Intervals, b: Intervals) -> Intervals:
+    """The union, one interval at a time, sorted by start, then end (NaN last)."""
+    pairs = sorted(
+        zip([*a.tstarts, *b.tstarts], [*a.tends, *b.tends], strict=True),
+        key=lambda p: (p[0], np.isnan(p[1]), 0.0 if np.isnan(p[1]) else p[1]),
+    )
+    runs, reach = [], NAN
+    for i, (s, e) in enumerate(pairs):
+        trailing_point = 0 < i == len(pairs) - 1 and s == e == reach
+        if runs and s <= reach and not trailing_point:
+            runs[-1][1] = np.fmax(runs[-1][1], e)
+        else:
+            runs.append([s, e])
+        reach = np.fmax(reach, e)
+    return Intervals([r[0] for r in runs], [r[1] for r in runs])
+
+
+def _covered(iv: Intervals, probes: np.ndarray) -> np.ndarray:
+    return ((iv.tstarts[:, None] <= probes) & (probes < iv.tends[:, None])).any(axis=0)
+
+
+@pytest.mark.parametrize("nan_ends", [False, True])
+def test_or_random_against_reference(nan_ends):
+    rng = np.random.default_rng(7)
+    probes = np.arange(0.0, 60.0, 0.5)
+    for _ in range(500):
+        a, b = _random_operand(rng, nan_ends), _random_operand(rng, nan_ends)
+        expected = _reference_or(a, b)
+        _assert_or(a, b, expected.tstarts, expected.tends)
+        if nan_ends:
+            continue
+        result = a | b
+        # half-open coverage of the union is the coverage of either operand
+        nptest.assert_array_equal(
+            _covered(a, probes) | _covered(b, probes), _covered(result, probes)
+        )
+        # runs with gaps between them; only the last may be a point touching the run before it
+        assert (result.tstarts[:-1] < result.tends[:-1]).all()
+        gaps = result.tstarts[1:] > result.tends[:-1]
+        if len(result) > 1 and result.tstarts[-1] == result.tends[-1]:
+            gaps[-1] = result.tstarts[-1] >= result.tends[-2]
+        assert gaps.all()
+
+
 # --- merge_intervals tests ---
 
 
