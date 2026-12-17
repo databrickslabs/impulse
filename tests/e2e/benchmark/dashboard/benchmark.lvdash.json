@@ -422,6 +422,9 @@
         "  concat(p.scenario, ' vs ', p.reference) AS pair,\n",
         "  CASE WHEN c.same_run THEN 'this run' ELSE concat('stored, run ', c.reference_run) END\n",
         "    AS reference_run,\n",
+        "  p.container_shuffle_rows AS pushdown_rows, f.container_shuffle_rows AS reference_rows,\n",
+        "  f.container_shuffle_rows / nullif(p.container_shuffle_rows, 0) AS row_reduction,\n",
+        "  p.max_broadcast_bytes / power(2, 20) AS max_broadcast_mib, p.max_photon_fallbacks,\n",
         "  f.wall_s / p.wall_s AS wall_speedup, f.task_s / p.task_s AS task_time_speedup,\n",
         "  CASE WHEN coalesce(size(p.hashes), -1) <= 0 THEN 'no rows_hash' WHEN p.hashes = f.hashes THEN 'identical'\n",
         "    ELSE 'different' END AS gold_tables,\n",
@@ -2492,8 +2495,8 @@
                       "expression": "`pair`"
                     },
                     {
-                      "name": "wall_speedup",
-                      "expression": "AVG(`wall_speedup`)"
+                      "name": "task_time_speedup",
+                      "expression": "AVG(`task_time_speedup`)"
                     }
                   ],
                   "disaggregated": false
@@ -2512,7 +2515,7 @@
                   "displayName": "Run"
                 },
                 "y": {
-                  "fieldName": "wall_speedup",
+                  "fieldName": "task_time_speedup",
                   "scale": {
                     "type": "quantitative"
                   },
@@ -2535,7 +2538,7 @@
               },
               "frame": {
                 "showTitle": true,
-                "title": "Wall time speedup"
+                "title": "Task time speedup"
               }
             }
           },
@@ -2626,6 +2629,26 @@
                     {
                       "name": "reference_run",
                       "expression": "`reference_run`"
+                    },
+                    {
+                      "name": "pushdown_rows",
+                      "expression": "`pushdown_rows`"
+                    },
+                    {
+                      "name": "reference_rows",
+                      "expression": "`reference_rows`"
+                    },
+                    {
+                      "name": "row_reduction",
+                      "expression": "`row_reduction`"
+                    },
+                    {
+                      "name": "max_broadcast_mib",
+                      "expression": "`max_broadcast_mib`"
+                    },
+                    {
+                      "name": "max_photon_fallbacks",
+                      "expression": "`max_photon_fallbacks`"
                     }
                   ],
                   "disaggregated": true,
@@ -2725,6 +2748,26 @@
                         }
                       ]
                     }
+                  },
+                  {
+                    "fieldName": "pushdown_rows",
+                    "displayName": "Rows to container repartition"
+                  },
+                  {
+                    "fieldName": "reference_rows",
+                    "displayName": "Rows without pushdown"
+                  },
+                  {
+                    "fieldName": "row_reduction",
+                    "displayName": "Row reduction (x)"
+                  },
+                  {
+                    "fieldName": "max_broadcast_mib",
+                    "displayName": "Max broadcast (MiB)"
+                  },
+                  {
+                    "fieldName": "max_photon_fallbacks",
+                    "displayName": "Photon fallbacks"
                   },
                   {
                     "fieldName": "plan_invariants",
