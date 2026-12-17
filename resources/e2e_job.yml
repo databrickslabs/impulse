@@ -74,13 +74,6 @@ resources:
           run_if: ALL_DONE
           notebook_task: {notebook_path: ../tests/e2e/e2e_rpm_histogram.py, base_parameters: *params}
 
-        - task_key: sync_parity
-          environment_key: e2e_env
-          disable_auto_optimization: true
-          depends_on: [{task_key: rpm_histogram}]
-          run_if: ALL_DONE
-          notebook_task: {notebook_path: ../tests/e2e/e2e_sync_parity.py, base_parameters: *params}
-
         # Lane 3.
         - task_key: incremental_updates
           environment_key: e2e_env
@@ -164,7 +157,6 @@ resources:
             - {task_key: incremental_updates}
             - {task_key: events}
             - {task_key: pushdown}
-            - {task_key: sync_parity}
             - {task_key: fleet_setup}
             - {task_key: fleet_report}
             - {task_key: fleet_pushdown}

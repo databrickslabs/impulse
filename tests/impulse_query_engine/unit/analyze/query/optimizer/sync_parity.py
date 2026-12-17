@@ -1,9 +1,5 @@
-"""Random parity of the sync pass against pandas: cases, data and a pipeline-level runner.
-
-Shared by ``sync_parity_test.py`` (a small, pinned subset) and the Databricks e2e task
-``sync_parity`` (``tests/e2e/e2e_sync_parity.py``, the full sweep).  Imports nothing from the
-test suite, so the e2e notebook can load it by path.
-"""
+"""Random parity of the sync pass against pandas: cases, data and a pipeline-level runner,
+used by ``sync_parity_test.py`` and the code-size tests of ``pipeline_test.py``."""
 
 from __future__ import annotations
 

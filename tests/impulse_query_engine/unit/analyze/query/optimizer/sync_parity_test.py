@@ -1,10 +1,8 @@
 # pylint: disable=missing-function-docstring
-"""The sync pass equals pandas on random series: a pinned subset of the e2e ``sync_parity`` sweep.
+"""The sync pass equals pandas on random series (``sync_parity``): the cases one by one on a
+pinned subset of the data configurations, and all cases on all configurations in one solve."""
 
-The full sweep (every case on every data configuration, chunk sizes 1, 4 and 1000, more
-containers) runs on Databricks (``tests/e2e/e2e_sync_parity.py``).
-"""
-
+import pyspark.sql.types as T
 import pytest
 from pyspark.sql import SparkSession
 
@@ -14,6 +12,7 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.sync_parity import 
     CONFIGS,
     make_data,
     run,
+    sweep,
 )
 
 #: Every data configuration for the basic shapes, two for the compositions.
@@ -39,3 +38,10 @@ def test_sync_pass_equals_pandas(spark: SparkSession, case, config):
         # The sync pass computed something: a where is pushed in every case.
         assert not result.plan.sync_layout.is_empty
         assert result.shipped_rows > 0
+
+
+@pytest.mark.parametrize("chunk_rows", [1, 4, 1000])
+@pytest.mark.parametrize("time_type", [T.DoubleType(), T.LongType()], ids=["double", "long"])
+def test_all_cases_on_all_data_in_one_solve(spark: SparkSession, time_type, chunk_rows):
+    # Each case on channels of its own, each data configuration on containers of its own.
+    assert sweep(spark, time_type, chunk_rows, containers=30) == []
