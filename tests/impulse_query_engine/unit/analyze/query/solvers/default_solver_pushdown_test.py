@@ -2,6 +2,7 @@
 """DefaultSolver with ``enable_pushdown``: identical results, fewer rows into the UDF."""
 
 import dataclasses
+import logging
 import re
 from collections import Counter
 from functools import partial
@@ -662,6 +663,19 @@ def test_disabled_pushdown_rules_are_not_in_the_optimizer(spark: SparkSession):
     solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=["map"])
     assert "map" not in {rule.name for rule in solver.optimizer.rules}
     assert "condition" in {rule.name for rule in solver.optimizer.rules}
+
+
+def test_disabling_every_rule_turns_pushdown_off(spark: SparkSession):
+    every_rule = [rule.name for rule in QueryOptimizer().rules]
+    solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=every_rule)
+    assert solver.optimizer is None
+
+
+def test_disabled_pushdown_rules_without_pushdown_warn(spark: SparkSession, caplog):
+    with caplog.at_level(logging.WARNING):
+        solver = DefaultSolver(spark, disabled_pushdown_rules=["map"])
+    assert solver.optimizer is None
+    assert "disabled_pushdown_rules ['map'] has no effect" in caplog.text
 
 
 @pytest.mark.parametrize(

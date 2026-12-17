@@ -14,8 +14,7 @@ import pytest
 from pyspark.sql import DataFrame
 
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
-from impulse_query_engine.analyze.query.optimizer import ResamplePushdownRule
-from impulse_query_engine.analyze.query.solvers import default_solver
+from impulse_query_engine.analyze.query.optimizer import ResamplePushdownRule, query_optimizer
 from impulse_query_engine.analyze.query.solvers.default_solver import DefaultSolver
 from impulse_query_engine.analyze.query.solvers.solver_config import (
     ChannelMappingConfig,
@@ -138,9 +137,7 @@ class TestNativeCalculatedChannels:
 
     def test_two_rules_share_the_reads(self, spark, key_value_store_db, udf_calls, monkeypatch):
         monkeypatch.setattr(
-            default_solver,
-            "default_rules",
-            lambda **_: (ResamplePushdownRule(), DiffRule()),
+            query_optimizer, "default_rules", lambda: (ResamplePushdownRule(), DiffRule())
         )
 
         def channels(q):

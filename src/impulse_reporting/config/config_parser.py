@@ -8,7 +8,7 @@ from typing import Annotated, Any, Self
 import pydantic
 from pydantic import AfterValidator, BaseModel, field_validator, model_validator, ConfigDict
 
-from impulse_query_engine.analyze.query.optimizer import CHUNK_ROWS, default_rules
+from impulse_query_engine.analyze.query.optimizer import CHUNK_ROWS, QueryOptimizer
 from impulse_query_engine.analyze.query.solvers.solver_config import RawEncoder, SolverConfig
 from impulse_query_engine.measurement_db import AbstractMeasurementDB, MeasurementDBConfig
 from impulse_query_engine.measurement_db_registry import resolve_measurement_db
@@ -524,7 +524,7 @@ class QueryEngine(BaseModel):
     @classmethod
     def _validate_disabled_pushdown_rules(cls, value: list[str]) -> list[str]:
         """Only names of built-in pushdown rules."""
-        default_rules(disabled=value)
+        QueryOptimizer(disabled=value)
         return value
 
     @model_validator(mode="after")

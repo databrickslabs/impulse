@@ -30,7 +30,6 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     ResamplePushdownRule,
     Shape,
-    default_rules,
 )
 from impulse_query_engine.analyze.query.optimizer.traversal import Classifier, discover
 
@@ -411,27 +410,47 @@ class TestDisabledRules:
     _ALL = ["resample", "condition", "map", "debounce", "merge_intervals", "filter"]
 
     def test_all_built_in_rules_by_default(self):
-        assert [rule.name for rule in default_rules()] == self._ALL
+        assert [rule.name for rule in QueryOptimizer().rules] == self._ALL
+        assert QueryOptimizer().disabled == frozenset()
 
-    def test_disabled_rules_are_dropped(self):
-        rules = default_rules(disabled=["condition", "filter", "condition"])
-        assert [rule.name for rule in rules] == ["resample", "map", "debounce", "merge_intervals"]
+    def test_disabled_rules_are_left_out(self):
+        optimizer = QueryOptimizer(disabled=["condition", "filter", "condition"])
+        assert [rule.name for rule in optimizer.rules] == [
+            "resample",
+            "map",
+            "debounce",
+            "merge_intervals",
+        ]
+        assert optimizer.disabled == {"condition", "filter"}
+
+    def test_disabled_applies_to_custom_rules(self):
+        assert QueryOptimizer([ResamplePushdownRule()], disabled=["resample"]).rules == ()
+        with pytest.raises(ValueError, match="available: resample$"):
+            QueryOptimizer([ResamplePushdownRule()], disabled=["condition"])
 
     def test_unknown_names_are_rejected_listing_the_rules(self):
         with pytest.raises(ValueError, match=r"\['wher'\]; available: condition, debounce"):
-            default_rules(disabled=["condition", "wher"])
+            QueryOptimizer(disabled=["condition", "wher"])
 
     def test_a_bare_string_is_rejected(self):
         with pytest.raises(TypeError, match="list of names"):
-            default_rules(disabled="condition")
+            QueryOptimizer(disabled="condition")
 
     def test_a_disabled_rule_is_not_planned(self, rpm, spd):
         selections = (rpm > 4000, (rpm > 4000).debounce(1e6), spd.resample(1e6))
         assert len(_plan(*selections).pushdowns_by_variant) == 3
         # The interval rules compute on the condition's intervals, so they stop too.
-        plan = _plan(*selections, rules=default_rules(disabled=["condition"]))
+        plan = QueryOptimizer(disabled=["condition"]).optimize(selections, _LONG)
         assert _described(plan) == [_RESAMPLE]
         assert plan.raw_selector_ids == {rpm.selector_id}
+
+    def test_compositions_on_a_disabled_rule_are_not_planned(self, rpm):
+        assert not _plan(rpm.resample(1e6) > 4000).is_empty
+        assert (
+            QueryOptimizer(disabled=["resample"])
+            .optimize([rpm.resample(1e6) > 4000], _LONG)
+            .is_empty
+        )
 
 
 class _Opaque(TimeSeriesExpression):

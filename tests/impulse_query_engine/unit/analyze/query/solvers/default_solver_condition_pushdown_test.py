@@ -289,7 +289,7 @@ class TestUdfRoute:
         )
         _assert_same(on, off)
         assert any(len(intervals) > 0 for intervals in on["rpm_low"])
-        # rpm is shipped raw, also for the interval operations on top; spd is still resampled in Spark.
+        # rpm is shipped raw, also under the interval operations; spd is resampled in Spark.
         assert {v for (ch, v) in udf_rows[1] if ch == 5} == {RAW_VARIANT}
         assert {v for (ch, v) in udf_rows[1] if ch == 7} == {1}
 

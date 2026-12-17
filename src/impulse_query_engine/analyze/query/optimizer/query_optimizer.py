@@ -23,19 +23,9 @@ from .rules import (
 from .traversal import Classifier, discover
 
 
-def default_rules(disabled: Iterable[str] = ()) -> tuple[PushdownRule, ...]:
-    """All built-in pushdown rules except the *disabled* ones, by rule name.
-
-    Raises
-    ------
-    TypeError
-        If *disabled* is a single string instead of a collection of names.
-    ValueError
-        If a name in *disabled* is not a built-in rule.
-    """
-    if isinstance(disabled, str):
-        raise TypeError(f"disabled pushdown rules must be a list of names, got {disabled!r}")
-    rules = (
+def default_rules() -> tuple[PushdownRule, ...]:
+    """All built-in pushdown rules."""
+    return (
         ResamplePushdownRule(),
         ConditionPushdownRule(),
         MapPushdownRule(),
@@ -43,12 +33,6 @@ def default_rules(disabled: Iterable[str] = ()) -> tuple[PushdownRule, ...]:
         MergeIntervalsPushdownRule(),
         FilterPushdownRule(),
     )
-    disabled = set(disabled)
-    available = sorted(rule.name for rule in rules)
-    unknown = sorted(disabled - set(available))
-    if unknown:
-        raise ValueError(f"unknown pushdown rules {unknown}; available: {', '.join(available)}")
-    return tuple(rule for rule in rules if rule.name not in disabled)
 
 
 class QueryOptimizer:
@@ -75,16 +59,35 @@ class QueryOptimizer:
     ----------
     rules : Sequence[PushdownRule], optional
         Rules to apply, in priority order.  Defaults to :func:`default_rules`.
+    disabled : Iterable[str], optional
+        Names of rules in *rules* to leave out.  Default: none.
+
+    Raises
+    ------
+    TypeError
+        If *disabled* is a single string instead of a collection of names.
+    ValueError
+        If rule names are invalid or not unique, or a name in *disabled* is not a rule.
     """
 
-    def __init__(self, rules: Sequence[PushdownRule] | None = None):
-        self.rules: tuple[PushdownRule, ...] = (
-            tuple(rules) if rules is not None else default_rules()
-        )
-        names = [check_name("rule", rule.name) for rule in self.rules]
+    def __init__(self, rules: Sequence[PushdownRule] | None = None, disabled: Iterable[str] = ()):
+        if isinstance(disabled, str):
+            raise TypeError(f"disabled pushdown rules must be a list of names, got {disabled!r}")
+        rules = tuple(rules) if rules is not None else default_rules()
+        names = [check_name("rule", rule.name) for rule in rules]
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise ValueError(f"pushdown rule names must be unique: {duplicates}")
+        #: Names of the rules left out.
+        self.disabled: frozenset[str] = frozenset(disabled)
+        unknown = sorted(self.disabled - set(names))
+        if unknown:
+            raise ValueError(
+                f"unknown pushdown rules {unknown}; available: {', '.join(sorted(names))}"
+            )
+        self.rules: tuple[PushdownRule, ...] = tuple(
+            rule for rule in rules if rule.name not in self.disabled
+        )
 
     def optimize(
         self,
