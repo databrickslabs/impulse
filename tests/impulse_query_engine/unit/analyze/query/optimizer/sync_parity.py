@@ -46,38 +46,57 @@ def sel(name: str, alias: bool = False) -> TimeSeriesSelector:
     return TimeSeriesSelector(TagSelector("channel_name") == name, uses_alias=alias)
 
 
-a, b, c = sel("a"), sel("b"), sel("c")
-aa, ba, ca = sel("a", alias=True), sel("b", alias=True), sel("c", alias=True)
+#: A selector by channel name and alias flag, as a case builds its expressions.
+Selectors = Callable[..., TimeSeriesSelector]
 
 
 @dataclass(frozen=True)
 class Case:
-    """Expressions solved together, and the conversion factors of aliased channels."""
+    """Expressions solved together, built on selectors of the channels ``a`` to ``d``, and the
+    conversion factors of aliased channels by name."""
 
-    exprs: Callable[[], list]
+    build: Callable[[Selectors], list]
     factors: Mapping[str, float] = field(default_factory=dict)
+
+    def exprs(self, selectors: Selectors = sel) -> list:
+        return self.build(selectors)
+
+
+def _where_alias(s: Selectors) -> list:
+    b, aa, ba, ca = s("b"), s("a", True), s("b", True), s("c", True)
+    return [aa.where(ba > 4), (aa * 3).where(ca > 2), aa.where(b > 4) > 3]
 
 
 CASES: dict[str, Case] = {
-    "where": Case(lambda: [a.where(b > 4)]),
-    "where_same_channel": Case(lambda: [a.where(a < 5)]),
-    "where_map_leaf": Case(lambda: [(a * 2).where(b > 4)]),
-    "where_map_condition": Case(lambda: [a.where((b * 2) > 9)]),
-    "where_thresholds": Case(lambda: [a.where(b > 2), a.where(b > 6), c.where(b <= 3)]),
-    "above_condition": Case(lambda: [a.where(b > 4) > 3]),
-    "above_debounce": Case(lambda: [(a.where(b > 4) > 3).debounce(2.0)]),
-    "above_merge_filter": Case(lambda: [(a.where(b > 4) >= 3).merge_intervals(2.0).filter(2.0)]),
-    "above_map": Case(lambda: [a.where(b > 4) * 2 + 1, (a.where(b > 4) * 2) > 9]),
-    "two_nodes_shared": Case(lambda: [a.where(c > 4), b.where(c > 4)]),
-    "mixed_with_single": Case(lambda: [a.where(b > 4), b > 4, c > 4]),
+    "where": Case(lambda s: [s("a").where(s("b") > 4)]),
+    "where_same_channel": Case(lambda s: [s("a").where(s("a") < 5)]),
+    "where_map_leaf": Case(lambda s: [(s("a") * 2).where(s("b") > 4)]),
+    "where_map_condition": Case(lambda s: [s("a").where((s("b") * 2) > 9)]),
+    "where_thresholds": Case(
+        lambda s: [s("a").where(s("b") > 2), s("a").where(s("b") > 6), s("c").where(s("b") <= 3)]
+    ),
+    "above_condition": Case(lambda s: [s("a").where(s("b") > 4) > 3]),
+    "above_debounce": Case(lambda s: [(s("a").where(s("b") > 4) > 3).debounce(2.0)]),
+    "above_merge_filter": Case(
+        lambda s: [(s("a").where(s("b") > 4) >= 3).merge_intervals(2.0).filter(2.0)]
+    ),
+    "above_map": Case(
+        lambda s: [s("a").where(s("b") > 4) * 2 + 1, (s("a").where(s("b") > 4) * 2) > 9]
+    ),
+    "two_nodes_shared": Case(lambda s: [s("a").where(s("c") > 4), s("b").where(s("c") > 4)]),
+    "mixed_with_single": Case(lambda s: [s("a").where(s("b") > 4), s("b") > 4, s("c") > 4]),
     "absorb_debounce_map": Case(
-        lambda: [a.where(b > 4), (b > 4).debounce(2.0), (b < 2).filter(1.0), a * 2 > 5]
+        lambda s: [
+            s("a").where(s("b") > 4),
+            (s("b") > 4).debounce(2.0),
+            (s("b") < 2).filter(1.0),
+            s("a") * 2 > 5,
+        ]
     ),
-    "raw_elsewhere": Case(lambda: [a.where(b > 4), a.max(), c.where(b < 3)]),
-    "alias": Case(
-        lambda: [aa.where(ba > 4), (aa * 3).where(ca > 2), aa.where(b > 4) > 3],
-        factors={"a": 2.5, "b": 0.1, "c": 1.7},
+    "raw_elsewhere": Case(
+        lambda s: [s("a").where(s("b") > 4), s("a").max(), s("c").where(s("b") < 3)]
     ),
+    "alias": Case(_where_alias, factors={"a": 2.5, "b": 0.1, "c": 1.7}),
 }
 
 
@@ -265,12 +284,23 @@ def selector_ids(exprs: list) -> dict[str, set[int]]:
 
 
 def run(spark, data: dict, case: Case, time_type: T.DataType, chunk_rows: int) -> Result:
-    """Each expression of *case* on *data*, through the pipeline and in pandas, compared.
+    """Each expression of *case* on *data*, through the pipeline and in pandas, compared."""
+    return compare(spark, data, case.exprs(), time_type, chunk_rows, case.factors)
+
+
+def compare(
+    spark,
+    data: dict,
+    exprs: list,
+    time_type: T.DataType,
+    chunk_rows: int,
+    factors: Mapping[str, float] | None = None,
+) -> Result:
+    """Each of *exprs* on *data*, through the pipeline and in pandas, compared.
 
     Every container with samples of a matched channel is compared, as it reaches the solve.
     """
-    exprs = case.exprs()
-    shipped = ship(spark, data, exprs, time_type, chunk_rows, case.factors)
+    shipped = ship(spark, data, exprs, time_type, chunk_rows, factors)
     finished = shipped.finished.join(shipped.channels, ["container_id", "channel_id"]).toPandas()
     raw = shipped.rows.join(shipped.channels, ["container_id", "channel_id"]).toPandas()
     pushed = {int(cid): rows for cid, rows in finished.groupby("container_id")}
@@ -294,3 +324,28 @@ def run(spark, data: dict, case: Case, time_type: T.DataType, chunk_rows: int) -
             if got is None or not same(got, expected):
                 mismatches.append((i, cid, show(expected), show(got)))
     return Result(mismatches, shipped.plan, len(finished))
+
+
+def sweep(spark, time_type: T.DataType, chunk_rows: int, containers: int) -> list[tuple]:
+    """Every case on every data configuration of *time_type*, in one solve.
+
+    Each case reads channels of its own (``a0``, ``b0``, ...), so the every-use policy decides
+    per case; each configuration fills containers of its own.  Returns the mismatches as
+    ``(case, config, expression, container, pandas, spark)``.
+    """
+    configs = [n for n, c in CONFIGS.items() if type(c.time_type) is type(time_type)]
+    exprs, origin, factors, data = [], [], {}, {}
+    for k, name in enumerate(CASES):
+        case = CASES[name]
+        built = case.exprs(lambda n, alias=False, k=k: sel(f"{n}{k}", alias))
+        exprs += built
+        origin += [(name, i) for i in range(len(built))]
+        factors.update({f"{n}{k}": f for n, f in case.factors.items()})
+        for j, config in enumerate(configs):
+            for (cid, channel), series in make_data(name, config, containers).items():
+                data[(j * containers + cid, f"{channel}{k}")] = series
+    result = compare(spark, data, exprs, time_type, chunk_rows, factors)
+    return [
+        (origin[i][0], configs[(cid - 1) // containers], origin[i][1], cid, expected, got)
+        for i, cid, expected, got in result.mismatches
+    ]
