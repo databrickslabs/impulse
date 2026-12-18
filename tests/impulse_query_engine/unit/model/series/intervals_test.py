@@ -382,7 +382,7 @@ def test_or_conditions_nested():
 
 
 def _random_operand(rng: np.random.Generator, nan_ends: bool) -> Intervals:
-    """Sorted, non-overlapping intervals on an integer grid, like a condition's result."""
+    """Sorted, non-overlapping intervals on an integer grid, maybe touching or with a last point."""
     tstarts, tends = [], []
     t = int(rng.integers(0, 4))
     for _ in range(int(rng.integers(0, 6))):
