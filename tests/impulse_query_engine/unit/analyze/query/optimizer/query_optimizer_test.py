@@ -201,6 +201,22 @@ class TestDiscovery:
         plan = _plan(stats, event)
         assert plan.pushed_selector_ids == {rpm.selector_id, spd.selector_id}
 
+    def test_stats_aggregator_event_filter_is_a_where_node(self, rpm, spd):
+        event = spd > 50
+        stats = StatsAggregator(
+            input_expressions=[rpm, spd], statistics=["max"], event_expression=event
+        )
+        found, leaves = discover(stats, Classifier([_MatchesWhere()]))
+        assert sorted(str(node) for node, _ in found) == sorted(
+            [str(rpm.where(event)), str(spd.where(event))]
+        )
+        # Only the event's own selector is reached outside the where nodes, and the
+        # walk agrees with get_selectors().
+        leaf_ids = [s.selector_id for s in leaves]
+        assert leaf_ids == [spd.selector_id]
+        walked = leaf_ids + [s.selector_id for _, p in found for s in p.consumed]
+        assert sorted(walked) == sorted(s.selector_id for s in stats.get_selectors())
+
     def test_inside_histogram_and_sequence_of_events(self, rpm, spd):
         plan = _plan(
             HistogramDuration(rpm.resample(1e6), bins=[0, 1000, 2000]),
@@ -236,6 +252,18 @@ class _MatchesAnyNode(ResamplePushdownRule):
 
     def supports(self, pushdown, context):
         return True
+
+
+class _MatchesWhere(_MatchesAnyNode):
+    """Claims every ``where`` node, consuming all selectors below it."""
+
+    name = "any_where"
+
+    def match(self, node, operand):
+        if node.operation != "where":
+            return None
+        selectors = node.get_selectors()
+        return Pushdown(rule=self, selector=selectors[0], params=(), consumed=tuple(selectors))
 
 
 class TestOnlyOperationsArePushedDown:

@@ -203,8 +203,8 @@ class StatsAggregator(Aggregation):
         """
         Set the expression for the statistics aggregation.
 
-        Creates a query engine StatsAggregator via the `.stats()` method
-        on the first input expression.
+        Creates a query engine StatsAggregator, which filters each input by the
+        event expression as ``input.where(event)`` nodes the query optimizer sees.
 
         Returns
         -------
@@ -734,6 +734,9 @@ class StatsAggregator(Aggregation):
           cached results; only appended when custom statistics are configured)
 
         Excludes: name, desc, units, page_number, report_id.
+
+        The hash covers the declared definition, not the expression the query
+        engine builds from it, so execution changes with identical results keep it.
 
         Returns
         -------

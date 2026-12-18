@@ -199,6 +199,9 @@ Only includes computation-affecting attributes:
 
 Excludes: name, desc, units, page_number, report_id.
 
+The hash covers the declared definition, not the expression the query
+engine builds from it, so execution changes with identical results keep it.
+
 **Returns**:
 
 `int`: Hash value representing the computation definition.

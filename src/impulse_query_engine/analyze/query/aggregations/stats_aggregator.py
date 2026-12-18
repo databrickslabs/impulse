@@ -8,6 +8,7 @@ import pyspark.sql.types as T
 from impulse_query_engine.analyze.metadata.tag_expression import TagExpression
 from impulse_query_engine.analyze.metadata.time_series_expression import (
     TimeSeriesExpression,
+    TimeSeriesOp,
     TimeSeriesSelector,
 )
 from impulse_query_engine.analyze.query.aggregations.statistic_type import StatisticType
@@ -36,7 +37,10 @@ class StatsAggregator(Aggregation):
 
     This aggregator evaluates input expressions to get SampleSeries instances,
     filters them by event intervals, and computes the requested statistics
-    for each interval.
+    for each interval. With an event expression, each input is held as
+    ``input.where(event_expression)``, so the filter is part of the expression
+    tree the query optimizer sees. ``input_expressions`` holds these nodes;
+    ``declared_inputs`` the inputs as passed.
 
     Besides the built-in statistics, two kinds of custom statistics can be
     injected:
@@ -94,7 +98,13 @@ class StatsAggregator(Aggregation):
             Names of the input expressions, parallel to ``input_expressions``.
             Required when any cross-channel statistic declares ``inputs``.
         """
-        self.input_expressions = input_expressions
+        # Only the wrapped inputs are kept: the optimizer walks this node's attributes,
+        # and a raw input found there would keep its raw channel data required.
+        self.input_expressions = (
+            [TimeSeriesOp("where", "cls", expr, event_expression) for expr in input_expressions]
+            if event_expression is not None
+            else list(input_expressions)
+        )
         self.event_expression = event_expression
         self.statistics = statistics if statistics is not None else []
         self.input_names = input_names
@@ -111,6 +121,14 @@ class StatsAggregator(Aggregation):
         # Separate numeric and string statistics for processing
         self._numeric_stats = [s for s in self.statistics if s in NUMERIC_STATISTICS]
         self._string_stats = [s for s in self.statistics if s in STRING_STATISTICS]
+
+    @property
+    def declared_inputs(self) -> list[TimeSeriesExpression]:
+        """The input expressions as passed, without the event filter."""
+        # A property is not in vars(self), so the optimizer's walk does not reach it.
+        if self.event_expression is None:
+            return self.input_expressions
+        return [filtered.args[0] for filtered in self.input_expressions]
 
     def _validate_custom_statistic_labels(self) -> None:
         """
@@ -219,7 +237,7 @@ class StatsAggregator(Aggregation):
             statistic.aggregation_labels for statistic in self.per_channel_custom_statistics
         ]
         return (
-            f"<StatsAggregator input_expressions={self.input_expressions}, "
+            f"<StatsAggregator input_expressions={self.declared_inputs}, "
             f"event_expression={self.event_expression}, statistics={self.statistics}, "
             f"cross_channel_custom_statistics={cross_channel}, "
             f"per_channel_custom_statistics={per_channel}>"
@@ -275,10 +293,10 @@ class StatsAggregator(Aggregation):
         Build the statistics aggregation from the cache.
 
         This method:
-        1. Evaluates each TimeSeriesExpression in input_expressions to get SampleSeries.
-        2. Evaluates event_expression to get Intervals defining event time ranges.
-        3. Filters each SampleSeries to only include samples within event intervals.
-        4. Computes requested statistics within each event interval.
+        1. Evaluates event_expression to get Intervals defining event time ranges.
+        2. Evaluates each input expression (filtered by the event intervals) to get
+           SampleSeries.
+        3. Computes requested statistics within each event interval.
 
         Parameters
         ----------
@@ -299,18 +317,12 @@ class StatsAggregator(Aggregation):
               non-degenerate event interval, aligned with ``event_timestamps``;
               empty when no cross-channel statistics are configured
         """
-        # Step 1: Evaluate input expressions to get SampleSeries instances
-        sample_series_list: list[SampleSeries] = []
-        for expr in self.input_expressions:
-            series = expr.build(cache)
-            sample_series_list.append(series)
-
-        # Step 2: Evaluate event_expression to get Intervals
         if self.event_expression is None:
+            sample_series_filtered = [expr.build(cache) for expr in self.input_expressions]
             # Create a single interval covering the entire series
             # Find min start and max end across all series
-            start_times = [series.start_time() for series in sample_series_list if len(series) > 0]
-            end_times = [series.end_time() for series in sample_series_list if len(series) > 0]
+            start_times = [s.start_time() for s in sample_series_filtered if len(s) > 0]
+            end_times = [s.end_time() for s in sample_series_filtered if len(s) > 0]
 
             if start_times and end_times:
                 min_start = min(t for t in start_times if not np.isnan(t))
@@ -320,12 +332,11 @@ class StatsAggregator(Aggregation):
                 # All series are empty
                 intervals = Intervals.empty()
 
-            # No pre-filtering needed when there's no event expression
-            sample_series_filtered = sample_series_list
-
         else:
             intervals = self.event_expression.build(cache)
-            sample_series_filtered = [s.where(intervals) for s in sample_series_list]
+            sample_series_filtered = [
+                self._build_filtered(expr, intervals, cache) for expr in self.input_expressions
+            ]
 
         # Canonical list of non-degenerate intervals, in order. event_timestamps,
         # each numeric_values[signal], and cross_channel_values are all aligned to it.
@@ -354,6 +365,19 @@ class StatsAggregator(Aggregation):
             ]
 
         return (event_timestamps, numeric_values, string_values, cross_channel_values)
+
+    @staticmethod
+    def _build_filtered(
+        filtered: TimeSeriesOp, intervals: Intervals, cache: SeriesCache
+    ) -> SampleSeries:
+        """Build an ``input.where(event)`` node from its input and the built event *intervals*."""
+        # A result precomputed for the node (e.g. pushed down to Spark) wins, as in
+        # TimeSeriesOp.build; otherwise the event is not evaluated once per input.
+        materialized = getattr(type(cache), "materialized", None)
+        if materialized is not None and (result := materialized(cache, filtered)) is not None:
+            return result
+        input_expression, _event_expression = filtered.args
+        return input_expression.build(cache).where(intervals)
 
     def _calculate_aggregations(self, sample_series, t_start, t_end) -> dict[str, float]:
         """
@@ -530,14 +554,14 @@ class StatsAggregator(Aggregation):
             Set of required tags for the aggregation.
         """
         tags = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             tags = tags.union(expr.required_tags())
         tags = tags.union(self.event_expression.required_tags()) if self.event_expression else tags
         return tags
 
     def required_container_tags(self) -> set[str]:
         tags = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             tags = tags.union(expr.required_container_tags())
         if self.event_expression is not None:
             tags = tags.union(self.event_expression.required_container_tags())
@@ -545,7 +569,7 @@ class StatsAggregator(Aggregation):
 
     def required_container_metrics(self) -> set[str]:
         metrics = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             metrics = metrics.union(expr.required_container_metrics())
         if self.event_expression is not None:
             metrics = metrics.union(self.event_expression.required_container_metrics())
@@ -561,7 +585,7 @@ class StatsAggregator(Aggregation):
             Combined selector expression for the aggregation.
         """
         selector_expr = None
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             expr_selector = expr.get_selector_expr()
             if selector_expr is None:
                 selector_expr = expr_selector
@@ -589,7 +613,7 @@ class StatsAggregator(Aggregation):
             Set of required tag expressions for the aggregation.
         """
         tag_exprs = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             tag_exprs = tag_exprs.union(expr.get_required_tag_exprs())
         tag_exprs = (
             tag_exprs.union(self.event_expression.get_required_tag_exprs())
@@ -599,6 +623,7 @@ class StatsAggregator(Aggregation):
         return tag_exprs
 
     def get_selectors(self) -> list[TimeSeriesSelector]:
+        # Over the where nodes, so the event counts once per input: matches the optimizer's walk.
         result: list[TimeSeriesSelector] = []
         for expr in self.input_expressions:
             result.extend(expr.get_selectors())

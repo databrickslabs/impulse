@@ -3,6 +3,7 @@
 import functools
 import hashlib
 
+from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
 from impulse_query_engine.analyze.query.aggregations.custom_statistic import (
     CrossChannelStatistic,
@@ -354,6 +355,30 @@ class TestStatsAggregatorDefinitionHash:
         )
 
         assert stats_agg.determine_definition_hash() == expected
+
+    def test_hash_values_are_stable(self):
+        """Pinned values: a changed hash recomputes every stored container in incremental mode."""
+        rpm = TimeSeriesSelector(TagSelector("channel_name") == "Engine RPM")
+        speed = TimeSeriesSelector(TagSelector("channel_name") == "Vehicle Speed")
+        no_event = StatsAggregator("s", [rpm], ["Engine RPM"], ["min", "max", "mean", "median"])
+        basic_event = StatsAggregator(
+            "s",
+            [rpm, speed],
+            ["Engine RPM", "Vehicle Speed"],
+            ["min", "max", "mean"],
+            event=BasicEvent(name="e", expr=(speed > 0) & (rpm > 1000)),
+        )
+        time_window = StatsAggregator(
+            "s",
+            [rpm],
+            ["Engine RPM"],
+            ["start", "end"],
+            event=TimeWindowEvent(name="w", window_length=10_000),
+        )
+
+        assert no_event.determine_definition_hash() == -8162627021269434074
+        assert basic_event.determine_definition_hash() == 2049334313673915555
+        assert time_window.determine_definition_hash() == -7115549440806495800
 
     def test_time_window_channel_time_changes_hash(self):
         """Statistics scoped to a TimeWindowEvent are computed per window, and the windows
