@@ -1804,7 +1804,9 @@ class DefaultSolver(QuerySolver):
         :meth:`PushdownPlan.native_targets`), the rows are produced in Spark from
         the derived rows and no pandas UDF runs.
         """
-        self._validate_calculated_channel_id_type(query)
+        # Validate the silver channel_id type first: it reads only the schema, while the
+        # prelude runs Spark jobs. Both paths carry the ids as long and cast them to this type.
+        channel_id_type = self.channel_id_type(self.spark, query)
         col_map = self.config.col_map
         q, joined_df, container_count, plan, targets = self._prepare_channels_join(
             query, channels_df, calculated_channels=selections
@@ -1838,25 +1840,11 @@ class DefaultSolver(QuerySolver):
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
             plan=plan,
         )
+        res = res.withColumn(
+            self.config.channel_id_col, F.col(self.config.channel_id_col).cast(channel_id_type)
+        )
 
         return attach_identity(res, selections, self.config.channel_id_col)
-
-    def _validate_calculated_channel_id_type(self, query) -> None:
-        """Raise unless the ``channels`` table's ``channel_id`` can hold calculated-channel ids.
-
-        :attr:`CalculatedChannel.channel_id` is a 31-bit integer, which only fits
-        ``IntegerType`` and ``LongType`` columns.  Only the table schema is read, so
-        the check runs no Spark job.
-        """
-        channels = self._apply_column_mapping(
-            query.db.channels(self.spark), self.config.channels.column_name_mapping
-        )
-        dtype = channels.schema[self.config.channel_id_col].dataType
-        if not isinstance(dtype, T.IntegerType | T.LongType):
-            raise ValueError(
-                "Calculated channels need an integer or long channel_id column, got "
-                f"{dtype.simpleString()}."
-            )
 
 
 def _native_result(calculated_channels, solve_selections):
