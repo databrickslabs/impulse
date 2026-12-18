@@ -174,8 +174,9 @@ rule-based optimizer finds expression subtrees that Spark can compute natively, 
 **before** the UDF, and ships their (smaller) result instead of the raw rows.
 
 [Pushdown Rules](pushdown_rules.md) lists the subtrees Spark computes today (`resample`,
-comparisons and arithmetic with a number, and `debounce`, `merge_intervals` and `filter` of
-comparisons), their limits and the planned rules. The subtree can sit anywhere in
+comparisons and arithmetic with a number, `debounce`, `merge_intervals` and `filter` of
+comparisons, and `where` on a comparison of the same or another channel), their limits and the
+planned rules. The subtree can sit anywhere in
 an expression, inside a `CalculatedChannel`, an aggregation, or an event condition; only the
 pushed-down part runs in Spark.
 
@@ -189,7 +190,9 @@ In a report config, set `query_engine.enable_pushdown` to `true`.
 All selections of a solve share the raw data of their channels, so a channel is pushed down only
 if **every** use of it in the solve is a pushed-down subtree. If the same channel is also used in
 any other way, e.g. `rpm.resample(1e6)` next to `rpm.max()`, its raw rows are still needed: they are
-shipped as before and the resample runs in pandas. A map is also pushed down only where it adds
+shipped as before and the resample runs in pandas. A subtree on two channels needs this for both,
+e.g. `rpm.where(veh_spd > 0)` next to `rpm.max()` runs in pandas, on the pushed-down
+`veh_spd > 0`. A map is also pushed down only where it adds
 no rows to what a selection ships to the pandas UDF, e.g. not for `rpm * 2` next to `rpm > 4000`
 (see [map](pushdown_rules.md#map)). Results are the same either way.
 :::
@@ -199,17 +202,19 @@ no rows to what a selection ships to the pandas UDF, e.g. not for `rpm * 2` next
 When every selection of a `solve()` call (in a report: of a solve batch) is a pushed-down
 expression as a whole **and** Spark can produce its result, the result is computed entirely in
 Spark and no pandas UDF runs. Spark produces the results of comparisons (lists of intervals),
-also of resampled and mapped channels and also debounced, merged or filtered; this is the case
-for lightweight outlier detection and limit detection, e.g.
+also of resampled, mapped and gated (`where`) channels and also debounced, merged or filtered;
+this is the case for lightweight outlier detection and limit detection, e.g.
 
 ```python
 rpm = q.channel(channel_name="eng_rpm")
+speed = q.channel(channel_name="veh_spd")
 q.select(
     (rpm > 5000).alias("rpm_high"),
     (rpm < 300).alias("rpm_low"),
     (rpm.resample(1e6) > 4000).alias("rpm_high_1s"),
     ((rpm * 60 / 1000) > 300).alias("rpm_high_k"),
     (rpm > 5000).debounce(5e5).merge_intervals(2e6).alias("rpm_limit"),
+    (rpm.where(speed > 1) > 4000).alias("rpm_high_moving"),
 ).solve(spark, solver=solver)
 ```
 
@@ -252,6 +257,9 @@ Auto-generated symbol-level docs:
   [`SeriesContext`](../api/impulse_query_engine/analyze/query/optimizer/context.md) — how rules
   run in Spark and what they can use;
   [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/condition.md)
-  — comparisons with a number.
+  — comparisons with a number;
+  [`WherePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md) and
+  [`sync`](../api/impulse_query_engine/analyze/query/optimizer/sync.md) — `where` on the same
+  or another channel, synchronized in Spark.
 - [`MapPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/map.md): arithmetic
   with a number.

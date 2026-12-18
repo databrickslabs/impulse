@@ -18,7 +18,8 @@ the rule computes from) are the objects inside them; the UDF finds the node by
 identity.  `shape` is what the variant's rows are; its codec decodes them
 (`codec_for`).  `converted` tells whether their values are unit
 converted already (`values_converted`), so decoding does not
-convert them again.
+convert them again.  With `any_channel` (a sync tree's inputs), the rows ship on
+the channel of the first of `selectors` present in a container, not on each.
 
 ## ProducerGroup
 
@@ -96,8 +97,16 @@ Assign variant ids to the pushdowns of *nodes*, in discovery order.
 
 **Raises**:
 
-- `ValueError`: If a pushdown is not a chain (`Pushdown.chain`): the pipeline
-  cannot compute a pushdown with several sources.
+- `ValueError`: If a pushdown is neither a chain nor a sync chain (`Pushdown.links`):
+  the pipeline cannot compute it.
+
+#### sync\_layout
+
+```python
+def sync_layout() -> SyncLayout
+```
+
+The plan's sync trees, and the variants they absorb (`SyncLayout`).
 
 #### is\_empty
 
@@ -124,7 +133,8 @@ def producer_groups() -> list[ProducerGroup]
 Group the variants by their producer (a chain's first link).
 
 The pipeline runs each producer once, on one copy of a channel's samples,
-for all variants of its group (`producer_groups`).
+for all variants of its group (`producer_groups`).  Sync chains and the
+variants the sync pass absorbs (`sync_layout`) are in no group.
 
 **Raises**:
 
@@ -197,6 +207,23 @@ Variant ids a matched channel ships, given its ``selector_ids`` array.
 
 A channel ships only its raw data (``[0]``) unless every one of its
 selectors is pushed down; then it ships the derived variants instead.
+
+#### variants\_frame
+
+```python
+def variants_frame(channels: DataFrame,
+                   container_col: str,
+                   channel_col: str,
+                   factor: Column | None = None) -> DataFrame
+```
+
+The variants frame of `apply_pushdowns`, one row per matched channel.
+
+*channels* has the key columns and the channel's ``selector_ids``.  Each row holds the
+variants the channel ships (`channel_variants`), its unit-conversion *factor*
+(`FACTOR_COL`) if given and, with sync trees, what it feeds
+(`FEEDS_COL`).  Where a selector is not pushed down, a container's sync
+trees may be served from raw rows (`with_raw_fallback`).
 
 #### channel\_selector\_ids
 

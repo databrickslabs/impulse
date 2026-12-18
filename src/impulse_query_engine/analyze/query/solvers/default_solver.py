@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Iterable
 from functools import partial
@@ -21,6 +22,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 from impulse_query_engine.analyze.query.optimizer import (
     CHUNK_ROWS,
     FACTOR_COL,
+    FEEDS_COL,
     RAW_VARIANT,
     VARIANT_COL,
     VARIANTS_COL,
@@ -32,6 +34,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     codec_for,
     finish_levels,
     finish_rows,
+    with_raw_fallback,
 )
 from impulse_query_engine.model.series.points_in_time_series import PointsInTimeSeries
 from impulse_query_engine.model.series.sample_series import SampleSeries
@@ -233,8 +236,9 @@ class TimeSeriesCache(SeriesCache):
 
         Returns ``None`` (evaluate normally) unless the node object *expression* is
         pushed down and each of its selectors' channels carries derived rows in this
-        container.  A channel also read by a selector that is not pushed down ships
-        its raw rows only, so the node is evaluated from those.
+        container (for a sync tree's rows, one of them: the first with rows).  A channel
+        also read by a selector that is not pushed down ships its raw rows only, so the
+        node is evaluated from those.
 
         Parameters
         ----------
@@ -247,7 +251,14 @@ class TimeSeriesCache(SeriesCache):
             The result decoded by the codec of the rows' shape, or ``None``.
         """
         entry = self._pushed.get(id(expression))
-        if entry is None or not all(self._has_rows(s, entry.variant) for s in entry.selectors):
+        if entry is None:
+            return None
+        if entry.any_channel:
+            shipping = [s for s in entry.selectors if self._has_rows(s, entry.variant)]
+            if not shipping:
+                return None
+            entry = dataclasses.replace(entry, selectors=shipping[:1])
+        elif not all(self._has_rows(s, entry.variant) for s in entry.selectors):
             return None
         return codec_for(entry.shape).decode(entry, self)
 
@@ -1452,12 +1463,11 @@ class DefaultSolver(QuerySolver):
         channel-data columns and types, except a numeric value column, which ships as
         double; raw rows are kept only if *include_raw*.
         """
-        key = [self.config.container_id_col, self.config.channel_id_col]
         conv = self.config.conversion_factor_col
         # Rules computing on converted values read the channel's factor in Spark.
-        factor = [F.col(conv).alias(FACTOR_COL)] if conv in channels_df.columns else []
-        variants = channels_df.select(
-            *key, plan.channel_variants(F.col("selector_ids")).alias(VARIANTS_COL), *factor
+        factor = F.col(conv) if conv in channels_df.columns else None
+        variants = plan.variants_frame(
+            channels_df, self.config.container_id_col, self.config.channel_id_col, factor
         )
         return apply_pushdowns(
             channels_q,

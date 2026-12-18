@@ -89,11 +89,13 @@ distance_km = veh_spd.resample(1e6).cumtrapz() / 3600 / 1e6   # speed (km/h) -> 
 
 With Spark pushdown on (`query_engine.enable_pushdown`, or `DefaultSolver(spark, enable_pushdown=True)`),
 supported operations such as `resample`, comparisons with a number (`rpm > 4000`) and arithmetic
-with a number (`rpm * 60 / 1000`), and `debounce`, `merge_intervals` and `filter` of comparisons,
-also composed (`rpm.resample(1e6) > 4000`, `(rpm * 60 / 1000) > 5`,
-`(rpm > 4000).debounce(5e5).merge_intervals(2e6)`), are computed in Spark before the pandas evaluation, when every use of
-their channel in the solve is pushed down (a map only where it adds no rows to what a selection
-ships); see `impulse-config`.
+with a number (`rpm * 60 / 1000`), `debounce`, `merge_intervals` and `filter` of comparisons,
+and `where` on a comparison of the same or another channel (`rpm.where(veh_spd > 0)`), also
+composed (`rpm.resample(1e6) > 4000`, `(rpm * 60 / 1000) > 5`,
+`(rpm > 4000).debounce(5e5).merge_intervals(2e6)`, `rpm.where(veh_spd > 0) > 4000`), are computed
+in Spark before the pandas evaluation, when every use of their channels in the solve is pushed
+down (a map only where it adds no rows to what a selection ships); see `impulse-config`. A
+`where` on `&`, `|`, `debounce` or another interval operation runs in pandas.
 
 **Filtering**
 

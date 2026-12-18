@@ -50,7 +50,7 @@ class TestLinkContract:
 
     @pytest.mark.parametrize("phases", [(), (_K, _C), (_C, _R), (_R, _R), (_K, _L)])
     def test_phases_out_of_order_are_rejected(self, phases):
-        with pytest.raises(ValueError, match="order R, C, L, K, A"):
+        with pytest.raises(ValueError, match="order R, C, L, S, K, A"):
             LinkContract(phases)
 
     def test_sample_hooks_run_in_one_phase(self):

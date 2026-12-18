@@ -547,6 +547,19 @@ def test_hash_keys(detail, keys):
     assert bp._hash_keys(detail) == keys
 
 
+def test_sync_shuffles_are_the_shuffles_of_samples_by_group_and_chunk():
+    # The summary pivot also partitions by the chunk, but is no shuffle of the samples.
+    keys = [bp.SYNC_KEYS, (*bp.SYNC_KEYS, "_groupingexpression"), ("container_id", "_ps_group")]
+    operators = [
+        bp.Operator(bp.SHUFFLE, detail=f"hashpartitioning({', '.join(k)}, 4)", keys=k, rows=10.0)
+        for k in keys
+    ]
+    plan = bp.QueryPlan("1", operators, complete=True, measured=True)
+    facts = bp.facts(plan, _CHANNELS)
+    assert facts["sync_shuffles"] == 1 and facts["shuffles"] == 3
+    assert facts["sync_shuffle_rows"] == 10
+
+
 @pytest.mark.parametrize(
     "tags, fallbacks",
     [
@@ -555,6 +568,8 @@ def test_hash_keys(detail, keys):
         # Another non-Photon operator before it, e.g. the end of a sibling's subtree.
         (["UNKNOWN.MapPartitions", "UNKNOWN.FlatMapGroupsInPandas"], [True, False]),
         (["PROJECT_EXEC", "PHOTON_SORT_EXEC"], [True, False]),
+        # A reused subquery computes nothing: the subquery it reuses is counted where it runs.
+        (["REUSED_SUBQUERY_EXEC", "SUBQUERY_EXEC"], [False, False]),
     ],
 )
 def test_photon_fallbacks(tags, fallbacks):

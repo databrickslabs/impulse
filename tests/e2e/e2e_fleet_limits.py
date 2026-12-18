@@ -2,8 +2,8 @@
 # MAGIC %md
 # MAGIC # e2e: fleet limits
 # MAGIC The benchmark's limit detection without pushdown; the task name picks `raw`, `debounced`,
-# MAGIC `aliased` or `mapped`. Raw, aliased and mapped limits are checked against plain Spark, all
-# MAGIC against `expected/fleet/fleet_limits_<variant>.json`.
+# MAGIC `aliased`, `mapped` or `gated`. Raw, aliased and mapped limits are checked against plain
+# MAGIC Spark, all against `expected/fleet/fleet_limits_<variant>.json`.
 
 # COMMAND ----------
 

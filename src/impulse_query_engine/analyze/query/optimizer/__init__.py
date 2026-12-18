@@ -41,13 +41,16 @@ from .rules import (
     MapPushdownRule,
     MergeIntervalsPushdownRule,
     ResamplePushdownRule,
+    WherePushdownRule,
 )
+from .sync import FEEDS_COL, SyncLayout, with_raw_fallback
 from .traversal import Classifier
 
 __all__ = [
     "CHUNK_ROWS",
     "ELEMENT_TYPE",
     "FACTOR_COL",
+    "FEEDS_COL",
     "PRESENCE_VARIANT",
     "RAW_VARIANT",
     "VARIANT_COL",
@@ -80,6 +83,8 @@ __all__ = [
     "Shape",
     "ShapeCodec",
     "StepContext",
+    "SyncLayout",
+    "WherePushdownRule",
     "apply_pushdowns",
     "codec_for",
     "default_rules",
@@ -89,4 +94,5 @@ __all__ = [
     "producer_groups",
     "series_input",
     "series_order",
+    "with_raw_fallback",
 ]

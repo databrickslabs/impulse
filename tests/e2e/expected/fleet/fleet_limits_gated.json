@@ -1,0 +1,12 @@
+{
+ "event_dimension.count": 120.0,
+ "event_dimension.rows_hash": 1208070786313181.0,
+ "event_instance_fact.count": 55805.0,
+ "event_instance_fact.end_ts": 9.899856695400414e+19,
+ "event_instance_fact.rows_hash": 647511244678633.0,
+ "event_instance_fact.start_ts": 9.899856683543545e+19,
+ "measurement_dimension.count": 8.0,
+ "measurement_dimension.rows_hash": 2242800896196827.0,
+ "measurement_dimension.start_ts": 1.4192064e+16,
+ "measurement_dimension.stop_ts": 1.4192071075779996e+16
+}

@@ -10,7 +10,8 @@
 # MAGIC used raw, which is not pushed down. Two outlier reports cover comparisons with a number:
 # MAGIC one of such events and debounced, merged and filtered ones, solved without the pandas UDF,
 # MAGIC and one that mixes them with an expanded event, where the comparisons are pushed down
-# MAGIC below the UDF.
+# MAGIC below the UDF. A gated report (`where` on another channel and on the same one) solves its
+# MAGIC events without the UDF and its channel natively.
 
 # COMMAND ----------
 
@@ -265,3 +266,58 @@ for mixed in (False, True):
     n_events = actual.count()
     assert n_events > 0, f"{name}: no outlier events"
     print(f"{name}: {n_events} event rows equal to {name}_ref; plans {plans}")
+
+# COMMAND ----------
+
+# Gated events and channels: `where` on another channel and on the same one, synchronized in
+# Spark. The events are solved without the pandas UDF, the channels as native calculated
+# channels; both equal the run without pushdown.
+
+
+def build_gated(prefix, pushdown):
+    cfg = config(
+        p,
+        calculated_channels={"emit_channel_metrics": True},
+        query_engine={"enable_pushdown": pushdown, "pushdown_chunk_rows": 1000},
+    )
+    cfg["unity_sink"]["table_prefix"] = prefix
+    report = new_report(cfg)
+    rpm, speed, coolant = (
+        channel(report, name)
+        for name in ["Engine RPM", "Vehicle Speed Sensor", "Engine Coolant Temperature"]
+    )
+    moving = speed > 30
+    for event in [
+        BasicEvent(name="rpm_high_moving", expr=rpm.where(moving) > 3000),
+        BasicEvent(name="rpm_high_moving_long", expr=(rpm.where(moving) > 3000).debounce(2)),
+        BasicEvent(name="coolant_warm", expr=coolant.where(coolant < 100) > 90),
+    ]:
+        report.add_event(event)
+    report.add_calculated_channel(
+        CalculatedChannel(
+            name="rpm_moving", expr=rpm.where(speed > 0), identity={"channel_name": "rpm_moving"}
+        )
+    )
+    return report
+
+
+name = f"{p.prefix}_gated"
+gated_logs = {}
+for pushdown in (False, True):
+    report = build_gated(name if pushdown else f"{name}_ref", pushdown)
+    with solver_logs() as messages:
+        report.run()
+    gated_logs[pushdown] = messages
+plans = [m for m in gated_logs[True] if m.startswith(PLAN_LOG)]
+assert plans and all("where()" in m for m in plans), plans
+assert any(NATIVE_SOLVE_LOG in m for m in gated_logs[True]), f"{name}: events in the UDF"
+assert any(NATIVE_LOG in m for m in gated_logs[True]), f"{name}: channels in the UDF"
+for table in ["event_instance_fact", "calculated_channel_fact"]:
+    actual, expected = gold(p, table, prefix=name), gold(p, table, prefix=f"{name}_ref")
+    for label, diff in [
+        ("extra", actual.exceptAll(expected)),
+        ("missing", expected.exceptAll(actual)),
+    ]:
+        assert diff.count() == 0, f"{name}_{table}: {label} rows {diff.take(5)}"
+    assert actual.count() > 0, f"{name}_{table}: no rows"
+    print(f"{name}_{table}: {actual.count()} rows equal to {name}_ref")

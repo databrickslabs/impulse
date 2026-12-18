@@ -317,14 +317,18 @@ class TestUdfRoute:
         assert {v for (ch, v) in rows_on if ch == 7} == {RAW_VARIANT}
 
     @pytest.mark.parametrize(
-        "build",
+        "build, pushed",
         [
             # An interval operation no rule pushes down.
-            lambda rpm, _: (rpm > RPM_HIGH).expand(2e6),
-            lambda rpm, spd: spd.where(rpm > RPM_HIGH).mean(),
+            (lambda rpm, _: (rpm > RPM_HIGH).expand(2e6), "condition(op=gt, threshold=1500.0"),
+            # The mean of a pushed where.
+            (
+                lambda rpm, spd: spd.where(rpm > RPM_HIGH).mean(),
+                "where() on (raw_input(alias=False), condition(op=gt, threshold=1500.0",
+            ),
         ],
     )
-    def test_nested_conditions(self, spark: SparkSession, key_value_store_db, build):
+    def test_nested_conditions(self, spark: SparkSession, key_value_store_db, build, pushed):
         def selections(q):
             rpm = q.channel(channel_name="Engine RPM")
             spd = q.channel(channel_name="Vehicle Speed Sensor")
@@ -333,7 +337,7 @@ class TestUdfRoute:
         plan = QueryOptimizer().optimize(
             selections(key_value_store_db.query), PushdownContext(T.LongType(), T.LongType())
         )
-        assert plan.describe().startswith("variants [1=condition(op=gt, threshold=1500.0")
+        assert plan.describe().startswith(f"variants [1={pushed}")
         assert plan.native_selections(selections(key_value_store_db.query)) is None
         off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
         _assert_same(on, off)
@@ -341,8 +345,9 @@ class TestUdfRoute:
     def test_stats_aggregator_with_a_pushed_condition_event(
         self, spark: SparkSession, key_value_store_db, udf_rows
     ):
-        # Both inputs filter by the same event node, which is pushed down once; the inputs
-        # are filtered in the UDF by the intervals decoded from the condition rows.
+        # With the where rule off, both inputs filter by the same event node, which is pushed
+        # down once; the inputs are filtered in the UDF by the intervals decoded from the
+        # condition rows.
         def selections(q):
             rpm = q.channel(channel_name="Engine RPM")
             spd = q.channel(channel_name="Vehicle Speed Sensor")
@@ -354,11 +359,20 @@ class TestUdfRoute:
             return [stats.alias("stats")]
 
         (stats,) = selections(key_value_store_db.query)
-        plan = QueryOptimizer().optimize([stats], PushdownContext(T.LongType(), T.LongType()))
+        no_where = ["where"]
+        plan = QueryOptimizer(disabled=no_where).optimize(
+            [stats], PushdownContext(T.LongType(), T.LongType())
+        )
         assert len(plan.pushed_nodes) == 1
         assert plan.variant_of(stats.event_expression) is not None
 
-        off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
+        off, on = _solve_both(
+            spark,
+            key_value_store_db,
+            selections,
+            config=_kvs_config(),
+            disabled_pushdown_rules=no_where,
+        )
         _assert_same(on, off)
         means = [
             interval["mean"]

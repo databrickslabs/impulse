@@ -25,6 +25,10 @@ The series in order, in the chunk pass.
 
 The rows of one chunk in series order, after the chunk pass.
 
+#### SYNC
+
+Several inputs swept together in time order, on time slices shared by their channels.
+
 #### CONTAINER
 
 All rows of a series of one container in order, after the container repartition.
@@ -51,7 +55,8 @@ What a pushdown declares about itself as a link of a chain.
 
 Each phase runs one hook family of the rule: ``CHANNEL`` (and ``ROW`` of a chain's
 first link) the sample hooks, ``ROW`` on a source the step, ``CHUNK`` the sample
-hooks chunk by chunk, ``CONTAINER`` the finishing hooks.
+hooks chunk by chunk, ``SYNC`` the sweep of the sync pass (`.sync`),
+``CONTAINER`` the finishing hooks.
 
 **Arguments**:
 

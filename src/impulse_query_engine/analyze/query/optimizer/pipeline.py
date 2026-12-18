@@ -11,6 +11,9 @@ does not grow with the number of rules:
   sample is shuffled once, by channel and chunk, however many variants its
   channel ships, and processed per chunk in parallel.
 * **Raw rows and per-sample rules** share one more read, only when present.
+* **Sync trees** (:mod:`.sync`), e.g. ``eng_spd.where(veh_spd > 0)``, run in a pass of
+  their own (:mod:`.sync_pass`), only when present: the channels feeding them are read
+  in full and narrowly, and their samples shuffled once by (container, group, chunk).
 
 The ordered pass, per channel (its samples ordered by ``(tstart, tend, value)``):
 
@@ -60,7 +63,7 @@ seeing the same plan below the shuffle:
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import reduce
 
@@ -123,6 +126,8 @@ from .pushdown import (
     PushdownRule,
     check_name,
 )
+from .sync import FEEDS_COL
+from .sync import computes as sync_computes
 
 #: Default ``chunk_rows``: average rows per chunk of a channel, a sample counted once per producer.
 CHUNK_ROWS = 500_000
@@ -156,10 +161,12 @@ def apply_pushdowns(
         per sample.
     variants : pyspark.sql.DataFrame
         ``(container_id, channel_id, VARIANTS_COL)``: the variant ids each matched
-        channel ships, one row per channel (see :meth:`PushdownPlan.channel_variants`).
+        channel ships, one row per channel, as :meth:`PushdownPlan.variants_frame` builds it.
         Channels without a row are dropped.  An optional :data:`FACTOR_COL` holds the
         channel's unit-conversion factor, for links that convert
-        (:attr:`~.pushdown.Pushdown.converts`).
+        (:attr:`~.pushdown.Pushdown.converts`).  If the plan has sync trees
+        (:attr:`PushdownPlan.sync_layout`), :data:`~.sync.FEEDS_COL` holds what each
+        channel feeds (:meth:`~.sync.SyncLayout.channel_feeds`).
     plan : PushdownPlan
         The solve's pushdown plan.
     config : SolverConfig
@@ -168,7 +175,8 @@ def apply_pushdowns(
         Whether to keep the raw rows (variant 0).
     chunk_rows : int
         Average number of rows per chunk of a channel in the ordered pass, counting a
-        sample once per producer (:class:`~.plan.ProducerGroup`).
+        sample once per producer (:class:`~.plan.ProducerGroup`), and of a group in the
+        sync pass, counting a sample once per leaf it feeds.
 
     Returns
     -------
@@ -184,14 +192,31 @@ def apply_pushdowns(
     Raises
     ------
     ValueError
-        If the pipeline cannot compute a variant's chain (:func:`computes`).
+        If the pipeline cannot compute a variant's chain (:func:`computes`,
+        :func:`~.sync.computes`), or the plan has sync trees and *variants* no
+        :data:`~.sync.FEEDS_COL`.
     """
     for pushdown in plan.pushdowns_by_variant.values():
-        if not computes(pushdown.chain):
-            phases = " ".join(link.contract.letters for link in pushdown.chain)
+        if pushdown.chain is None and sync_computes(pushdown):
+            continue
+        if pushdown.chain is None or not computes(pushdown.chain):
+            phases = " ".join(link.contract.letters for link in pushdown.links or (pushdown,))
             raise ValueError(
                 f"the pipeline cannot compute {pushdown.describe()} (phases {phases})"
             )
+    layout = plan.sync_layout
+    feeds = None
+    if not layout.is_empty:
+        if FEEDS_COL not in variants.columns:
+            raise ValueError(f"the plan synchronizes channels: *variants* needs {FEEDS_COL}")
+        feeds = variants.select(
+            config.container_id_col,
+            config.channel_id_col,
+            FEEDS_COL,
+            *([FACTOR_COL] if FACTOR_COL in variants.columns else []),
+        )
+    if FEEDS_COL in variants.columns:
+        variants = variants.drop(FEEDS_COL)
     ordered, per_sample = _partition(plan.producer_groups())
     key = [config.container_id_col, config.channel_id_col]
     schema = _output_schema(rows, config)
@@ -212,6 +237,11 @@ def apply_pushdowns(
         parts.append(_row_branch(tagged, per_sample, config, schema, has_factor=bool(factor)))
     if ordered:
         parts.append(SeriesPipeline(ordered, config, chunk_rows).run(rows, variants))
+    if feeds is not None:
+        # Imported here: the sync pass builds on this module's helpers.
+        from .sync_pass import SyncPass
+
+        parts.append(SyncPass(layout, config, chunk_rows).run(rows, feeds, schema))
     if not parts:
         parts.append(rows.withColumn(VARIANT_COL, F.lit(None).cast(T.IntegerType())).limit(0))
     return reduce(lambda a, b: a.unionByName(b), [_typed(part, schema) for part in parts])
@@ -511,27 +541,17 @@ class SeriesPipeline:
             self.rule_runs[rule.name] = names
 
     def _context(
-        self,
-        rule: PushdownRule,
-        variants: Mapping[int, Pushdown],
-        has_factor: bool,
-        chunk_local: bool = False,
+        self, rule: PushdownRule, variants: Mapping[int, Pushdown], has_factor: bool
     ) -> SeriesContext:
-        """The context of *rule*'s hooks computing *variants*' pushdowns.
-
-        *variants* are keyed by what :data:`VARIANT_COL` holds: the producers by group
-        id in the pass, the staged variants chunk by chunk.
-        """
+        """The context of *rule*'s hooks computing *variants*' pushdowns, by producer group id."""
         return SeriesContext(
             rule,
             variants,
             self.key,
             self.order,
             True,
-            # Chunk by chunk, no runs are available.
-            {} if chunk_local else self.rule_runs[rule.name],
+            self.rule_runs[rule.name],
             has_factor=has_factor,
-            chunk_local=chunk_local,
         )
 
     def run(self, rows: DataFrame, variants: DataFrame) -> DataFrame:
@@ -596,29 +616,9 @@ class SeriesPipeline:
         return self._chunk_stage(df, schema, has_factor) if self.staged else df
 
     def _chunk_stage(self, df: DataFrame, schema: T.StructType, has_factor: bool) -> DataFrame:
-        """The staged variants' rows after their last link's hooks, run chunk by chunk.
-
-        *df* holds the emitted rows with their chunk; rows of other variants and
-        presence rows pass unchanged.  The hooks see the rows of a chunk in series
-        order, as they see samples (the ``CHUNK`` phase).  The
-        window is partitioned like the chunk pass, so it adds a sort, no shuffle.
-        """
-        in_chunk = Window.partitionBy(*self.key, CHUNK).orderBy(*self.order)
-        df = _with_neighbours(
-            _with_times(df, self.order).withColumn(
-                FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1
-            ),
-            in_chunk,
-            self.order,
-            (PREV_TS, PREV_TE, PREV_VALUE, NEXT_TS, NEXT_TE, NEXT_VALUE),
-        )
-        contexts = [
-            (rule, self._context(rule, variants, has_factor, chunk_local=True))
-            for rule, variants in _grouped(self.staged, lambda pushdown: pushdown.rule)
-        ]
-        passing = ~_member(self.staged, F.col(VARIANT_COL))
-        df, kept = _rule_pass(df, contexts, extra=passing)
-        return _emit(df, kept, schema, self.order, raw=passing)
+        """The staged variants' rows after their last link's hooks, run chunk by chunk
+        (:func:`chunk_stage`); the window is partitioned like the chunk pass."""
+        return chunk_stage(df, self.staged, self.key, self.order, schema, has_factor)
 
     # --- stages ----------------------------------------------------------------------
 
@@ -890,6 +890,44 @@ class SeriesPipeline:
             F.last(here, ignorenulls=True).over(reverse), F.col("_pd_tail_block_end")
         )
         return df.withColumn(BLOCK_END, found.getField("end"))
+
+
+def chunk_stage(
+    df: DataFrame,
+    staged: Mapping[int, Pushdown],
+    key: Sequence[str],
+    order: Sequence[str],
+    schema: T.StructType,
+    has_factor: bool,
+) -> DataFrame:
+    """The rows of the *staged* variants after their last link's hooks, run chunk by chunk.
+
+    *staged* maps variant ids to that link.  *df* holds the emitted rows with their chunk
+    (:data:`~.context.CHUNK`); rows of other variants and presence rows pass unchanged.
+    The hooks see the rows of a series' chunk (*key* and the chunk) in series order
+    (*order*), as they see samples (the ``CHUNK`` phase).  With *key* and the chunk a
+    superset of the rows' partitioning, it adds a sort, no shuffle.  Returns the columns
+    of *schema*.
+    """
+    in_chunk = Window.partitionBy(*key, CHUNK).orderBy(*order)
+    df = _with_neighbours(
+        _with_times(df, order).withColumn(FIRST_IN_CHUNK, F.row_number().over(in_chunk) == 1),
+        in_chunk,
+        order,
+        (PREV_TS, PREV_TE, PREV_VALUE, NEXT_TS, NEXT_TE, NEXT_VALUE),
+    )
+    contexts = [
+        (
+            rule,
+            SeriesContext(
+                rule, variants, key, order, True, {}, has_factor=has_factor, chunk_local=True
+            ),
+        )
+        for rule, variants in _grouped(staged, lambda pushdown: pushdown.rule)
+    ]
+    passing = ~_member(staged, F.col(VARIANT_COL))
+    df, kept = _rule_pass(df, contexts, extra=passing)
+    return _emit(df, kept, schema, order, raw=passing)
 
 
 def _row_branch(
@@ -1360,15 +1398,32 @@ def _stepping(groups: Sequence[ProducerGroup]) -> list[ProducerGroup]:
 def _template_rows(rows: Column, groups: Sequence[ProducerGroup], has_factor: bool) -> Column:
     """The tagged rows a sample ships for the variants of its group that its channel ships.
 
-    *rows* is what the sample's producer emits.  Each such variant gets them through the
-    steps of its chain above the producer, up to its pass head (:func:`_step`), built once per
-    chain template with the variant's data parameters looked up by its id
-    (:func:`~.context._templated`).
+    *rows* is what the sample's producer emits; each such variant gets them through the steps
+    of its chain above the producer, up to its pass head (:func:`_stepped_rows`).
     """
     chains = {vid: p.pass_chain for group in groups for vid, p in group.variants.items()}
+    variant_rows = _stepped_rows(rows, chains, has_factor)
+    if not _shared(groups):
+        # A group of one variant has its variant's id.
+        return variant_rows(F.col(VARIANT_COL))
+    group_of = _group_of(groups)
+    ids = F.filter(F.col(VARIANTS_COL), lambda vid: _lookup(group_of, vid) == F.col(VARIANT_COL))
+    return F.flatten(F.transform(ids, variant_rows))
+
+
+def _stepped_rows(
+    rows: Column, chains: Mapping[int, Sequence[Pushdown]], has_factor: bool
+) -> Callable[[Column], Column]:
+    """For a variant id column, *rows* through the steps of its chain, tagged with the id.
+
+    *chains* holds, by variant id, the links from the one that emits *rows* up to the last one
+    the pass computes; the steps are the links above the first (:func:`_step`).  They are built
+    once per chain template, with the variant's data parameters looked up by its id
+    (:func:`~.context._templated`), so the code does not grow with the variants.
+    """
     by_template: dict[tuple, list[int]] = {}
     for vid, chain in sorted(chains.items()):
-        # The last link's template covers the chain; a producer alone has no steps.
+        # The last link's template covers the chain; a first link alone has no steps.
         by_template.setdefault(chain[-1].template if len(chain) > 1 else (), []).append(vid)
     templates = list(by_template.values())
     index_of = {vid: i for i, vids in enumerate(templates) for vid in vids}
@@ -1388,12 +1443,7 @@ def _template_rows(rows: Column, groups: Sequence[ProducerGroup], has_factor: bo
             result = F.when(branch, tagged) if result is None else result.when(branch, tagged)
         return result
 
-    if not _shared(groups):
-        # A group of one variant has its variant's id.
-        return variant_rows(F.col(VARIANT_COL))
-    group_of = _group_of(groups)
-    ids = F.filter(F.col(VARIANTS_COL), lambda vid: _lookup(group_of, vid) == F.col(VARIANT_COL))
-    return F.flatten(F.transform(ids, variant_rows))
+    return variant_rows
 
 
 def _breaks(run: _Run, prev: Sample, cur: Sample) -> Column:

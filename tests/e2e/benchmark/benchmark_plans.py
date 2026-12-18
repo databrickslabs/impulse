@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 
 #: Column of the pushdown pipeline's chunk id: its hash shuffles partition by it.
 CHUNK_KEY = "_pd_chunk"
+#: Keys of the sync pass's one shuffle of a group's samples: container, group and chunk.
+SYNC_KEYS = ("container_id", "_ps_group", "_ps_chunk")
 #: The channel data's value column: scans reading it are full scans.
 VALUE_COLUMN = "value"
 #: The container column: a shuffle by it alone is the container repartition.
@@ -77,6 +79,7 @@ COUNT_FACTS = [
     *_COUNTED,
     "chunk_shuffles",
     "chunk_reuses",
+    "sync_shuffles",
 ]
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
 _STATS = {"max": max, "min": min, "sum": sum}
@@ -492,6 +495,7 @@ _STRUCTURAL_TAGS = {
     "BROADCAST_QUERY_STAGE_EXEC",
     "REUSED_EXCHANGE_EXEC",
     "SUBQUERY_EXEC",
+    "REUSED_SUBQUERY_EXEC",
     "COLLECT_LIMIT_EXEC",
     "WHOLE_STAGE_CODEGEN_EXEC",
     "UNKNOWN.ColumnarToRow",
@@ -606,10 +610,16 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
         result[fact] = float(names.get(name, 0))
     for fact, name in (("chunk_shuffles", SHUFFLE), ("chunk_reuses", REUSED)):
         result[fact] = float(sum(o.name == name and CHUNK_KEY in o.detail for o in plan.operators))
+    result["sync_shuffles"] = float(sum(_sync_shuffle(o) for o in plan.operators))
     for name, count in names.items():
         result[f"op.{name}"] = float(count)
     result.update(measures(plan, channel_table))
     return result
+
+
+def _sync_shuffle(operator: Operator) -> bool:
+    """Whether *operator* is the sync pass's shuffle of samples (`SYNC_KEYS`)."""
+    return operator.name == SHUFFLE and tuple(operator.keys or ()) == SYNC_KEYS
 
 
 def _total(values) -> float | None:
@@ -632,6 +642,7 @@ def measures(plan: QueryPlan, channel_table: str) -> dict[str, float]:
             o.rows for o in ops if o.name == SCAN and _same_table(o.table, channel_table)
         ),
         "chunk_shuffle_rows": _total(o.rows for o in shuffles if CHUNK_KEY in (o.keys or ())),
+        "sync_shuffle_rows": _total(o.rows for o in shuffles if _sync_shuffle(o)),
         "container_shuffle_rows": _total(
             o.rows for o in shuffles if tuple(o.keys or ()) == (CONTAINER_KEY,)
         ),

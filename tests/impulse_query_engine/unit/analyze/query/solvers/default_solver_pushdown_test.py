@@ -38,6 +38,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     ConditionPushdownRule,
     ResamplePushdownRule,
     Shape,
+    WherePushdownRule,
 )
 from impulse_query_engine.analyze.query.solvers.default_solver import (
     DefaultSolver,
@@ -578,6 +579,7 @@ class TestTimeSeriesCacheVariants:
             DebouncePushdownRule,
             MergeIntervalsPushdownRule,
             FilterPushdownRule,
+            WherePushdownRule,
         ]
 
 
