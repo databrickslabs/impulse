@@ -454,6 +454,11 @@ class Intervals:
         """
         Returns the union with another Intervals object.
 
+        Intervals sorted by start merge while they start at most at the largest earlier end
+        (NaN ends ignored), so an interval of one operand nested in one of the other stays
+        inside it. If the union's last interval has zero duration and lies at that largest end,
+        it stays a separate point.
+
         Parameters
         ----------
         other : Intervals
@@ -466,8 +471,17 @@ class Intervals:
         """
         starts = np.append(self.tstarts, other.tstarts)
         ends = np.append(self.tends, other.tends)
-        sortidx = np.argsort(starts)
-        return Intervals(starts[sortidx], ends[sortidx], merge_overlaps=True)
+        if len(starts) == 0:
+            return Intervals.empty()
+        # Stable sort by start, then end (NaN last): independent of the operand order.
+        order = np.lexsort((ends, starts))
+        starts, ends = starts[order], ends[order]
+        reach = np.fmax.accumulate(ends)[:-1]
+        run_starts = np.append(True, ~(starts[1:] <= reach))
+        if len(starts) > 1 and starts[-1] == ends[-1] and reach[-1] == ends[-1]:
+            run_starts[-1] = True
+        firsts = np.flatnonzero(run_starts)
+        return Intervals(starts[firsts], np.fmax.reduceat(ends, firsts))
 
     def __len__(self) -> int:
         """

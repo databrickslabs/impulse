@@ -363,6 +363,11 @@ def __or__(other: Intervals) -> Intervals
 
 Returns the union with another Intervals object.
 
+Intervals sorted by start merge while they start at most at the largest earlier end
+(NaN ends ignored), so an interval of one operand nested in one of the other stays
+inside it. If the union's last interval has zero duration and lies at that largest end,
+it stays a separate point.
+
 **Arguments**:
 
 - `other` (`Intervals`): Intervals object to union with.
