@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">impulse_reporting.core.report | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="impulse_reporting.core.report | Impulse"><meta data-rh="true" name="description" content="Report"><meta data-rh="true" property="og:description" content="Report"><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Api","item":"https://databrickslabs.github.io/impulse/docs/references/api"},{"@type":"ListItem","position":3,"name":"report","item":"https://databrickslabs.github.io/impulse/docs/references/api/impulse_reporting/core/report"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.fa16d328.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.423d0707.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.b299c501.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.c0cc523d.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -167,12 +167,19 @@ column in the solved data, which Spark resolves case-insensitively).</li>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="add_calculated_channel">add_calculated_channel<a href="#add_calculated_channel" class="hash-link" aria-label="Direct link to add_calculated_channel" title="Direct link to add_calculated_channel" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">add_calculated_channel</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token plain">channel</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><br></span></code></pre></div></div>
 <p>Add a calculated channel to the report.</p>
+<p>The channel&#x27;s <code>channel_id</code> is written in the type of the silver
+<code>channel_id</code> column (a string for string silver ids), so the silver
+<code>channels</code> schema is read once, when the first calculated channel is added.</p>
 <p><strong>Arguments</strong>:</p>
 <ul>
 <li class=""><code>channel</code> (<code>CalculatedChannel</code>): The calculated channel to add.</li>
 </ul>
 <p><strong>Returns</strong>:</p>
 <p><code>None</code></p>
+<p><strong>Raises</strong>:</p>
+<ul>
+<li class=""><code>ValueError</code>: If the silver <code>channel_id</code> column is not an integer, long or string column.</li>
+</ul>
 <h4 class="anchor anchorTargetStickyNavbar_Vzrq" id="get_calculated_channels">get_calculated_channels<a href="#get_calculated_channels" class="hash-link" aria-label="Direct link to get_calculated_channels" title="Direct link to get_calculated_channels" translate="no">​</a></h4>
 <div class="language-python codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-python codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token keyword" style="color:hsl(286, 60%, 67%)">def</span><span class="token plain"> </span><span class="token function" style="color:hsl(207, 82%, 66%)">get_calculated_channels</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">(</span><span class="token punctuation" style="color:hsl(220, 14%, 71%)">)</span><span class="token plain"> </span><span class="token operator" style="color:hsl(207, 82%, 66%)">-</span><span class="token operator" style="color:hsl(207, 82%, 66%)">&gt;</span><span class="token plain"> </span><span class="token builtin" style="color:hsl(95, 38%, 62%)">list</span><br></span></code></pre></div></div>
 <p>Get the list of calculated channels associated with the report.</p>
@@ -231,6 +238,15 @@ sink schema after persistence completes successfully.
 (which itself defaults to False).</li>
 </ul>
 </li>
+</ul>
+<p><strong>Raises</strong>:</p>
+<ul>
+<li class=""><code>ValueError</code>: On an incremental run, if an existing calculated-channel table of this
+<code>table_prefix</code> holds another <code>channel_id</code> type than the silver <code>channel_id</code>
+(string ids into tables with integer ids, or the other way round; integer and
+long count as the same type). Raised before container detection and the solve.
+A full run rewrites those tables instead; alternatively use another
+<code>table_prefix</code>, or drop those tables first.</li>
 </ul>
 <p><strong>Notes</strong>:</p>
 <p>If a batch is detected again unchanged after being persisted (no forward
