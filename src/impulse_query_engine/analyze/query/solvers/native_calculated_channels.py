@@ -85,11 +85,13 @@ def attach_identity(rows: DataFrame, selections: Iterable, channel_id_col: str) 
     """Add the ``identity`` map of each calculated channel to its rows.
 
     Identity is constant per channel_id, so it is attached via a channel_id-keyed
-    CASE instead of being shipped with every row.
+    CASE instead of being shipped with every row.  The ids are compared in the type of
+    the ``channel_id`` column of *rows*, which follows the silver ``channel_id``.
     """
+    channel_id_type = rows.schema[channel_id_col].dataType
     identity = None
     for cc in selections:
-        branch = F.col(channel_id_col) == F.lit(cc.channel_id)
+        branch = F.col(channel_id_col) == F.lit(cc.channel_id).cast(channel_id_type)
         id_map = _identity_map(cc.identity)
         identity = F.when(branch, id_map) if identity is None else identity.when(branch, id_map)
     return rows.withColumn("identity", identity)

@@ -25,7 +25,7 @@ import math
 
 import benchmark_udfs as udfs
 import numpy as np
-from benchmark_plans import PlanInvariant, check
+from benchmark_plans import PlanInvariant, check, check_pair
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesExpression
 from impulse_query_engine.analyze.query.aggregations.custom_statistic import (
     CrossChannelStatistic,
@@ -182,8 +182,21 @@ _PLAN_INVARIANTS = {
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
 }
-# By compute; both computes' plans show the same facts for these scenarios.
-PLAN_INVARIANTS = {"cluster": _PLAN_INVARIANTS, "serverless": _PLAN_INVARIANTS}
+# Scenarios solved without the pandas UDF; on serverless they stay in Photon.
+_NATIVE = {
+    "limits_pushdown",
+    "limits_debounced_pushdown",
+    "limits_resampled_10hz_pushdown",
+    "limits_aliased_mapped_pushdown",
+}
+_IN_PHOTON = PlanInvariant("solve.max.photon_fallbacks", "==", 0)
+# By compute; only serverless tells which operators ran in Photon.
+PLAN_INVARIANTS = {
+    "cluster": _PLAN_INVARIANTS,
+    "serverless": {
+        s: [*i, _IN_PHOTON] if s in _NATIVE else i for s, i in _PLAN_INVARIANTS.items()
+    },
+}
 
 
 def broken_invariants(scenario, compute, plan):
@@ -194,9 +207,20 @@ def broken_invariants(scenario, compute, plan):
     return check(invariants, plan) if invariants else None
 
 
+def broken_pair_invariants(plan, pair_plan):
+    """The broken `PAIR_INVARIANTS` of a pushdown scenario's `plan` map against its pair's."""
+    return check_pair(PAIR_INVARIANTS, plan, pair_plan)
+
+
 # Whether a broken or unverifiable plan invariant fails the gate, by compute; otherwise it's a
 # warning. Turn a compute off while its plan facts are being worked out (e.g. a new runtime).
 PLAN_INVARIANTS_GATED = {"cluster": True, "serverless": True}
+
+# A pushdown scenario's `plan` keys bounded by its pair's: no more rows into the container
+# repartition than without pushdown.
+PAIR_INVARIANTS = [("solve.sum.container_shuffle_rows", "<=")]
+# Whether a broken pair invariant fails the gate, by compute; else a warning.
+PAIR_INVARIANTS_GATED = {"cluster": False, "serverless": False}
 
 # Report config of a scenario, by compute, merged per section after the compute's overrides and
 # before the run's (`report_config`); `None` removes a setting. With pushdown, most of the

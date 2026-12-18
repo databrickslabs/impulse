@@ -23,11 +23,12 @@ from dataclasses import dataclass
 import psutil
 import requests
 from benchmark_plans import (
+    MEASURE_COLUMNS,
     QueryPlan,
     aggregate,
     block_executions,
     parse_query_profile,
-    parse_spark_plan_text,
+    parse_spark_detail,
     profile_is_final,
 )
 from databricks.sdk import WorkspaceClient
@@ -83,6 +84,7 @@ PLAN_METRICS = [
     "max_shuffles",
     "max_python_udf_ops",
     "plan_complete",
+    *MEASURE_COLUMNS,
 ]
 
 CLUSTER_METRICS = [
@@ -340,13 +342,14 @@ class _ClusterMeasurement(_Measurement):
                 return QueryPlan(query_id, failed=True)
             if execution.get("status") == "RUNNING":
                 return QueryPlan(query_id, complete=False)
+            # `details`: with the operators' metrics.
             detail = _retrying(
-                lambda: self._api(f"/sql/{query_id}?details=false&planDescription=true")
+                lambda: self._api(f"/sql/{query_id}?details=true&planDescription=true")
             )
             if detail is None:
                 return QueryPlan(query_id, complete=False)
             _capture(self.plans, query_id, detail)
-            return parse_spark_plan_text(query_id, detail.get("planDescription") or "")
+            return parse_spark_detail(query_id, detail)
 
         with ThreadPoolExecutor(_PLAN_WORKERS) as pool:
             plans = list(pool.map(lambda e: plan(str(e["id"]), e), executions))

@@ -369,6 +369,10 @@ class DefaultSolver(QuerySolver):
         counts once per pushed-down expression reading it).  A chunk is processed
         as one group: larger chunks need more memory per group.  Must be
         ``>= 1``; only used with ``enable_pushdown``.  Default ``500000``.
+    disabled_pushdown_rules : Iterable[str], optional
+        Names of built-in pushdown rules to turn off (see :class:`QueryOptimizer`);
+        their subtrees are evaluated in pandas.  Unknown names raise ``ValueError``.
+        Only used with ``enable_pushdown``.  Default: none, all rules are on.
     """
 
     def __init__(
@@ -380,15 +384,29 @@ class DefaultSolver(QuerySolver):
         raw_encoder: RawEncoder = RawEncoder.RLE,
         enable_pushdown: bool = False,
         pushdown_chunk_rows: int = CHUNK_ROWS,
+        disabled_pushdown_rules: Iterable[str] = (),
     ):
         if pushdown_chunk_rows < 1:
             raise ValueError(f"pushdown_chunk_rows must be >= 1, got {pushdown_chunk_rows}")
+        # Checked even with pushdown off, so a misspelt rule name fails right away.
+        disabled = QueryOptimizer.check_disabled(disabled_pushdown_rules)
+        if disabled and not enable_pushdown:
+            logger.warning(
+                "disabled_pushdown_rules %s has no effect: pushdown is not enabled",
+                sorted(disabled),
+            )
+        elif disabled:
+            logger.info("Spark pushdown rules disabled: %s", sorted(disabled))
         super().__init__(config=config)
         self.spark = spark
         self.is_raw_data = is_raw_data
         self.drop_implausible_data: bool = drop_implausible_data
         self.raw_encoder: RawEncoder = raw_encoder
-        self.optimizer: QueryOptimizer | None = QueryOptimizer() if enable_pushdown else None
+        self.optimizer: QueryOptimizer | None = None
+        if enable_pushdown:
+            optimizer = QueryOptimizer(disabled=disabled)
+            # Without rules nothing is planned: the same as pushdown off.
+            self.optimizer = optimizer if optimizer.rules else None
         self.pushdown_chunk_rows: int = pushdown_chunk_rows
         # In RAW mode an is_plausible channels filter drops samples before raw
         # encoding, bridging intervals instead of splitting them. Reject it.
@@ -1786,7 +1804,9 @@ class DefaultSolver(QuerySolver):
         :meth:`PushdownPlan.native_targets`), the rows are produced in Spark from
         the derived rows and no pandas UDF runs.
         """
-        self._validate_calculated_channel_id_type(query)
+        # Validate the silver channel_id type first: it reads only the schema, while the
+        # prelude runs Spark jobs. Both paths carry the ids as long and cast them to this type.
+        channel_id_type = self.channel_id_type(self.spark, query)
         col_map = self.config.col_map
         q, joined_df, container_count, plan, targets = self._prepare_channels_join(
             query, channels_df, calculated_channels=selections
@@ -1820,25 +1840,11 @@ class DefaultSolver(QuerySolver):
             container_meta_cols=[*container_tag_cols, *container_metric_cols],
             plan=plan,
         )
+        res = res.withColumn(
+            self.config.channel_id_col, F.col(self.config.channel_id_col).cast(channel_id_type)
+        )
 
         return attach_identity(res, selections, self.config.channel_id_col)
-
-    def _validate_calculated_channel_id_type(self, query) -> None:
-        """Raise unless the ``channels`` table's ``channel_id`` can hold calculated-channel ids.
-
-        :attr:`CalculatedChannel.channel_id` is a 31-bit integer, which only fits
-        ``IntegerType`` and ``LongType`` columns.  Only the table schema is read, so
-        the check runs no Spark job.
-        """
-        channels = self._apply_column_mapping(
-            query.db.channels(self.spark), self.config.channels.column_name_mapping
-        )
-        dtype = channels.schema[self.config.channel_id_col].dataType
-        if not isinstance(dtype, T.IntegerType | T.LongType):
-            raise ValueError(
-                "Calculated channels need an integer or long channel_id column, got "
-                f"{dtype.simpleString()}."
-            )
 
 
 def _native_result(calculated_channels, solve_selections):

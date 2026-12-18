@@ -272,6 +272,30 @@ class TestUdfRoute:
         assert {v for (ch, v) in udf_rows[1] if ch == 5} == {1, PRESENCE_VARIANT}
         assert {v for (ch, v) in udf_rows[1] if ch == 7} == {2}
 
+    def test_a_disabled_rule_runs_in_pandas(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            spd = q.channel(channel_name="Vehicle Speed Sensor")
+            return [
+                (rpm <= 900).debounce(2e6).merge_intervals(5e6).alias("rpm_low"),
+                spd.resample(RATE).alias("spd_10s"),
+            ]
+
+        off, on = _solve_both(
+            spark,
+            key_value_store_db,
+            selections,
+            config=_kvs_config(),
+            disabled_pushdown_rules=["condition"],
+        )
+        _assert_same(on, off)
+        assert any(len(intervals) > 0 for intervals in on["rpm_low"])
+        # rpm is shipped raw, also under the interval operations; spd is resampled in Spark.
+        assert {v for (ch, v) in udf_rows[1] if ch == 5} == {RAW_VARIANT}
+        assert {v for (ch, v) in udf_rows[1] if ch == 7} == {1}
+
     def test_debounced_next_to_a_raw_selection(
         self, spark: SparkSession, key_value_store_db, udf_rows
     ):

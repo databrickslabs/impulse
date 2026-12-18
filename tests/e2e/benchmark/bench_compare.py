@@ -10,7 +10,8 @@
 # MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
 # MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression of both; a pair
 # MAGIC whose other half failed or didn't run doesn't join a baseline either. A pandas reference
-# MAGIC that didn't run is replaced by its stored row; `WARNED` metrics only warn. Reports the plan
+# MAGIC that didn't run is replaced by its stored row; `WARNED` metrics only warn, and
+# MAGIC `PAIR_INVARIANTS` where not `PAIR_INVARIANTS_GATED`. Reports the plan
 # MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
 # MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
 # MAGIC facts that differ from the baseline's.
@@ -47,11 +48,13 @@ from benchmark_report import GATED_SCENARIOS as ALL_GATED_SCENARIOS
 from benchmark_report import (
     COMPUTE_SCENARIOS,
     PLAN_INVARIANTS,
+    PAIR_INVARIANTS_GATED,
     PLAN_INVARIANTS_GATED,
     PLAN_SCENARIOS,
     PUSHDOWN_PAIRS,
     REFERENCE_SCENARIOS,
     broken_invariants,
+    broken_pair_invariants,
     pair_reference,
 )
 from fingerprints import fingerprint_diff
@@ -249,11 +252,23 @@ for name, reference in PUSHDOWN_PAIRS.items():
         regress(name, failure)
         if not is_stored:
             regressed.add(reference)
+    # No more rows into the container repartition than without pushdown.
+    for message in broken_pair_invariants(pushdown.plan, plain.plan):
+        message = f"{name}: {message} (`{reference}` {source})"
+        if is_stored:
+            message += "; references=always refreshes it"
+        if PAIR_INVARIANTS_GATED[compute_kind()]:
+            regress(name, message)
+        else:
+            warnings.append(message)
     changes = [
         f"`{m}` {(pushdown[m] - plain[m]) / plain[m]:+.1%}"
         for m in GATED
         if pushdown[m] is not None and plain[m]
     ]
+    for m in ("container_shuffle_rows", "channel_scan_rows"):
+        if pushdown[m] is not None and plain[m] is not None:
+            changes.append(f"`{m}` {fmt(m, pushdown[m])} vs {fmt(m, plain[m])}")
     lines += ["", f"`{name}` vs `{reference}` {source}: {', '.join(changes)}."]
 
 lines.append("")

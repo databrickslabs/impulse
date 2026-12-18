@@ -123,6 +123,27 @@ The limits of every rule in the composition apply, e.g. a whole-number rate on i
 timestamps. If one of them does not hold, the composition falls back to its pushed-down parts,
 e.g. the resample alone.
 
+## Turning rules off
+
+To turn off single rules and keep pushdown on for the others, list their names:
+
+```yaml
+query_engine:
+  enable_pushdown: true
+  disabled_pushdown_rules: ["condition"]
+```
+
+```python
+solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=["condition"])
+```
+
+The subtrees of a disabled rule are evaluated in pandas, and results are unchanged. Rules that
+compute on a disabled rule's result stop too: with `condition` disabled, `debounce`,
+`merge_intervals` and `filter` of comparisons also run in pandas, and with `resample` disabled,
+`rpm.resample(1e6) > 4000` does. Unknown names fail validation, and the error lists the
+available rules. The list is empty by default, so all rules are on, including new ones. The log
+line `Spark pushdown plan` names the rules each solve used.
+
 ## Rule contract
 
 For contributors adding a rule. The built-in rules are in `optimizer/rules/`, one module per rule,
