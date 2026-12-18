@@ -524,7 +524,7 @@ class QueryEngine(BaseModel):
     @classmethod
     def _validate_disabled_pushdown_rules(cls, value: list[str]) -> list[str]:
         """Only names of built-in pushdown rules."""
-        QueryOptimizer(disabled=value)
+        QueryOptimizer.check_disabled(value)
         return value
 
     @model_validator(mode="after")

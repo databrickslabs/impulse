@@ -388,24 +388,25 @@ class DefaultSolver(QuerySolver):
     ):
         if pushdown_chunk_rows < 1:
             raise ValueError(f"pushdown_chunk_rows must be >= 1, got {pushdown_chunk_rows}")
-        # Built even with pushdown off, so a misspelt rule name fails right away.
-        optimizer = QueryOptimizer(disabled=disabled_pushdown_rules)
-        disabled = sorted(optimizer.disabled)
+        # Checked even with pushdown off, so a misspelt rule name fails right away.
+        disabled = QueryOptimizer.check_disabled(disabled_pushdown_rules)
         if disabled and not enable_pushdown:
             logger.warning(
-                "disabled_pushdown_rules %s has no effect: pushdown is not enabled", disabled
+                "disabled_pushdown_rules %s has no effect: pushdown is not enabled",
+                sorted(disabled),
             )
         elif disabled:
-            logger.info("Spark pushdown rules disabled: %s", disabled)
+            logger.info("Spark pushdown rules disabled: %s", sorted(disabled))
         super().__init__(config=config)
         self.spark = spark
         self.is_raw_data = is_raw_data
         self.drop_implausible_data: bool = drop_implausible_data
         self.raw_encoder: RawEncoder = raw_encoder
-        # Without rules nothing is planned: the same as pushdown off.
-        self.optimizer: QueryOptimizer | None = (
-            optimizer if enable_pushdown and optimizer.rules else None
-        )
+        self.optimizer: QueryOptimizer | None = None
+        if enable_pushdown:
+            optimizer = QueryOptimizer(disabled=disabled)
+            # Without rules nothing is planned: the same as pushdown off.
+            self.optimizer = optimizer if optimizer.rules else None
         self.pushdown_chunk_rows: int = pushdown_chunk_rows
         # In RAW mode an is_plausible channels filter drops samples before raw
         # encoding, bridging intervals instead of splitting them. Reject it.

@@ -436,6 +436,12 @@ class TestDisabledRules:
         with pytest.raises(TypeError, match="list of names"):
             QueryOptimizer(disabled="condition")
 
+    def test_check_disabled_returns_the_names_without_an_optimizer(self):
+        assert QueryOptimizer.check_disabled(["map", "map", "filter"]) == {"map", "filter"}
+        assert QueryOptimizer.check_disabled([]) == frozenset()
+        with pytest.raises(ValueError, match="available: resample$"):
+            QueryOptimizer.check_disabled(["map"], [ResamplePushdownRule()])
+
     def test_a_disabled_rule_is_not_planned(self, rpm, spd):
         selections = (rpm > 4000, (rpm > 4000).debounce(1e6), spd.resample(1e6))
         assert len(_plan(*selections).pushdowns_by_variant) == 3
