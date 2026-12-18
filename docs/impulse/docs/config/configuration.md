@@ -141,6 +141,7 @@ Two independent filter families:
 | `drop_implausible_data` | `bool`         | `false`                  | When `true`, drops `channels` rows where `is_plausible = false`. Requires `data_type = "RAW"`; combining with `"RLE"` raises a validation error. |
 | `max_channels_per_batch` | `int`         | `500`                    | Caps how many distinct channels are read in one solve batch, to bound per-solve memory. Counts channel selections (each distinct `channel(...)` / `poi_channel(...)` in your expressions). Applies to events, aggregations, and calculated channels; for calculated channels it counts the *input* channels they read, not the number of calculated channels. The cap is a packing target, not a hard limit: an expression that on its own reads more channels than the cap still runs, in a batch of its own. Must be `>= 1`. The old name `batch_size` is a **deprecated alias** (still accepted, warns, removed in a future release); setting both raises a validation error. |
 | `max_containers_per_batch` | `int`       | `null`                   | Caps how many containers are solved at once, to bound per-solve memory. `null` disables the cap; when set it must be `>= 1`. On an **incremental** run, `Report.run()` commits at most this many upserted containers per iteration and loops until the population is drained (see [incremental](#incremental-optional)). On a **full** run, and when a changed definition recomputes over all containers, the population is split into chunks of about this size and solved chunk by chunk. Chunk sizes are approximate (the cap is a memory heuristic, not an exact bound). |
+| `stop_after_first_container_batch` | `bool` | `false` | When `true`, an **incremental** `Report.run()` stops after committing the first batch of `max_containers_per_batch` containers instead of processing all of them. The next run continues with the next batch, so a backlog can be spread over several job runs. `run()` returns whether containers remain (also `report.more_batches_pending`). Requires `max_containers_per_batch`; no effect in full mode. |
 | `enable_pushdown`       | `bool`         | `false`                  | When `true`, supported expression subtrees (`channel.resample(rate)`, comparisons with a number such as `rpm > 4000`, arithmetic with a number such as `rpm * 60`, and `debounce`, `merge_intervals` and `filter` of comparisons) are computed natively in Spark before the pandas evaluation, so fewer rows are shipped to it; a solve batch of only such comparisons, also debounced, merged or filtered, runs without the UDF. A channel is only pushed down when every use of it in a solve batch is, and a map only where it adds no rows to what a selection ships to the UDF; results are unchanged. See [Pushdown Rules](../references/query_engine/pushdown_rules.md). |
 | `pushdown_chunk_rows`   | `int`          | `500000`                 | Average number of rows per chunk of a pushed-down channel. A chunk is processed as one group, so larger chunks need more memory per group. Must be `>= 1`; only used with `enable_pushdown`. |
 | `disabled_pushdown_rules` | `list[str]` | `[]`                   | Names of pushdown rules to turn off, e.g. `["condition"]`; their subtrees are evaluated in pandas, with unchanged results. Unknown names fail validation. Only used with `enable_pushdown`. See [Turning rules off](../references/query_engine/pushdown_rules.md#turning-rules-off). |
@@ -427,8 +428,13 @@ When [`query_engine.max_containers_per_batch`](#query_engine-optional) is set, a
 `Report.run()` commits at most that many upserted containers per iteration and loops until the
 population is drained, so no one solve holds the whole population in memory. If a batch is detected
 again unchanged after being persisted (no forward progress, e.g. a misconfigured
-`gold_last_modified_column`), `run()` logs a warning and stops with partial completion rather than
-looping forever.
+`gold_last_modified_column`), `run()` logs a warning, stops with partial completion rather than
+looping forever and returns `False`, since a later run would not progress either.
+
+To commit only one batch per call, set
+[`query_engine.stop_after_first_container_batch`](#query_engine-optional). `run()` then returns
+`True` while containers remain (also `report.more_batches_pending`), and the next run picks up the
+next batch through the usual upsert detection.
 :::
 
 ---

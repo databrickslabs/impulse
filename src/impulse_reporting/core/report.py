@@ -135,6 +135,7 @@ class Report:
         self.channel_mapping_resolution_dimension_df = None
         self._is_incremental = None
         self._changed_channel_ids = {}
+        self._more_batches_pending = False
 
         if config:
             self.config = Report.load_config_from_dict(config)
@@ -158,6 +159,11 @@ class Report:
     @property
     def _has_sink(self) -> bool:
         return self.sink is not None
+
+    @property
+    def more_batches_pending(self) -> bool:
+        """Whether a later :meth:`run` can process more upserted containers."""
+        return self._more_batches_pending
 
     def get_id(self) -> int:
         """
@@ -1012,8 +1018,8 @@ class Report:
         is_incremental: bool = None,
         persist_results: bool = True,
         cleanup_temp_tables: bool | None = None,
-    ):
-        """Determine and persist a report, draining all container batches.
+    ) -> bool:
+        """Determine and persist a report, draining its container batches.
 
         The entry point for executing a report. Computes events, aggregations, calculated
         channels, and container dimensions, then writes them to the gold layer. Without a
@@ -1035,7 +1041,9 @@ class Report:
         until a run observes at most that many remaining (the last batch clears the rest).
         After the first iteration all definition hashes are current, so later iterations
         recompute only unchanged entities over the next batch of new containers. Without a
-        cap (or in full mode) it is a single determine+persist pass.
+        cap (or in full mode) it is a single determine+persist pass. With
+        ``stop_after_first_container_batch`` set, ``run()`` stops after the first batch;
+        the next run continues with the next batch.
 
         Parameters
         ----------
@@ -1056,6 +1064,15 @@ class Report:
             - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
               (which itself defaults to False).
 
+        Returns
+        -------
+        bool
+            True when upserted containers remain that a later run can process (also
+            exposed as :attr:`more_batches_pending`). False once all are processed, or
+            when the run stopped because it made no forward progress (see Notes). With
+            ``persist_results=False`` nothing is committed; True then means the detected
+            containers exceed one batch.
+
         Notes
         -----
         If a batch is detected again unchanged after being persisted (no forward
@@ -1063,33 +1080,58 @@ class Report:
         excluded by ``container_filters`` that never yield a gold row), the loop would
         otherwise spin forever. ``run()`` detects the repeated batch, logs a warning
         naming the stuck containers, and stops (partial completion) rather than hanging.
+        With ``stop_after_first_container_batch`` it checks this by re-detecting the
+        persisted batch.
         """
         previous_batch_ids = None
         while True:
             self._determine_report(is_incremental)
             if not persist_results:
-                return
+                return self._more_batches_pending
             self._persist_results(cleanup_temp_tables)
             # Stop once a run processed the remainder (uncapped upserted <= cap); also
             # covers no cap / full mode, where the flag stays False.
             if not self._more_batches_pending:
-                return
+                return False
             # Forward-progress guard: each iteration commits a deterministic batch (the
             # lowest ``cap`` container ids). If the just-persisted batch is detected again
             # unchanged, the persist removed nothing from detection, so the drain has
             # stalled and the loop would never terminate. Stop instead of hanging.
             current_batch_ids = frozenset(self._processed_container_ids or [])
-            if current_batch_ids == previous_batch_ids:
-                logger.warning(
-                    "Incremental run stopped early: %d containers were detected again after "
-                    "being persisted, so the run made no forward progress. First ids: %s. "
-                    "Likely causes: a misconfigured gold_last_modified_column or containers that "
-                    "produce no measurement_dimension row. Remaining containers were not processed.",
-                    len(current_batch_ids),
-                    sorted(current_batch_ids)[:10],
+            if self.config.query_engine.stop_after_first_container_batch:
+                # One iteration per call, so check the persisted batch directly.
+                if self._batch_detected_again(current_batch_ids):
+                    return self._stop_without_progress(current_batch_ids)
+                logger.info(
+                    "Stopped after the first container batch (stop_after_first_container_batch); "
+                    "more containers remain, the next run continues with them."
                 )
-                return
+                return True
+            if current_batch_ids == previous_batch_ids:
+                return self._stop_without_progress(current_batch_ids)
             previous_batch_ids = current_batch_ids
+
+    def _batch_detected_again(self, batch_ids: frozenset) -> bool:
+        """Whether every container of the persisted batch is still detected as upserted."""
+        upserted_df = self._detect_upserted_containers()
+        if upserted_df is None or not batch_ids:
+            return False
+        cid = self.solver.config.container_id_col
+        redetected = upserted_df.where(F.col(cid).isin(list(batch_ids))).select(cid).distinct()
+        return redetected.count() == len(batch_ids)
+
+    def _stop_without_progress(self, batch_ids: frozenset) -> bool:
+        """Log the stalled batch and end the run; a later run would not progress either."""
+        logger.warning(
+            "Incremental run stopped early: %d containers were detected again after "
+            "being persisted, so the run made no forward progress. First ids: %s. "
+            "Likely causes: a misconfigured gold_last_modified_column or containers that "
+            "produce no measurement_dimension row. Remaining containers were not processed.",
+            len(batch_ids),
+            sorted(batch_ids)[:10],
+        )
+        self._more_batches_pending = False
+        return False
 
     def determine_report(self, is_incremental: bool = None):
         """Deprecated: use :meth:`run`, or ``run(persist_results=False)`` to compute only.
@@ -1415,7 +1457,7 @@ class Report:
         Resolve the processing mode considering signature, config, and gold layer.
 
         Priority order:
-        1. Gold layer must exist for any incremental processing — no gold → FULL
+        1. No gold layer → FULL, except the bootstrap of a capped incremental run
         2. Config overrides the ``is_incremental`` signature when present
         3. ``enabled=True`` takes precedence over ``processing_mode``
         4. Signature parameter (``is_incremental``) used when no config exists
@@ -1436,13 +1478,16 @@ class Report:
         # config. With a cap, the first run must process at most N containers and defer
         # the rest, so it runs incrementally over all containers as "new" (see
         # ``_detect_upserted_containers``) rather than computing the whole population.
-        # A non-capped incremental config still bootstraps in full mode (nothing to batch).
+        # A non-capped incremental run still bootstraps in full mode (nothing to batch).
+        # Incremental is requested by the config, or by the hint when no config is set.
+        # Sinkless runs stay in full mode: nothing is deferred, and full mode chunks by the cap.
         if not self._gold_layer_exists():
+            if not hasattr(self, "config") or not self._has_sink:
+                return False
+            incremental = getattr(self.config, "incremental", None)
+            requested = incremental.enabled if incremental is not None else bool(is_incremental)
             return bool(
-                hasattr(self, "config")
-                and getattr(self.config, "incremental", None) is not None
-                and self.config.incremental.enabled
-                and self.config.query_engine.max_containers_per_batch is not None
+                requested and self.config.query_engine.max_containers_per_batch is not None
             )
 
         if not hasattr(self, "config") and is_incremental is not None:

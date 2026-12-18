@@ -36,6 +36,14 @@ Initialize the Report object.
 - `ValueError`: If neither config nor config_path is provided.
 - `DatabricksError`: If the workspace is not reachable.
 
+#### more\_batches\_pending
+
+```python
+def more_batches_pending() -> bool
+```
+
+Whether a later `run` can process more upserted containers.
+
 #### get\_id
 
 ```python
@@ -320,10 +328,10 @@ it does not drain capped incremental batches.
 ```python
 def run(is_incremental: bool = None,
         persist_results: bool = True,
-        cleanup_temp_tables: bool | None = None)
+        cleanup_temp_tables: bool | None = None) -> bool
 ```
 
-Determine and persist a report, draining all container batches.
+Determine and persist a report, draining its container batches.
 
 The entry point for executing a report. Computes events, aggregations, calculated
 channels, and container dimensions, then writes them to the gold layer. Without a
@@ -345,7 +353,9 @@ iteration commits at most that many upserted containers, and the loop continues
 until a run observes at most that many remaining (the last batch clears the rest).
 After the first iteration all definition hashes are current, so later iterations
 recompute only unchanged entities over the next batch of new containers. Without a
-cap (or in full mode) it is a single determine+persist pass.
+cap (or in full mode) it is a single determine+persist pass. With
+``stop_after_first_container_batch`` set, ``run()`` stops after the first batch;
+the next run continues with the next batch.
 
 **Arguments**:
 
@@ -363,6 +373,14 @@ cap (or in full mode) it is a single determine+persist pass.
   - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
     (which itself defaults to False).
 
+**Returns**:
+
+`bool`: True when upserted containers remain that a later run can process (also
+exposed as `more_batches_pending`). False once all are processed, or
+when the run stopped because it made no forward progress (see Notes). With
+``persist_results=False`` nothing is committed; True then means the detected
+containers exceed one batch.
+
 **Notes**:
 
 If a batch is detected again unchanged after being persisted (no forward
@@ -370,6 +388,8 @@ progress, e.g. a misconfigured ``gold_last_modified_column`` or containers
 excluded by ``container_filters`` that never yield a gold row), the loop would
 otherwise spin forever. ``run()`` detects the repeated batch, logs a warning
 naming the stuck containers, and stops (partial completion) rather than hanging.
+With ``stop_after_first_container_batch`` it checks this by re-detecting the
+persisted batch.
 
 #### determine\_report
 

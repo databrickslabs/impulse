@@ -211,6 +211,38 @@ def test_impulse_config_cap_allowed_with_incremental_disabled():
     assert config.query_engine.max_containers_per_batch == 10
 
 
+def test_impulse_config_stop_after_first_container_batch_defaults_to_false():
+    config = ImpulseConfig.model_validate(impulse_config_JSON.copy())
+    assert config.query_engine.stop_after_first_container_batch is False
+
+
+def test_impulse_config_stop_after_first_container_batch_parsed_with_cap():
+    config_json = {
+        **impulse_config_JSON,
+        "query_engine": {
+            "solver": "KeyValueStoreSolver",
+            "max_containers_per_batch": 10,
+            "stop_after_first_container_batch": True,
+        },
+        "incremental": {"enabled": True},
+    }
+    config = ImpulseConfig.model_validate(config_json)
+    assert config.query_engine.stop_after_first_container_batch is True
+
+
+def test_impulse_config_stop_after_first_container_batch_requires_cap():
+    config_json = {
+        **impulse_config_JSON,
+        "query_engine": {
+            "solver": "KeyValueStoreSolver",
+            "stop_after_first_container_batch": True,
+        },
+        "incremental": {"enabled": True},
+    }
+    with pytest.raises(ValidationError, match="requires max_containers_per_batch"):
+        ImpulseConfig.model_validate(config_json)
+
+
 def test_impulse_config_max_channels_per_batch_defaults_to_500():
     """The selector cap defaults to 500 when unset."""
     config = ImpulseConfig.model_validate(impulse_config_JSON.copy())

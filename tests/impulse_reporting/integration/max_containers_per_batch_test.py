@@ -11,7 +11,7 @@ baseline (computed once) so each determine+persist cycle stays cheap.
 """
 
 import logging
-from unittest.mock import create_autospec
+from unittest.mock import create_autospec, patch
 
 import pyspark.sql.functions as F
 import pytest
@@ -29,6 +29,7 @@ from impulse_reporting.config.config_parser import (
     Source,
     UnitySink,
 )
+from impulse_reporting.core import report_utils
 from impulse_reporting.core.page import Page
 from impulse_reporting.core.report import Report
 from impulse_reporting.events.basic_event import BasicEvent
@@ -85,7 +86,15 @@ def _add_light_aggs_changed(report):
     _add_light_aggs(report, rpm_bins=[float(i) for i in range(0, 8000, 1000)])
 
 
-def _config(silver_table, prefix, *, max_containers_per_batch=None, container_filters=None):
+def _config(
+    silver_table,
+    prefix,
+    *,
+    max_containers_per_batch=None,
+    container_filters=None,
+    stop_after_first_container_batch=False,
+    with_incremental_config=True,
+):
     return ImpulseConfig(
         source=Source(
             container_metrics_table=f"spark_catalog.silver.{silver_table}",
@@ -93,13 +102,20 @@ def _config(silver_table, prefix, *, max_containers_per_batch=None, container_fi
             channels_uri="spark_catalog.silver.channels",
         ),
         unity_sink=UnitySink(catalog="spark_catalog", schema="gold", table_prefix=prefix),
-        incremental=IncrementalConfig(
-            enabled=True,
-            silver_last_modified_column="timestamp",
-            gold_last_modified_column="_created_at",
+        incremental=(
+            IncrementalConfig(
+                enabled=True,
+                silver_last_modified_column="timestamp",
+                gold_last_modified_column="_created_at",
+            )
+            if with_incremental_config
+            else None
         ),
         container_filters=container_filters,
-        query_engine=QueryEngine(max_containers_per_batch=max_containers_per_batch),
+        query_engine=QueryEngine(
+            max_containers_per_batch=max_containers_per_batch,
+            stop_after_first_container_batch=stop_after_first_container_batch,
+        ),
     )
 
 
@@ -111,6 +127,8 @@ def _make_report(
     max_containers_per_batch=None,
     add_aggs=_add_light_aggs,
     container_filters=None,
+    stop_after_first_container_batch=False,
+    with_incremental_config=True,
 ):
     report = Report(
         name="cap_report",
@@ -122,6 +140,8 @@ def _make_report(
                 prefix,
                 max_containers_per_batch=max_containers_per_batch,
                 container_filters=container_filters,
+                stop_after_first_container_batch=stop_after_first_container_batch,
+                with_incremental_config=with_incremental_config,
             )
         ),
     )
@@ -220,11 +240,59 @@ def test_bootstrap_capped_defers_beyond_cap_and_matches_uncapped(spark, uncapped
 
 def test_bootstrap_capped_drains_in_one_run_call(spark, uncapped_baseline):
     """A single run() call drains the whole population from an empty gold."""
-    _make_report(spark, "container_metrics", "bootrun", max_containers_per_batch=1).run()
+    report = _make_report(spark, "container_metrics", "bootrun", max_containers_per_batch=1)
+    assert report.run() is False
+    assert report.more_batches_pending is False
     assert _container_ids(spark, "bootrun") == [1, 2, 3]
     for t in _BASELINE_TABLES:
         got = _rows_without_meta(spark.read.table(f"spark_catalog.gold.bootrun_{t}"))
         assert got == uncapped_baseline["plain"][t], f"{t}: run() drain must match uncapped"
+
+
+def test_stop_after_first_container_batch_spreads_drain_over_runs(
+    spark, uncapped_baseline, caplog
+):
+    """Each run() commits one batch and reports pending containers; repeated runs match uncapped."""
+    expected = [([1], True), ([1, 2], True), ([1, 2, 3], False)]
+    for ids, pending in expected:
+        # A fresh report per run, like separate job runs.
+        report = _make_report(
+            spark,
+            "container_metrics",
+            "firstbatch",
+            max_containers_per_batch=1,
+            stop_after_first_container_batch=True,
+        )
+        with caplog.at_level(logging.INFO, logger="impulse_reporting.core.report"):
+            caplog.clear()
+            assert report.run() is pending
+        assert report.more_batches_pending is pending
+        assert _container_ids(spark, "firstbatch") == ids
+        assert ("more containers remain" in caplog.text) is pending
+
+    for t in _BASELINE_TABLES:
+        got = _rows_without_meta(spark.read.table(f"spark_catalog.gold.firstbatch_{t}"))
+        assert got == uncapped_baseline["plain"][t], f"{t}: batch-per-run drain must match"
+    total = (
+        spark.read.table("spark_catalog.gold.firstbatch_histogram_fact")
+        .agg(F.sum("hist_value").alias("s"))
+        .collect()[0]["s"]
+    )
+    assert total is not None and total > 0
+
+
+def test_stop_after_first_container_batch_bootstrap_via_run_argument(spark):
+    """Without an incremental config, run(is_incremental=True) also caps the first run."""
+    report = _make_report(
+        spark,
+        "container_metrics",
+        "hintstop",
+        max_containers_per_batch=1,
+        stop_after_first_container_batch=True,
+        with_incremental_config=False,
+    )
+    assert report.run(is_incremental=True) is True
+    assert _container_ids(spark, "hintstop") == [1]
 
 
 def test_capped_run_caps_after_metric_container_filters(spark):
@@ -281,8 +349,8 @@ def test_full_mode_container_chunked_solve_matches_uncapped(spark, uncapped_base
         assert got == uncapped_baseline["plain"][t], f"{t}: chunked full solve must match uncapped"
 
 
-def _sinkless_hist(spark, *, max_containers_per_batch):
-    """Sinkless full-mode report over the basic silver DB; return its HISTOGRAM fact."""
+def _sinkless_hist(spark, *, max_containers_per_batch, incremental=None, is_incremental=None):
+    """Sinkless report over the basic silver DB; return its HISTOGRAM fact."""
     report = Report(
         name="cap_report",
         spark=spark,
@@ -297,11 +365,12 @@ def _sinkless_hist(spark, *, max_containers_per_batch):
                 # No unity_sink -> sinkless (has_sink=False), so the chunked solve combines
                 # via the reduce(unionByName) branch of _combine_container_chunks.
                 query_engine=QueryEngine(max_containers_per_batch=max_containers_per_batch),
+                incremental=incremental,
             )
         ),
     )
     _add_light_aggs(report)
-    report.run(persist_results=False)
+    assert report.run(is_incremental=is_incremental, persist_results=False) is False
     return report.aggregation_dfs["HISTOGRAM"]["changed"]
 
 
@@ -316,6 +385,32 @@ def test_sinkless_capped_chunked_solve_matches_uncapped(spark):
 
     cap_ids = {r.container_id for r in capped.select("container_id").distinct().collect()}
     assert len(cap_ids) > 1, "cap=1 must produce multiple chunks to exercise the union"
+    assert capped.filter(F.col("hist_value") > 0).count() > 0
+    assert _rows_without_meta(capped) == _rows_without_meta(uncapped)
+
+
+@pytest.mark.parametrize(
+    "incremental, is_incremental",
+    [(IncrementalConfig(enabled=True), None), (None, True)],
+    ids=["incremental_config", "run_argument"],
+)
+def test_sinkless_capped_run_stays_chunked_when_incremental_requested(
+    spark, incremental, is_incremental
+):
+    """Sinkless runs have nothing to defer to, so they stay in full mode and chunk by the cap."""
+    with patch(
+        "impulse_reporting.core.report_utils._container_chunks",
+        wraps=report_utils._container_chunks,
+    ) as chunks:
+        capped = _sinkless_hist(
+            spark,
+            max_containers_per_batch=1,
+            incremental=incremental,
+            is_incremental=is_incremental,
+        )
+        assert chunks.called, "the cap must chunk the solve"
+    uncapped = _sinkless_hist(spark, max_containers_per_batch=None)
+
     assert capped.filter(F.col("hist_value") > 0).count() > 0
     assert _rows_without_meta(capped) == _rows_without_meta(uncapped)
 
@@ -444,10 +539,37 @@ def test_run_stops_when_drain_makes_no_progress(spark, caplog):
             spark, "container_metrics_future", "stuck", max_containers_per_batch=1
         )
         with caplog.at_level(logging.WARNING, logger="impulse_reporting.core.report"):
-            report.run()
+            # A later run would not progress either, so nothing is reported as pending.
+            assert report.run() is False
+        assert report.more_batches_pending is False
         assert "no forward progress" in caplog.text
         # Only the first batch (container 1) was ever committed; the drain stalled on it,
         # so the remaining containers were left unprocessed rather than looped on.
         assert _container_ids(spark, "stuck") == [1]
     finally:
         spark.sql("DROP TABLE IF EXISTS spark_catalog.silver.container_metrics_future")
+
+
+def test_stop_after_first_container_batch_detects_stalled_batch(spark, caplog):
+    """In stop mode one call has one iteration, so the persisted batch is re-detected instead."""
+    spark.read.table("spark_catalog.silver.container_metrics").withColumn(
+        "timestamp", F.lit("2999-01-01 00:00:00").cast("timestamp")
+    ).write.format("delta").mode("overwrite").saveAsTable(
+        "spark_catalog.silver.container_metrics_future_stop"
+    )
+    try:
+        report = _make_report(
+            spark,
+            "container_metrics_future_stop",
+            "stuckstop",
+            max_containers_per_batch=1,
+            stop_after_first_container_batch=True,
+        )
+        with caplog.at_level(logging.INFO, logger="impulse_reporting.core.report"):
+            assert report.run() is False
+        assert report.more_batches_pending is False
+        assert "no forward progress" in caplog.text
+        assert "more containers remain" not in caplog.text
+        assert _container_ids(spark, "stuckstop") == [1]
+    finally:
+        spark.sql("DROP TABLE IF EXISTS spark_catalog.silver.container_metrics_future_stop")
