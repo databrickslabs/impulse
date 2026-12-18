@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import operator
 from collections.abc import Mapping
 from typing import Any
 
@@ -40,6 +41,27 @@ def scalar_argument(
     return math.nan if math.isnan(scalar) else scalar
 
 
+#: The comparisons by parameter name; ``ne`` treats NaN differently (see :func:`compared`).
+COMPARISONS = {
+    "gt": operator.gt,
+    "ge": operator.ge,
+    "lt": operator.lt,
+    "le": operator.le,
+    "eq": operator.eq,
+    "ne": operator.ne,
+}
+
+
+def compared(op: str, value: Column, other: Column, missing: Column) -> Column:
+    """``value op other`` as numpy compares; *missing*: either is NaN or null; never null.
+
+    NaN and null satisfy only ``ne``.
+    """
+    if op == "ne":
+        return missing | (value != other)
+    return ~missing & F.coalesce(COMPARISONS[op](value, other), F.lit(False))
+
+
 def numpy_compared(compared: Column, a: Column, b: Column) -> Column:
     """*compared* as numpy evaluates it on *a* and *b*: false with NaN or null; never null."""
     return F.coalesce(~F.isnan(a) & ~F.isnan(b) & compared, F.lit(False))
@@ -63,6 +85,22 @@ def greater_equal(a: Column, b: Column) -> Column:
 
 def equal(a: Column, b: Column) -> Column:
     return numpy_compared(a == b, a, b)
+
+
+def merge_columns(ctx: RowsContext) -> dict[str, Column]:
+    """The finishing columns merging a series' intervals as ``merge_overlaps`` does.
+
+    A row starts a merged interval if it starts after the previous row's ``tend``; a trailing
+    zero-duration row ending with the previous one stays apart.  With :func:`run_keep` and
+    :func:`run_row` as the keep and row hooks.
+    """
+    starts = ctx.col("starts")
+    trailing_point = ctx.is_last & equal(ctx.tstart, ctx.tend) & equal(ctx.prev.tend, ctx.tend)
+    return {
+        "starts": ctx.is_first | ~at_most(ctx.tstart, ctx.prev.tend) | trailing_point,
+        "start": run_start(ctx, starts),
+        "ends": run_ends(ctx, starts),
+    }
 
 
 def run_start(ctx: RowsContext, starts: Column) -> Column:
@@ -89,9 +127,11 @@ def run_row(ctx: RowsContext) -> Column:
     return ctx.element(tstart=ctx.col("start").getField("t"), value=F.lit(None))
 
 
-def empty(ctx: RowsContext, start: Column) -> Column:
-    """Whether ``[start, tend]`` is an interval the ``Intervals`` constructor drops.
+def empty(ctx: RowsContext, start: Column, end: Column | None = None) -> Column:
+    """Whether ``[start, end]`` (*end* by default the row's ``tend``) is an interval the
+    ``Intervals`` constructor drops.
 
     It drops empty intervals, the last one only if it ends before it starts.
     """
-    return F.when(ctx.is_last, greater(start, ctx.tend)).otherwise(greater_equal(start, ctx.tend))
+    end = ctx.tend if end is None else end
+    return F.when(ctx.is_last, greater(start, end)).otherwise(greater_equal(start, end))

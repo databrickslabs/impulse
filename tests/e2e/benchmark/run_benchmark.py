@@ -10,11 +10,12 @@
 # MAGIC - `run_pushdown`: `full_pushdown`, the `full` report with Spark pushdown.
 # MAGIC - `run_limits`: `limits`, limit detection without pushdown.
 # MAGIC - `run_limits_pushdown`: `limits_pushdown`, `limits_debounced_pushdown`,
-# MAGIC   `limits_resampled_10hz_pushdown`, `limits_aliased_mapped_pushdown` and
-# MAGIC   `limits_gated_pushdown`, with pushdown.
-# MAGIC - `run_references`: `limits_debounced`, `limits_resampled_10hz`, `limits_aliased_mapped`
-# MAGIC   and `limits_gated`, their pandas references, only when needed (`references_to_run`,
-# MAGIC   job parameter `references`).
+# MAGIC   `limits_resampled_10hz_pushdown`, `limits_aliased_mapped_pushdown`,
+# MAGIC   `limits_gated_pushdown`, `limits_combined_pushdown` and `power_limits_pushdown`, with
+# MAGIC   pushdown.
+# MAGIC - `run_references`: `limits_debounced`, `limits_resampled_10hz`, `limits_aliased_mapped`,
+# MAGIC   `limits_gated`, `limits_combined` and `power_limits`, their pandas references, only when
+# MAGIC   needed (`references_to_run`, job parameter `references`).
 # MAGIC
 # MAGIC Appends one row per scenario to the results table, with plan facts of the pushdown scenarios
 # MAGIC and their pairs (`PLAN_SCENARIOS`); a failed scenario is recorded and fails the task.
@@ -54,12 +55,14 @@ from benchmark_report import (
     GATED_SCENARIOS,
     LIMITS_SCENARIOS,
     PLAN_SCENARIOS,
+    POWER_SCENARIOS,
     PUSHDOWN_PAIRS,
     REFERENCE_SCENARIOS,
     broken_invariants,
     SCENARIO_FILTERS,
     TASKS,
     build_limits_report,
+    build_power_report,
     build_report,
     build_udf_report,
     build_wide_report,
@@ -138,6 +141,8 @@ def builder(scenario, cfg):
             options["aliases"] = aliases()
         signals = signal_stats()
         return lambda report: build_limits_report(report, signals, **options)
+    if scenario in POWER_SCENARIOS:
+        return build_power_report
     return build_report
 
 

@@ -112,8 +112,9 @@ unchanged.
 With Spark pushdown on (`query_engine.enable_pushdown`, or `DefaultSolver(spark, enable_pushdown=True)`;
 see `impulse-config`), when every calculated channel of a `solve_calculated_channels` call (in a
 `Report`: of a batch) is a pushed-down expression as a whole, e.g.
-`CalculatedChannel(veh_spd.resample(1e6), {...})`, `CalculatedChannel(veh_spd * 3.6, {...})` or
-`CalculatedChannel(eng_rpm.where(veh_spd > 0), {...})`, its
+`CalculatedChannel(veh_spd.resample(1e6), {...})`, `CalculatedChannel(veh_spd * 3.6, {...})`,
+`CalculatedChannel(eng_rpm.where(veh_spd > 0), {...})` or
+`CalculatedChannel(voltage * current / 1000, {...})`, its
 rows are produced entirely in Spark and no pandas UDF runs. If any calculated channel of the call needs the pandas evaluation, all of them are
 evaluated in the UDF as usual; their pushed-down parts still run in Spark. Either way the rows are
 identical.

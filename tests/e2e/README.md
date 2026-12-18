@@ -24,7 +24,8 @@ The job is defined in `resources/e2e_job.yml`. Each task is a notebook in this f
 | `fleet_limits_aliased` | `e2e_fleet_limits` | The raw limits with the signals selected by alias and compared in their target units; they must equal plain Spark on the converted values. Fingerprint `fleet_limits_aliased` |
 | `fleet_limits_mapped` | `e2e_fleet_limits` | The aliased limits through the benchmark's scalar map (`signal * 1.8 + 32`); they must equal plain Spark on the mapped, converted values. Fingerprint `fleet_limits_mapped` |
 | `fleet_limits_gated` | `e2e_fleet_limits` | The raw limits while the vehicle moves (`signal.where(Vhcl.v > 1.0) > p90`). Fingerprint `fleet_limits_gated` |
-| `fleet_limits_pushdown` | `e2e_fleet_limits_pushdown` | All five with Spark pushdown; the same checks |
+| `fleet_limits_combined` | `e2e_fleet_limits` | The raw limits while the vehicle drives faster than 10 m/s (`(signal > p90) & (Vhcl.v > 10.0)`). Fingerprint `fleet_limits_combined` |
+| `fleet_limits_pushdown` | `e2e_fleet_limits_pushdown` | All six with Spark pushdown; the same checks |
 | `fleet_udfs` | `e2e_fleet_udfs` | The benchmark's Python UDF report on 5 trips; for 2 trips, a UDF event and channel must equal the UDFs run in pandas. Fingerprint `fleet_udfs` |
 | `teardown` | `teardown` | Drops the schema; runs only if all tests passed, otherwise it ends as upstream failed, which fails the job run |
 

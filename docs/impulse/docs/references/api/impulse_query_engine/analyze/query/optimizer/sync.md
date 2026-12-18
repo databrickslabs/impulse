@@ -8,9 +8,12 @@ Sync trees of a plan: what the sync pass (`.sync_pass`) computes, and on which c
 A *sync node* (a pushdown of a `SyncRule`) combines two inputs that may lie
 on different channels, e.g. ``eng_spd.where(veh_spd > 0)``.  Each input is a *leaf*: a channel's
 samples, scalar maps of them (`MapPushdownRule`), or a comparison of them
-(`ConditionPushdownRule`) as merged intervals.  A sync node and its
-leaves form a *sync tree*; the links above it (`links`) run as row-local
-steps in the sync pass and as levels of the finishing pass.
+(`ConditionPushdownRule`) as merged intervals; or a *nested* sync node
+computed in the pass alone (``where``, ``&``, arithmetic), possibly with scalar maps above it,
+e.g. ``(a + b) / 2`` in ``((a + b) / 2) * c``.  A sync node, its nested nodes and its leaves form
+a *sync tree*, folded in the order the expression nests; the links above its root
+(`links`) run as row-local steps in the sync pass and as levels of the
+finishing pass, where a root that finishes (``|``, comparisons of two series) runs first.
 
 Per solve, the selectors of each tree are linked; *groups* are the connected components.  Per
 container, the channels feeding a group's trees share its time slices and its one shuffle.  A
@@ -19,7 +22,10 @@ phase is computed by the sync pass too, as a tree of that one leaf, so its chann
 once (it is *absorbed*).
 
 The pass relies on the input contract: within a channel, samples neither overlap nor share a
-``tstart``, and only a channel's last sample may be zero-duration.
+``tstart``, and only a channel's last sample may be zero-duration.  Outside it, a tree of three or
+more leaves can miss the closed last point of its result on zero-duration samples inside a series,
+and a tree nested on the right (``x.where(a & b)``) can pair fewer segments than pandas on NaN ends
+inside a series.
 
 #### FEEDS\_COL
 
@@ -49,7 +55,8 @@ Never null: an inferred null filter on a node or role id would split the sweep.
 class Tree()
 ```
 
-A sync node and its two operands: subtrees or leaves (their role in the tree).
+A sync node, its two operands (subtrees, or leaves by their role in the tree), and the
+scalar maps the pass applies to the node's values, in order (*steps*).
 
 ## SyncNode
 
@@ -88,6 +95,18 @@ def runs_leaf(pushdown: Pushdown) -> bool
 
 Whether the leaf is a comparison: the pass computes its merged intervals as runs.
 
+#### nested\_links
+
+```python
+def nested_links(
+        pushdown: Pushdown) -> tuple[Pushdown, tuple[Pushdown, ...]] | None
+```
+
+The sync node and the scalar maps above it, if *pushdown* joins its parent's tree.
+
+That is a sync node computed in the pass alone (a ``SYNC`` phase only), and scalar maps on
+its values that do not convert them.
+
 #### build\_tree
 
 ```python
@@ -96,7 +115,16 @@ def build_tree(base: Pushdown) -> tuple[Tree, tuple[Pushdown, ...]] | None
 
 The tree of the sync node *base* and its leaves by role, or ``None`` if the pass can't.
 
-Both operands of the node must be leaves (`leaf_links`).
+Each operand is a leaf (`leaf_links`) or a nested sync node (`nested_links`);
+the leaves get their roles depth first, in operand order.
+
+#### tree\_nodes
+
+```python
+def tree_nodes(tree: Tree | int) -> list[Pushdown]
+```
+
+The sync nodes of *tree* and the maps between them, from the root.
 
 #### computes
 
@@ -146,6 +174,14 @@ def runs() -> dict[int, bool]
 ```
 
 By leaf id, whether the pass computes the leaf's merged intervals as runs.
+
+#### any\_runs
+
+```python
+def any_runs() -> bool
+```
+
+Whether the pass computes runs for any leaf.
 
 #### channel\_feeds
 

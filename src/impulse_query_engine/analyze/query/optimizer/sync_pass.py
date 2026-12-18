@@ -14,8 +14,9 @@ Per solve, for the channels feeding the trees (:data:`~.sync.FEEDS_COL`):
 4. **Sweep.** The rows starting an element (every sample, the first sample of a run) are copied
    into the trees and roles they feed and swept per (container, group, chunk, tree) in time
    order, later roles first at equal starts.  A row emits a segment if it starts it and its
-   tree's fold holds; the fold steps are evaluated in higher-order functions, so the generated
-   code stays small.
+   tree's fold holds; the fold steps (one per sync node, nested ones first, with the scalar maps
+   between them) are evaluated in higher-order functions, so the generated code stays small.
+   A union (``|``) emits both inputs' elements instead; the finishing pass merges them.
 5. **Shipping.** The links above a tree run as row-local steps on the emitted rows, built once
    per template; a pass head with a ``CHUNK`` phase (a comparison's pieces) then runs its hooks
    on each slice's rows.  Rows ship on the channel of the first input present in the container;
@@ -24,6 +25,12 @@ Per solve, for the channels feeding the trees (:data:`~.sync.FEEDS_COL`):
 Comparisons follow numpy (NaN compares false, Spark would order it above numbers), ``min`` and
 ``max`` follow Python's builtins (the first operand wins on NaN), and null times read as NaN, as
 in the UDF.
+
+Known limitations outside the input contract, where trees of two leaves stay exact: with
+zero-duration samples inside a series, a tree of three or more leaves can miss the closed last
+point of its result, which pandas keeps; with NaN ends inside a series, the segments of a node
+nested on the right can overlap, and pandas pairs the left input with each of them, the fold with
+the one held last.
 """
 
 from __future__ import annotations
@@ -53,6 +60,21 @@ from .pushdown import FACTOR_COL, PRESENCE_VARIANT, VARIANT_COL, Pushdown
 from .rules.condition import ConditionPushdownRule
 from .rules.map import MapPushdownRule
 from .sync import FEEDS_COL, SyncLayout, Tree, build_tree, feed_field, leaf_links, steps_above
+
+#: The in-chunk run columns of :meth:`SyncPass._runs`, as constants when no leaf runs.
+_NO_RUNS = {
+    "_ps_p_in": "struct<ts:double,te:double>",
+    "_ps_first_sel": "boolean",
+    "_ps_joined_in": "boolean",
+    "_ps_rs_in": "boolean",
+    "_ps_rs_ts_in": "double",
+    "_ps_next_joined_in": "boolean",
+    "_ps_sel_after_in": "int",
+    "_ps_last_sel": "boolean",
+    "_ps_ends_in": "boolean",
+    "_ps_re_in": "struct<v:double>",
+    "_ps_rs_after_in": "int",
+}
 
 _G, _CH, _LEAF, _NODE, _ROLE = "_ps_group", "_ps_chunk", "_ps_leaf", "_ps_node", "_ps_role"
 _TS, _TE, _V, _SEL, _RUNS = "_ps_ts", "_ps_te", "_ps_v", "_ps_sel", "_ps_runs"
@@ -244,7 +266,16 @@ class SyncPass:
         )
 
     def _runs(self, df: DataFrame) -> DataFrame:
-        """*df* with the in-chunk run facts of the selected samples of comparison leaves."""
+        """*df* with the in-chunk run facts of the selected samples of comparison leaves.
+
+        Without comparison leaves no sample is selected: the facts are constants, no windows.
+        """
+        if not self.layout.any_runs:
+            no_sel = {"boolean": F.lit(False)}
+            return df.select(
+                "*",
+                *[no_sel.get(t, F.lit(None)).cast(t).alias(n) for n, t in _NO_RUNS.items()],
+            )
         keys = self._leaf_key
         fwd = Window.partitionBy(*keys).orderBy(_TS, _TE)
         rev = Window.partitionBy(*keys).orderBy(F.col(_TS).desc(), F.col(_TE).desc())
@@ -526,8 +557,9 @@ class SyncPass:
             df = df.withColumn(name, _guard(_isolated(F.when(branch[0], column))))
             return F.col(name)
 
-        def fold(tree: Tree | int):
-            """``(valid, ts, te, value, point)`` of *tree*'s segment held at the row."""
+        def fold(tree: Tree | int, root: bool = False):
+            """``(valid, ts, te, value, point)`` of *tree*'s segment held at the row; at the
+            *root*, valid only where the node holds."""
             if isinstance(tree, int):
                 h = F.col(f"_ps_h{tree}")
                 point = F.coalesce(h["last"], F.lit(False)) & _eq(h["ts"], h["te"])
@@ -544,24 +576,39 @@ class SyncPass:
             # The later start lies before the earlier element's end (equal starts: the left's).
             plain = F.when(_lt(lts, rts), _lt(rts, lte)).otherwise(_lt(lts, rte))
             point = (lpt & contains(lts, rts, rte, rpt)) | (rpt & contains(rts, lts, lte, lpt))
-            value = tree.pushdown.rule.combine(tree.pushdown, lval, rval)
+            rule = tree.pushdown.rule
+            valid = lv & rv & (plain | point)
+            holds = rule.holds(tree.pushdown, lval, rval) if root else None
+            if holds is not None:
+                valid = valid & holds
+            # max and min of the times as Python's builtins: the first wins on NaN.
+            ts = F.when(_lt(lts, rts), rts).otherwise(lts)
+            te = F.when(_lt(rte, lte), rte).otherwise(lte)
+            value = rule.combine(tree.pushdown, lval, rval)
+            value = F.lit(None) if value is None else value
+            for link in tree.steps:
+                # A scalar map between nested nodes, on the segment's value.
+                value = link.rule.step_row(link, Sample(ts, te, value), StepContext(False))
+                value = value["value"]
             s = step(
                 F.struct(
-                    (lv & rv & (plain | point)).alias("valid"),
-                    # max and min of the times as Python's builtins: the first wins on NaN.
-                    F.when(_lt(lts, rts), rts).otherwise(lts).alias("ts"),
-                    F.when(_lt(rte, lte), rte).otherwise(lte).alias("te"),
-                    (F.lit(None) if value is None else value).cast("double").alias("value"),
+                    valid.alias("valid"),
+                    ts.alias("ts"),
+                    te.alias("te"),
+                    value.cast("double").alias("value"),
                     (l_last | r_last).alias("pt"),
                 )
             )
             return s["valid"], s["ts"], s["te"], s["value"], s["pt"]
 
         def emitted(tree: Tree | int) -> Column:
-            """The elements a row emits for *tree*: its segment if the row starts it."""
+            """The elements a row emits for *tree*: its segment if the row starts it; for a
+            node that ships its inputs, theirs."""
             if isinstance(tree, int):
                 return F.when(F.col(_ROLE) == tree, F.array(_out(own))).otherwise(_none())
-            valid, ts, te, value, _ = fold(tree)
+            if tree.pushdown.rule.ships_inputs:
+                return F.concat(emitted(tree.left), emitted(tree.right))
+            valid, ts, te, value, _ = fold(tree, root=True)
             segment = F.struct(ts.alias("ts"), te.alias("te"), value.alias("value"))
             return F.when(valid & _eq(ts, own["ts"]), F.array(_out(segment))).otherwise(_none())
 

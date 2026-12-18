@@ -77,7 +77,7 @@ aliased channels, their source and target units.
 Pushed-down subtrees are computed **in Spark, before any pandas code runs**, and only the rest of
 each expression is left for the pandas UDF. The optimizer is rule-based: each rule computes one
 kind of subtree, e.g. `resample(...)`, comparisons such as `veh_spd > 0`, or a `where` that
-synchronizes two channels (see [Available rules](#available-rules)). All rules share the same
+synchronizes channels (see [Available rules](#available-rules)). All rules share the same
 reads of the channel data (see [Spark pushdown](query_solvers.md#spark-pushdown-opt-in)).
 
 The example expression forms this tree (`event` is used twice, so it appears twice):
@@ -103,9 +103,10 @@ the vehicle moves, ① and ②. A channel can ship several derived results like 
 
 Today Spark computes `resample(...)`, comparisons with a number such as `veh_spd > 0`,
 arithmetic with a number such as `veh_spd * 3.6`, `debounce`, `merge_intervals` and `filter`
-of comparisons such as `(veh_spd > 0).debounce(1e6)`, and `where` on a comparison of the same or
-another channel such as `eng_rpm.where(veh_spd > 0)`; until a rule covers a subtree, it is evaluated in
-stage 5 as before. A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
+of comparisons such as `(veh_spd > 0).debounce(1e6)`, `where` on a comparison of the same or
+another channel such as `eng_rpm.where(veh_spd > 0)`, `&` and `|` of comparisons such as
+`(eng_rpm > 3000) & (veh_spd < 5)`, and arithmetic and comparisons of two series such as
+`eng_rpm * eng_torque`; until a rule covers a subtree, it is evaluated in stage 5 as before. A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
 e.g. not `veh_spd * 3.6` next to `veh_spd > 0`. [Pushdown Rules](pushdown_rules.md)
 describes each rule, its limits and the planned rules.
 

@@ -18,7 +18,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 from .codecs import codec_for
 from .contract import Shape
 from .pushdown import FACTOR_COL, RAW_VARIANT, VARIANTS_COL, Pushdown, PushdownRule
-from .sync import FEEDS_COL, SyncLayout, with_raw_fallback
+from .sync import FEEDS_COL, SyncLayout, build_tree, with_raw_fallback
 
 
 @dataclass(frozen=True, eq=False)
@@ -379,10 +379,13 @@ class PushdownPlan:
 
 
 def _input_selectors(pushdown: Pushdown) -> tuple[TimeSeriesSelector, ...]:
-    """The distinct selectors of a sync chain's inputs, in operand order."""
+    """The distinct selectors of a sync chain's leaves, in role order: its rows ship on the
+    channel of the first one present (:class:`~.sync_pass.SyncPass`)."""
+    built = build_tree(pushdown.sync_base)
+    leaves = pushdown.sync_base.sources if built is None else built[1]
     selectors: dict[int, TimeSeriesSelector] = {}
-    for source in pushdown.sync_base.sources:
-        selectors.setdefault(source.selector.selector_id, source.selector)
+    for leaf in leaves:
+        selectors.setdefault(leaf.selector.selector_id, leaf.selector)
     return tuple(selectors.values())
 
 

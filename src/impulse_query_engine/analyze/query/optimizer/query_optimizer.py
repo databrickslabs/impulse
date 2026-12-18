@@ -16,12 +16,16 @@ from .rules import (
     ConditionPushdownRule,
     DebouncePushdownRule,
     FilterPushdownRule,
+    IntervalAndPushdownRule,
+    IntervalOrPushdownRule,
     MapPushdownRule,
     MergeIntervalsPushdownRule,
     ResamplePushdownRule,
+    SeriesArithmeticPushdownRule,
+    SeriesComparisonPushdownRule,
     WherePushdownRule,
 )
-from .sync import build_tree
+from .sync import build_tree, tree_nodes
 from .sync import computes as sync_computes
 from .traversal import Classifier, discover
 
@@ -36,6 +40,10 @@ def default_rules() -> tuple[PushdownRule, ...]:
         MergeIntervalsPushdownRule(),
         FilterPushdownRule(),
         WherePushdownRule(),
+        IntervalAndPushdownRule(),
+        IntervalOrPushdownRule(),
+        SeriesArithmeticPushdownRule(),
+        SeriesComparisonPushdownRule(),
     )
 
 
@@ -318,12 +326,16 @@ def _accepted_sync(
     """Whether the sync pass and the finishing pass compute the sync chain *pushdown*.
 
     Its tree (:func:`~.sync.build_tree`) and the links above it (:func:`~.sync.computes`),
-    and every link, its leaves' included, supports the channel data.
+    and every link, its nested nodes' and leaves' included, supports the channel data.
     """
     if not sync_computes(pushdown):
         return False
-    _, roles = build_tree(pushdown.links[0])
-    links = [*pushdown.links, *(link for role in roles for link in role.chain)]
+    tree, roles = build_tree(pushdown.links[0])
+    links = [
+        *pushdown.links,
+        *tree_nodes(tree),
+        *(link for role in roles for link in role.chain),
+    ]
     return all(link.rule.supports(link, context) for link in links) and _has_result_type(
         node, pushdown
     )

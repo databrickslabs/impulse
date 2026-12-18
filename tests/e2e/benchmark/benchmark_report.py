@@ -13,7 +13,11 @@
   resampled to 0.1 s, many rows per signal, which pushdown solves without the UDF too;
   `limits_aliased_mapped` selects the signals by their aliases in `channel_mapping`, in their
   target units (`unit_conversion`), through a scalar map, `signal * 1.8 + 32`, also without the
-  UDF with pushdown.
+  UDF with pushdown. `limits_gated` (`signal.where(Vhcl.v > 1)`) and `limits_combined`
+  (`(signal > p90) & (Vhcl.v > 10)`) synchronize each signal with the vehicle speed, which
+  pushdown does in its sync pass without the UDF.
+- `build_power_report` (`power_limits` and its `_pushdown` run): limits of the HV power
+  `current * voltage`, an arithmetic of two series, also synchronized without the UDF.
 
 `REFERENCE_SCENARIOS` run only when needed; otherwise `compare` uses their stored rows.
 
@@ -64,12 +68,21 @@ TASKS = {
             "limits_resampled_10hz_pushdown",
             "limits_aliased_mapped_pushdown",
             "limits_gated_pushdown",
+            "limits_combined_pushdown",
+            "power_limits_pushdown",
         ],
     ),
     # The pandas references that run only when needed (`REFERENCE_SCENARIOS`).
     "run_references": (
         "_references",
-        ["limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped", "limits_gated"],
+        [
+            "limits_debounced",
+            "limits_resampled_10hz",
+            "limits_aliased_mapped",
+            "limits_gated",
+            "limits_combined",
+            "power_limits",
+        ],
     ),
 }
 SCENARIOS = [scenario for _, scenarios in TASKS.values() for scenario in scenarios]
@@ -86,7 +99,11 @@ LIMITS_SCENARIOS = {
     "limits_aliased_mapped_pushdown": {"aliased": True, "mapped": True},
     "limits_gated": {"gated": True},
     "limits_gated_pushdown": {"gated": True},
+    "limits_combined": {"combined": True},
+    "limits_combined_pushdown": {"combined": True},
 }
+# The scenarios of `build_power_report`.
+POWER_SCENARIOS = {"power_limits", "power_limits_pushdown"}
 # The limit scenarios that select their signals by alias, with unit conversion.
 ALIASED_SCENARIOS = {s for s, options in LIMITS_SCENARIOS.items() if options.get("aliased")}
 
@@ -101,6 +118,10 @@ FRESH_GOLD_SCENARIOS = {
     "limits_aliased_mapped_pushdown",
     "limits_gated",
     "limits_gated_pushdown",
+    "limits_combined",
+    "limits_combined_pushdown",
+    "power_limits",
+    "power_limits_pushdown",
 }
 
 # Scenarios run with Spark pushdown, by the scenario they must equal bit for bit.
@@ -111,6 +132,8 @@ PUSHDOWN_PAIRS = {
     "limits_resampled_10hz_pushdown": "limits_resampled_10hz",
     "limits_aliased_mapped_pushdown": "limits_aliased_mapped",
     "limits_gated_pushdown": "limits_gated",
+    "limits_combined_pushdown": "limits_combined",
+    "power_limits_pushdown": "power_limits",
 }
 
 # Pandas references that cost as much as `limits`: run only when needed (`references_to_run`).
@@ -158,6 +181,15 @@ _PUSHED_PLAN = [
     PlanInvariant("chunk.min.chunk_reuses", ">=", 1),
     PlanInvariant("chunk.max.channel_narrow_scans", "<=", 1),
 ]
+# A solve computed in the sync pass alone: one shuffle of the samples, by group and chunk, none
+# by channel, and no pandas UDF.
+_SYNCED_PLAN = [
+    PlanInvariant("solve.count", ">=", 1),
+    PlanInvariant("solve.min.sync_shuffles", ">=", 1),
+    PlanInvariant("solve.max.sync_shuffles", "<=", 1),
+    PlanInvariant("solve.max.chunk_shuffles", "==", 0),
+    PlanInvariant("solve.max.python_udf_ops", "==", 0),
+]
 # Plan invariants of a scenario: bounds on keys of its `plan` map, per solve query (`solve.*`) or
 # per solve query with a chunk shuffle (`chunk.*`). A pushed channel is read once in full (and
 # narrowly); channels the solve also uses raw add a full read.
@@ -189,13 +221,11 @@ _PLAN_INVARIANTS = {
     ],
     # Every solve synchronizes its signals with the gate in the sync pass: one shuffle of the
     # samples, by group and chunk, and no pandas UDF.
-    "limits_gated_pushdown": [
-        PlanInvariant("solve.count", ">=", 1),
-        PlanInvariant("solve.min.sync_shuffles", ">=", 1),
-        PlanInvariant("solve.max.sync_shuffles", "<=", 1),
-        PlanInvariant("solve.max.chunk_shuffles", "==", 0),
-        PlanInvariant("solve.max.python_udf_ops", "==", 0),
-    ],
+    "limits_gated_pushdown": _SYNCED_PLAN,
+    # Every solve combines its limits with the speed in the sync pass (`&`), likewise.
+    "limits_combined_pushdown": _SYNCED_PLAN,
+    # Every solve multiplies current and voltage in the sync pass, likewise.
+    "power_limits_pushdown": _SYNCED_PLAN,
 }
 # Scenarios solved without the pandas UDF; on serverless they stay in Photon.
 _NATIVE = {
@@ -204,6 +234,8 @@ _NATIVE = {
     "limits_resampled_10hz_pushdown",
     "limits_aliased_mapped_pushdown",
     "limits_gated_pushdown",
+    "limits_combined_pushdown",
+    "power_limits_pushdown",
 }
 _IN_PHOTON = PlanInvariant("solve.max.photon_fallbacks", "==", 0)
 # By compute; only serverless tells which operators ran in Photon.
@@ -759,10 +791,19 @@ def signal_aliases(spark, source):
 MAP_SCALE, MAP_OFFSET = 1.8, 32
 # The gate of `build_limits_report(gated=True)`: the vehicle moves (m/s).
 GATE = ("Vhcl.v", 1.0)
+# The state of `build_limits_report(combined=True)`: the vehicle drives faster than 10 m/s.
+STATE = ("Vhcl.v", 10.0)
 
 
 def build_limits_report(
-    report, signals, debounced=False, resampled=None, aliases=None, mapped=False, gated=False
+    report,
+    signals,
+    debounced=False,
+    resampled=None,
+    aliases=None,
+    mapped=False,
+    gated=False,
+    combined=False,
 ):
     """Adds limit events to `report`: each of the wide report's limit signals above its p90 and
     below its p10; `signals` as returned by `wide_signal_stats`.
@@ -774,11 +815,13 @@ def build_limits_report(
     With `aliases` (as returned by `signal_aliases`), the signals are selected by alias and
     compared in their target units. `mapped` limits compare `signal * MAP_SCALE + MAP_OFFSET`
     with the mapped thresholds, also solved without the UDF with pushdown. `gated` limits only
-    hold while the vehicle moves (`signal.where(Vhcl.v > 1.0)`, `GATE`), solved in the sync pass
-    without the UDF with pushdown.
+    hold while the vehicle moves (`signal.where(Vhcl.v > 1.0)`, `GATE`), `combined` limits
+    while it drives faster than 10 m/s (`(signal > p90) & (Vhcl.v > 10.0)`, `STATE`); both
+    are solved in the sync pass without the UDF with pushdown.
     """
     query = report.get_db().query
     gate = query.channel(channel_name=GATE[0]) > GATE[1] if gated else None
+    state = query.channel(channel_name=STATE[0]) > STATE[1] if combined else None
     for i, s in enumerate(limit_signals(signals)):
         p10, p90 = s["p10"], s["p90"]
         if aliases:
@@ -799,6 +842,8 @@ def build_limits_report(
             ("high", signal > _round(p90)),
             ("low", signal < _round(p10)),
         ]:
+            if combined:
+                expr = expr & state
             if debounced:
                 expr = expr.debounce(0.5 * US).merge_intervals(2 * US)
             report.add_event(
@@ -808,6 +853,27 @@ def build_limits_report(
                     desc=f"{s['name']} {'above p90' if side == 'high' else 'below p10'}",
                 )
             )
+    return report
+
+
+# The limits of `build_power_report`, in W: HV power above and below.
+POWER_LIMITS = (20000.0, -30000.0)
+
+
+def build_power_report(report):
+    """Adds limit events of the HV power `current * voltage` to `report` (`POWER_LIMITS`): an
+    arithmetic of two series, solved in the sync pass without the UDF with pushdown. Trips
+    without an HV battery have no such events."""
+    query = report.get_db().query
+    current = query.channel(channel_name="PT.BattHV.Current")
+    voltage = query.channel(channel_name="PT.PwrSupply.HV1.Voltage")
+    power = current * voltage
+    high, low = POWER_LIMITS
+    for name, expr, desc in [
+        ("power_high", power > high, f"HV power above {high:g} W"),
+        ("power_low", power < low, f"HV power below {low:g} W"),
+    ]:
+        report.add_event(BasicEvent(name=name, expr=expr, desc=desc))
     return report
 
 

@@ -435,7 +435,8 @@ class TestRuleNames:
 
 
 class TestDisabledRules:
-    _ALL = ["resample", "condition", "map", "debounce", "merge_intervals", "filter", "where"]
+    _SYNC = ["where", "interval_and", "interval_or", "series_arithmetic", "series_comparison"]
+    _ALL = ["resample", "condition", "map", "debounce", "merge_intervals", "filter", *_SYNC]
 
     def test_all_built_in_rules_by_default(self):
         assert [rule.name for rule in QueryOptimizer().rules] == self._ALL
@@ -448,7 +449,7 @@ class TestDisabledRules:
             "map",
             "debounce",
             "merge_intervals",
-            "where",
+            *self._SYNC,
         ]
         assert optimizer.disabled == {"condition", "filter"}
 

@@ -126,8 +126,6 @@ class TestPlanning:
             # Right-hand sides that finish after the container repartition.
             (X.where((V > 1).debounce(2.0)), ["debounce(d=2.0) on condition"]),
             (X.where((V > 1).filter(2.0)), ["filter(d=2.0) on condition"]),
-            # A nested where: the inner one is pushed, the outer in pandas.
-            (X.where(V > 1).where(Y > 2), ["condition(op=gt, threshold=2.0", "where()"]),
             # An ordered link above: the where is pushed, the resample in pandas.
             (X.where(V > 1).resample(2.0), ["where()"]),
             # Resampled operands.

@@ -19,8 +19,9 @@ Per solve, for the channels feeding the trees (`FEEDS_COL`):
 4. **Sweep.** The rows starting an element (every sample, the first sample of a run) are copied
    into the trees and roles they feed and swept per (container, group, chunk, tree) in time
    order, later roles first at equal starts.  A row emits a segment if it starts it and its
-   tree's fold holds; the fold steps are evaluated in higher-order functions, so the generated
-   code stays small.
+   tree's fold holds; the fold steps (one per sync node, nested ones first, with the scalar maps
+   between them) are evaluated in higher-order functions, so the generated code stays small.
+   A union (``|``) emits both inputs' elements instead; the finishing pass merges them.
 5. **Shipping.** The links above a tree run as row-local steps on the emitted rows, built once
    per template; a pass head with a ``CHUNK`` phase (a comparison's pieces) then runs its hooks
    on each slice's rows.  Rows ship on the channel of the first input present in the container;
@@ -29,6 +30,12 @@ Per solve, for the channels feeding the trees (`FEEDS_COL`):
 Comparisons follow numpy (NaN compares false, Spark would order it above numbers), ``min`` and
 ``max`` follow Python's builtins (the first operand wins on NaN), and null times read as NaN, as
 in the UDF.
+
+Known limitations outside the input contract, where trees of two leaves stay exact: with
+zero-duration samples inside a series, a tree of three or more leaves can miss the closed last
+point of its result, which pandas keeps; with NaN ends inside a series, the segments of a node
+nested on the right can overlap, and pandas pairs the left input with each of them, the fold with
+the one held last.
 
 ## SyncPass
 

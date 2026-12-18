@@ -1995,6 +1995,18 @@
                       },
                       {
                         "value": "limits_gated_pushdown"
+                      },
+                      {
+                        "value": "limits_combined"
+                      },
+                      {
+                        "value": "limits_combined_pushdown"
+                      },
+                      {
+                        "value": "power_limits"
+                      },
+                      {
+                        "value": "power_limits_pushdown"
                       }
                     ]
                   }
@@ -2128,6 +2140,22 @@
                       {
                         "value": "limits_gated_pushdown",
                         "color": "#A05195"
+                      },
+                      {
+                        "value": "limits_combined",
+                        "color": "#F95D6A"
+                      },
+                      {
+                        "value": "limits_combined_pushdown",
+                        "color": "#FF7C43"
+                      },
+                      {
+                        "value": "power_limits",
+                        "color": "#488F31"
+                      },
+                      {
+                        "value": "power_limits_pushdown",
+                        "color": "#83AF70"
                       }
                     ]
                   },
@@ -2266,6 +2294,22 @@
                       {
                         "value": "limits_gated_pushdown",
                         "color": "#A05195"
+                      },
+                      {
+                        "value": "limits_combined",
+                        "color": "#F95D6A"
+                      },
+                      {
+                        "value": "limits_combined_pushdown",
+                        "color": "#FF7C43"
+                      },
+                      {
+                        "value": "power_limits",
+                        "color": "#488F31"
+                      },
+                      {
+                        "value": "power_limits_pushdown",
+                        "color": "#83AF70"
                       }
                     ]
                   },
@@ -2404,6 +2448,22 @@
                       {
                         "value": "limits_gated_pushdown",
                         "color": "#A05195"
+                      },
+                      {
+                        "value": "limits_combined",
+                        "color": "#F95D6A"
+                      },
+                      {
+                        "value": "limits_combined_pushdown",
+                        "color": "#FF7C43"
+                      },
+                      {
+                        "value": "power_limits",
+                        "color": "#488F31"
+                      },
+                      {
+                        "value": "power_limits_pushdown",
+                        "color": "#83AF70"
                       }
                     ]
                   },

@@ -15,16 +15,12 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.sync_parity import 
     sweep,
 )
 
-#: Every data configuration for the basic shapes, two for the compositions.
+#: Every data configuration for the basic shapes (two inputs), two for the compositions.
 _ALL = ("double", "long", "nslong", "missing", "inner_points")
+_BASIC = ("where", "where_same_channel", "alias", "and", "or", "add", "sub_div", "compare")
 _RUNS = [
-    *[(case, config) for case in ("where", "where_same_channel", "alias") for config in _ALL],
-    *[
-        (case, config)
-        for case in CASES
-        if case not in ("where", "where_same_channel", "alias")
-        for config in ("double", "nslong")
-    ],
+    *[(case, config) for case in _BASIC for config in _ALL],
+    *[(case, config) for case in CASES if case not in _BASIC for config in ("double", "nslong")],
 ]
 _CONTAINERS = 6
 
@@ -35,7 +31,7 @@ def test_sync_pass_equals_pandas(spark: SparkSession, case, config):
     for chunk_rows in (1, 1000):
         result = run(spark, data, CASES[case], CONFIGS[config].time_type, chunk_rows)
         assert result.mismatches == [], (chunk_rows, result.plan.describe())
-        # The sync pass computed something: a where is pushed in every case.
+        # The sync pass computed something: a sync tree is pushed in every case.
         assert not result.plan.sync_layout.is_empty
         assert result.shipped_rows > 0
 

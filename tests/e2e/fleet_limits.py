@@ -13,13 +13,15 @@ from fleet_utils import (
 )
 
 # `build_limits_report` options by variant; `aliased` selects the signals by alias, in their
-# target units; `gated` limits only hold while the vehicle moves.
+# target units; `gated` limits only hold while the vehicle moves, `combined` ones while it drives
+# faster than 10 m/s.
 VARIANTS = {
     "raw": {},
     "debounced": {"debounced": True},
     "aliased": {"aliased": True},
     "mapped": {"aliased": True, "mapped": True},
     "gated": {"gated": True},
+    "combined": {"combined": True},
 }
 # The variants of raw comparisons, checked against plain Spark.
 RAW_VARIANTS = {"raw", "aliased", "mapped"}
