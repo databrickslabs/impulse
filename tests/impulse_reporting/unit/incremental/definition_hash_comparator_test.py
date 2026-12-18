@@ -1,6 +1,7 @@
 """Unit tests for DefinitionHashComparator."""
 
 from pyspark.sql import Row
+from pyspark.sql.types import LongType, StringType, StructField, StructType
 
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
 from impulse_reporting.aggregations.histogram import HistogramDuration
@@ -396,3 +397,35 @@ def test_changed_calculated_channel_with_different_hash(spark):
         assert unchanged == []
     finally:
         spark.sql("DROP TABLE IF EXISTS spark_catalog.default.test_calc_channel_dim_changed")
+
+
+# ---------------------------------------------------------------------------
+# String channel ids (a string silver channel_id) in the hash lookup
+# ---------------------------------------------------------------------------
+def _save_calc_dimension(spark, table, channel_id, definition_hash, channel_id_type):
+    schema = StructType(
+        [
+            StructField("channel_id", channel_id_type, False),
+            StructField("definition_hash", LongType(), True),
+        ]
+    )
+    spark.createDataFrame([(channel_id, definition_hash)], schema=schema).write.mode(
+        "overwrite"
+    ).saveAsTable(table)
+
+
+def test_string_channel_unchanged_against_string_dimension(spark):
+    """String ids are looked up as strings, so a matching hash means unchanged."""
+    comparator = DefinitionHashComparator(spark)
+    ch = _calc_channel("power")
+    ch.set_channel_id_type(StringType())
+    table = "spark_catalog.default.test_calc_channel_dim_string"
+    _save_calc_dimension(spark, table, ch.get_id(), ch.determine_definition_hash(), StringType())
+    try:
+        changed, unchanged = comparator.group_calculated_channels_by_hash_change(
+            channels=[ch], dimension_table=table
+        )
+        assert changed == []
+        assert unchanged == [ch]
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")

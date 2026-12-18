@@ -139,6 +139,9 @@ see [map](#map).
 - **Without the UDF:** solves whose selections are all comparisons of it, also debounced, merged or
   filtered ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)), and
   batches of calculated channels that are all pushed down, e.g. `eng_spd.where(veh_spd > 0)`.
+- **Aggregations with an event** (`StatsAggregator`, histograms) hold each input as
+  `input.where(event)`, so with an event such as `veh_spd > 0` their inputs are filtered in Spark,
+  and only the filtered rows and the event's intervals reach the pandas UDF.
 - **API:** [`WherePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md),
   [`sync`](../api/impulse_query_engine/analyze/query/optimizer/sync.md)
 
@@ -168,6 +171,27 @@ once.
 The limits of every rule in the composition apply, e.g. a whole-number rate on integer
 timestamps. If one of them does not hold, the composition falls back to its pushed-down parts,
 e.g. the resample alone.
+
+## Turning rules off
+
+To turn off single rules and keep pushdown on for the others, list their names:
+
+```yaml
+query_engine:
+  enable_pushdown: true
+  disabled_pushdown_rules: ["condition"]
+```
+
+```python
+solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=["condition"])
+```
+
+The subtrees of a disabled rule are evaluated in pandas, and results are unchanged. Rules that
+compute on a disabled rule's result stop too: with `condition` disabled, `debounce`,
+`merge_intervals` and `filter` of comparisons and `where` also run in pandas, and with `resample`
+disabled, `rpm.resample(1e6) > 4000` does. Unknown names fail validation, and the error lists the
+available rules. The list is empty by default, so all rules are on, including new ones. The log
+line `Spark pushdown plan` names the rules each solve used.
 
 ## Rule contract
 

@@ -280,6 +280,10 @@ def add_calculated_channel(channel)
 
 Add a calculated channel to the report.
 
+The channel's ``channel_id`` is written in the type of the silver
+``channel_id`` column (a string for string silver ids), so the silver
+``channels`` schema is read once, when the first calculated channel is added.
+
 **Arguments**:
 
 - `channel` (`CalculatedChannel`): The calculated channel to add.
@@ -287,6 +291,10 @@ Add a calculated channel to the report.
 **Returns**:
 
 `None`
+
+**Raises**:
+
+- `ValueError`: If the silver ``channel_id`` column is not an integer, long or string column.
 
 #### get\_calculated\_channels
 
@@ -362,6 +370,15 @@ cap (or in full mode) it is a single determine+persist pass.
   - True/False: use this value, overriding the config flag.
   - None (default): fall back to ``config.unity_sink.cleanup_temp_tables``
     (which itself defaults to False).
+
+**Raises**:
+
+- `ValueError`: On an incremental run, if an existing calculated-channel table of this
+  ``table_prefix`` holds another ``channel_id`` type than the silver ``channel_id``
+  (string ids into tables with integer ids, or the other way round; integer and
+  long count as the same type). Raised before container detection and the solve.
+  A full run rewrites those tables instead; alternatively use another
+  ``table_prefix``, or drop those tables first.
 
 **Notes**:
 

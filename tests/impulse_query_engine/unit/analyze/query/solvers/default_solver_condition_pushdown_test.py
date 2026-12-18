@@ -1,10 +1,13 @@
 # pylint: disable=missing-function-docstring
 """Condition pushdown (``channel op scalar``) in the solver: UDF-free solves and the UDF route."""
 
+import math
+
 import pyspark.sql.functions as F
 import pytest
 from pyspark.sql import SparkSession
 
+from impulse_query_engine.analyze.query.aggregations.stats_aggregator import StatsAggregator
 from impulse_query_engine.analyze.query.optimizer import (
     PRESENCE_VARIANT,
     RAW_VARIANT,
@@ -269,6 +272,30 @@ class TestUdfRoute:
         assert {v for (ch, v) in udf_rows[1] if ch == 5} == {1, PRESENCE_VARIANT}
         assert {v for (ch, v) in udf_rows[1] if ch == 7} == {2}
 
+    def test_a_disabled_rule_runs_in_pandas(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            spd = q.channel(channel_name="Vehicle Speed Sensor")
+            return [
+                (rpm <= 900).debounce(2e6).merge_intervals(5e6).alias("rpm_low"),
+                spd.resample(RATE).alias("spd_10s"),
+            ]
+
+        off, on = _solve_both(
+            spark,
+            key_value_store_db,
+            selections,
+            config=_kvs_config(),
+            disabled_pushdown_rules=["condition"],
+        )
+        _assert_same(on, off)
+        assert any(len(intervals) > 0 for intervals in on["rpm_low"])
+        # rpm is shipped raw, also under the interval operations; spd is resampled in Spark.
+        assert {v for (ch, v) in udf_rows[1] if ch == 5} == {RAW_VARIANT}
+        assert {v for (ch, v) in udf_rows[1] if ch == 7} == {1}
+
     def test_debounced_next_to_a_raw_selection(
         self, spark: SparkSession, key_value_store_db, udf_rows
     ):
@@ -314,6 +341,49 @@ class TestUdfRoute:
         assert plan.native_selections(selections(key_value_store_db.query)) is None
         off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
         _assert_same(on, off)
+
+    def test_stats_aggregator_with_a_pushed_condition_event(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        # With the where rule off, both inputs filter by the same event node, which is pushed
+        # down once; the inputs are filtered in the UDF by the intervals decoded from the
+        # condition rows.
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            spd = q.channel(channel_name="Vehicle Speed Sensor")
+            stats = StatsAggregator(
+                input_expressions=[spd, spd.resample(RATE)],
+                statistics=["min", "max", "mean"],
+                event_expression=rpm > RPM_HIGH,
+            )
+            return [stats.alias("stats")]
+
+        (stats,) = selections(key_value_store_db.query)
+        no_where = ["where"]
+        plan = QueryOptimizer(disabled=no_where).optimize(
+            [stats], PushdownContext(T.LongType(), T.LongType())
+        )
+        assert len(plan.pushed_nodes) == 1
+        assert plan.variant_of(stats.event_expression) is not None
+
+        off, on = _solve_both(
+            spark,
+            key_value_store_db,
+            selections,
+            config=_kvs_config(),
+            disabled_pushdown_rules=no_where,
+        )
+        _assert_same(on, off)
+        means = [
+            interval["mean"]
+            for result in on["stats"]
+            for per_input in result["numeric_values"]
+            for interval in per_input
+        ]
+        assert any(math.isfinite(mean) for mean in means)
+        rows_on = udf_rows[1]
+        assert {v for (ch, v) in rows_on if ch == 5} == {1, PRESENCE_VARIANT}
+        assert {v for (ch, v) in rows_on if ch == 7} == {RAW_VARIANT}
 
     def test_nested_resampled_comparison(self, spark: SparkSession, key_value_store_db):
         # The comparison runs on the resample's rows; the expand in the UDF on its intervals.

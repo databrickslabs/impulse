@@ -352,6 +352,26 @@ def test_create_solver_forwards_pushdown_chunk_rows():
     assert report.get_solver().pushdown_chunk_rows == 1000
 
 
+def test_create_solver_forwards_disabled_pushdown_rules():
+    """``query_engine.disabled_pushdown_rules`` removes the rules from the solver's optimizer."""
+    config = {
+        **DUMMY_KEY_VALUE_STORE_CONFIG,
+        "query_engine": {
+            **DUMMY_KEY_VALUE_STORE_CONFIG["query_engine"],
+            "enable_pushdown": True,
+            "disabled_pushdown_rules": ["condition"],
+        },
+    }
+    report = Report(
+        name="test_report",
+        spark=None,
+        workspace_client=create_autospec(WorkspaceClient),
+        config=config,
+    )
+    names = {rule.name for rule in report.get_solver().optimizer.rules}
+    assert "condition" not in names and "resample" in names
+
+
 def test_create_solver_delta_default_config():
     """DeltaSolver created without solver_config gets a default SolverConfig (no renames)."""
     from impulse_query_engine.analyze.query.solvers.default_solver import DefaultSolver

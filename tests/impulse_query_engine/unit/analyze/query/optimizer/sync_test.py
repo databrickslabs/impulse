@@ -1,6 +1,7 @@
 # pylint: disable=missing-function-docstring
 """``where`` on another channel and on the same one: planning, the sync pass and solves."""
 
+import math
 import re
 
 import pyspark.sql.functions as F
@@ -10,6 +11,7 @@ from pyspark.sql import SparkSession
 
 from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
 from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
+from impulse_query_engine.analyze.query.aggregations.stats_aggregator import StatsAggregator
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
 from impulse_query_engine.analyze.query.optimizer import (
     PRESENCE_VARIANT,
@@ -24,6 +26,9 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer import sync_parity
 from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_condition_pushdown_test import (  # noqa: E501
     _assert_udf_free,
     _rows_both,
+)
+from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_native_calculated_channels_test import (  # noqa: E501
+    _kvs_db_with_channel_id,
 )
 from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_native_calculated_channels_test import (  # noqa: E501
     _solve_both as _channels_both,
@@ -189,6 +194,27 @@ class TestPlanning:
         # The resample stays in the ordered pass.
         assert [g.producer.rule.name for g in plan.producer_groups()] == ["resample"]
 
+    @pytest.mark.parametrize(
+        "disabled, pushed",
+        [(["condition"], []), (["where"], ["condition(op=gt, threshold=1.0"])],
+    )
+    def test_disabled_rules(self, disabled, pushed):
+        # With the condition rule off the where stops too; with the where rule off the
+        # condition is still pushed.
+        plan = QueryOptimizer(disabled=disabled).optimize([X.where(V > 1) > 3], _DOUBLE)
+        described = [p.describe() for p in plan.pushdowns_by_variant.values()]
+        assert len(described) == len(pushed)
+        assert all(d.startswith(p) for d, p in zip(described, pushed, strict=True))
+
+    def test_stats_aggregator_event_filters_are_pushed_wheres(self):
+        stats = StatsAggregator(
+            input_expressions=[X, V], statistics=["max"], event_expression=V > 1
+        )
+        plan = _plan(stats)
+        assert all(plan.variant_of(where) is not None for where in stats.input_expressions)
+        assert plan.variant_of(stats.event_expression) is not None
+        assert not plan.raw_selector_ids
+
     def test_no_absorption_where_a_selector_of_the_variant_is_not_grouped(self):
         # v > 4 and w > 4 are one variant; w feeds no tree, so the ordered pass computes it.
         plan = _plan(X.where(V > 1), V > 4, W > 4)
@@ -250,6 +276,32 @@ class TestSolve:
         off, on, _ = _rows_both(spark, key_value_store_db, selections, config=_kvs_config())
         assert on == off
         assert len(on) > 0 and all(r["never"] == [] for r in on)
+
+    def test_stats_aggregator_event_filters_run_in_the_sync_pass(
+        self, spark: SparkSession, key_value_store_db, udf_rows
+    ):
+        # Each input is held as input.where(event): both run in the sync pass, so neither
+        # channel ships raw rows; the event's intervals come from its condition rows.
+        def selections(q):
+            rpm = q.channel(channel_name="Engine RPM")
+            spd = q.channel(channel_name="Vehicle Speed Sensor")
+            stats = StatsAggregator(
+                input_expressions=[spd, rpm],
+                statistics=["min", "max", "mean"],
+                event_expression=rpm > 1000,
+            )
+            return [stats.alias("stats")]
+
+        off, on = _solve_both(spark, key_value_store_db, selections, config=_kvs_config())
+        _assert_same(on, off)
+        means = [
+            interval["mean"]
+            for result in on["stats"]
+            for per_input in result["numeric_values"]
+            for interval in per_input
+        ]
+        assert any(math.isfinite(mean) for mean in means)
+        assert RAW_VARIANT not in {v for _, v in udf_rows[1]}
 
     def test_shipped_rows_are_bounded_by_the_result(
         self, spark: SparkSession, key_value_store_db, udf_rows
@@ -337,6 +389,35 @@ class TestSolve:
         samples = sample_shuffles(native)
         assert len(samples) == 1 and SYNC_SHUFFLE.fullmatch(samples[0]), shuffles(native)
         assert container_shuffles_of_channel_data(native) == 0
+
+    def test_string_channel_ids(
+        self, spark: SparkSession, setup_key_value_store_db, mock_workspace_client
+    ):
+        # The sync pass keys channels by their silver ids, here strings.
+        db = _kvs_db_with_channel_id(spark, mock_workspace_client, "string")
+        off, on = _solve_both(
+            spark, db, lambda q: [_gated_speed(q).alias("gated")], config=_kvs_config()
+        )
+        _assert_same(on, off)
+        assert any(len(s) > 0 for s in on["gated"])
+
+    def test_string_channel_ids_of_native_calculated_channels(
+        self, spark: SparkSession, setup_key_value_store_db, mock_workspace_client, udf_calls
+    ):
+        db = _kvs_db_with_channel_id(spark, mock_workspace_client, "string")
+
+        def channels(q):
+            return [CalculatedChannel(_gated_speed(q), {"channel_name": "gated_speed"})]
+
+        rows, native = _channels_both(spark, db, channels, udf_calls, config=_kvs_config())
+        assert udf_calls == [1, 0]
+        assert native.schema["channel_id"].dataType == T.StringType()
+        assert rows["value"].gt(0).any()
+
+
+def _gated_speed(q):
+    rpm = q.channel(channel_name="Engine RPM")
+    return q.channel(channel_name="Vehicle Speed Sensor").where(rpm > 1000)
 
 
 class TestPass:

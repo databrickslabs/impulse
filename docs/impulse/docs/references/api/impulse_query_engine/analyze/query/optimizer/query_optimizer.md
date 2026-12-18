@@ -43,6 +43,27 @@ nothing to it and keeps all its pushdowns.
 **Arguments**:
 
 - `rules` (`Sequence[PushdownRule], optional`): Rules to apply, in priority order.  Defaults to `default_rules`.
+- `disabled` (`Iterable[str], optional`): Names of rules in *rules* to leave out.  Default: none.
+
+**Raises**:
+
+- `TypeError`: If *disabled* is a single string instead of a collection of names.
+- `ValueError`: If rule names are invalid or not unique, or a name in *disabled* is not a rule.
+
+#### check\_disabled
+
+```python
+def check_disabled(
+        disabled: Iterable[str],
+        rules: Sequence[PushdownRule] | None = None) -> frozenset[str]
+```
+
+The *disabled* rule names, checked against *rules* (default: `default_rules`).
+
+**Raises**:
+
+- `TypeError`: If *disabled* is a single string instead of a collection of names.
+- `ValueError`: If a name in *disabled* is not one of the rules.
 
 #### optimize
 

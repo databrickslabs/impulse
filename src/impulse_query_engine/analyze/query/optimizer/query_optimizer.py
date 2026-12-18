@@ -65,16 +65,52 @@ class QueryOptimizer:
     ----------
     rules : Sequence[PushdownRule], optional
         Rules to apply, in priority order.  Defaults to :func:`default_rules`.
+    disabled : Iterable[str], optional
+        Names of rules in *rules* to leave out.  Default: none.
+
+    Raises
+    ------
+    TypeError
+        If *disabled* is a single string instead of a collection of names.
+    ValueError
+        If rule names are invalid or not unique, or a name in *disabled* is not a rule.
     """
 
-    def __init__(self, rules: Sequence[PushdownRule] | None = None):
-        self.rules: tuple[PushdownRule, ...] = (
-            tuple(rules) if rules is not None else default_rules()
-        )
-        names = [check_name("rule", rule.name) for rule in self.rules]
+    def __init__(self, rules: Sequence[PushdownRule] | None = None, disabled: Iterable[str] = ()):
+        rules = tuple(rules) if rules is not None else default_rules()
+        names = [check_name("rule", rule.name) for rule in rules]
         duplicates = sorted({name for name in names if names.count(name) > 1})
         if duplicates:
             raise ValueError(f"pushdown rule names must be unique: {duplicates}")
+        #: Names of the rules left out.
+        self.disabled: frozenset[str] = self.check_disabled(disabled, rules)
+        self.rules: tuple[PushdownRule, ...] = tuple(
+            rule for rule in rules if rule.name not in self.disabled
+        )
+
+    @staticmethod
+    def check_disabled(
+        disabled: Iterable[str], rules: Sequence[PushdownRule] | None = None
+    ) -> frozenset[str]:
+        """The *disabled* rule names, checked against *rules* (default: :func:`default_rules`).
+
+        Raises
+        ------
+        TypeError
+            If *disabled* is a single string instead of a collection of names.
+        ValueError
+            If a name in *disabled* is not one of the rules.
+        """
+        if isinstance(disabled, str):
+            raise TypeError(f"disabled pushdown rules must be a list of names, got {disabled!r}")
+        names = {rule.name for rule in (rules if rules is not None else default_rules())}
+        disabled = frozenset(disabled)
+        unknown = sorted(disabled - names)
+        if unknown:
+            raise ValueError(
+                f"unknown pushdown rules {unknown}; available: {', '.join(sorted(names))}"
+            )
+        return disabled
 
     def optimize(
         self,

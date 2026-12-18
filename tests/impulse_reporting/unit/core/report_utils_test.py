@@ -653,6 +653,7 @@ class TestDispatchCalculatedChannelMetrics:
             channels_by_type={},
             fact_dfs_by_type={},
             type_enum=MagicMock(),
+            solver_config=MagicMock(),
             attribute_columns=[],
             kpis=["mean"],
         )
@@ -663,6 +664,7 @@ class TestDispatchCalculatedChannelMetrics:
         mock_result = MagicMock(spec=DataFrame)
         mock_fact = MagicMock(spec=DataFrame)
         channel = MagicMock()
+        solver_config = MagicMock()
         received = {}
 
         class FakeCls:
@@ -678,6 +680,7 @@ class TestDispatchCalculatedChannelMetrics:
             channels_by_type={"CALCULATED_CHANNEL": [channel]},
             fact_dfs_by_type={"CALCULATED_CHANNEL": mock_fact},
             type_enum=self._make_enum(FakeCls),
+            solver_config=solver_config,
             attribute_columns=["unit"],
             kpis=["duration", "mean"],
         )
@@ -685,7 +688,11 @@ class TestDispatchCalculatedChannelMetrics:
         assert metrics["CALCULATED_CHANNEL"] is mock_result
         assert received["channels"] == [channel]
         assert received["fact_df"] is mock_fact
-        assert received["kwargs"] == {"attribute_columns": ["unit"], "kpis": ["duration", "mean"]}
+        assert received["kwargs"] == {
+            "solver_config": solver_config,
+            "attribute_columns": ["unit"],
+            "kpis": ["duration", "mean"],
+        }
 
     def test_type_without_fact_df_is_skipped(self):
         """A type present in channels but with no fact df (None) yields no entry."""
@@ -702,6 +709,7 @@ class TestDispatchCalculatedChannelMetrics:
             channels_by_type={"CALCULATED_CHANNEL": [MagicMock()]},
             fact_dfs_by_type={"CALCULATED_CHANNEL": None},
             type_enum=self._make_enum(FakeCls),
+            solver_config=MagicMock(),
             attribute_columns=[],
             kpis=["mean"],
         )
@@ -715,6 +723,7 @@ class TestDispatchCalculatedChannelMetrics:
             channels_by_type={"CALCULATED_CHANNEL": []},
             fact_dfs_by_type={"CALCULATED_CHANNEL": MagicMock(spec=DataFrame)},
             type_enum=MagicMock(),
+            solver_config=MagicMock(),
             attribute_columns=[],
             kpis=["mean"],
         )
