@@ -609,10 +609,29 @@ def test_inputs_are_held_as_where_nodes_with_event():
     assert all(expr.args[1] is evt for expr in agg.input_expressions)
 
 
-def test_inputs_are_kept_as_given_without_event():
-    sel = TimeSeriesSelector(TagSelector("name") == "a")
-    agg = StatsAggregator(input_expressions=[sel], statistics=[])
-    assert len(agg.input_expressions) == 1 and agg.input_expressions[0] is sel
+def test_declared_inputs_are_the_inputs_as_passed():
+    sel_a = TimeSeriesSelector(TagSelector("name") == "a")
+    sel_b = TimeSeriesSelector(TagSelector("name") == "b")
+    evt = TimeSeriesSelector(TagSelector("name") == "event") > 0
+
+    with_event = StatsAggregator(input_expressions=[sel_a, sel_b], event_expression=evt)
+    without_event = StatsAggregator(input_expressions=[sel_a, sel_b])
+
+    for agg in (with_event, without_event):
+        declared = agg.declared_inputs
+        assert len(declared) == 2 and declared[0] is sel_a and declared[1] is sel_b
+    assert without_event.input_expressions[0] is sel_a
+
+
+def test_event_appears_once_in_selector_expr_and_str():
+    inputs = [TimeSeriesSelector(TagSelector("name") == f"in_{i}") for i in range(3)]
+    evt = TimeSeriesSelector(TagSelector("name") == "event_signal") > 0
+    agg = StatsAggregator(input_expressions=inputs, event_expression=evt, statistics=["max"])
+
+    assert str(agg.get_selector_expr()).count("event_signal") == 1
+    # The input list is formatted with repr: it names the declared inputs, not the where nodes.
+    assert str(agg).count(str(evt)) == 1
+    assert all(repr(sel) in str(agg) for sel in inputs)
 
 
 def test_build_evaluates_event_once():

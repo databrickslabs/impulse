@@ -177,4 +177,4 @@ interpreted (`test_generated_methods_stay_below_the_jit_limit` checks the built-
 - **Per-series aggregates**: statistics and histograms in Spark.
 
 Aggregations with an event (`StatsAggregator`, histograms) hold each input as
-`input.where(event)`, so the `where` rules also apply to them.
+`input.where(event)`, so a `where` rule applies to them without changes to the aggregations.

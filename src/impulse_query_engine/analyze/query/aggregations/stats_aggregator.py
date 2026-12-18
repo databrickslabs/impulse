@@ -39,7 +39,8 @@ class StatsAggregator(Aggregation):
     filters them by event intervals, and computes the requested statistics
     for each interval. With an event expression, each input is held as
     ``input.where(event_expression)``, so the filter is part of the expression
-    tree the query optimizer sees.
+    tree the query optimizer sees. ``input_expressions`` holds these nodes;
+    ``declared_inputs`` the inputs as passed.
 
     Besides the built-in statistics, two kinds of custom statistics can be
     injected:
@@ -120,6 +121,14 @@ class StatsAggregator(Aggregation):
         # Separate numeric and string statistics for processing
         self._numeric_stats = [s for s in self.statistics if s in NUMERIC_STATISTICS]
         self._string_stats = [s for s in self.statistics if s in STRING_STATISTICS]
+
+    @property
+    def declared_inputs(self) -> list[TimeSeriesExpression]:
+        """The input expressions as passed, without the event filter."""
+        # A property is not in vars(self), so the optimizer's walk does not reach it.
+        if self.event_expression is None:
+            return self.input_expressions
+        return [filtered.args[0] for filtered in self.input_expressions]
 
     def _validate_custom_statistic_labels(self) -> None:
         """
@@ -228,7 +237,7 @@ class StatsAggregator(Aggregation):
             statistic.aggregation_labels for statistic in self.per_channel_custom_statistics
         ]
         return (
-            f"<StatsAggregator input_expressions={self.input_expressions}, "
+            f"<StatsAggregator input_expressions={self.declared_inputs}, "
             f"event_expression={self.event_expression}, statistics={self.statistics}, "
             f"cross_channel_custom_statistics={cross_channel}, "
             f"per_channel_custom_statistics={per_channel}>"
@@ -359,15 +368,16 @@ class StatsAggregator(Aggregation):
 
     @staticmethod
     def _build_filtered(
-        expr: TimeSeriesOp, intervals: Intervals, cache: SeriesCache
+        filtered: TimeSeriesOp, intervals: Intervals, cache: SeriesCache
     ) -> SampleSeries:
-        """Evaluate a wrapped ``input.where(event)`` node, reusing the built *intervals*."""
+        """Build an ``input.where(event)`` node from its input and the built event *intervals*."""
         # A result precomputed for the node (e.g. pushed down to Spark) wins, as in
         # TimeSeriesOp.build; otherwise the event is not evaluated once per input.
         materialized = getattr(type(cache), "materialized", None)
-        if materialized is not None and (result := materialized(cache, expr)) is not None:
+        if materialized is not None and (result := materialized(cache, filtered)) is not None:
             return result
-        return expr.args[0].build(cache).where(intervals)
+        input_expression, _event_expression = filtered.args
+        return input_expression.build(cache).where(intervals)
 
     def _calculate_aggregations(self, sample_series, t_start, t_end) -> dict[str, float]:
         """
@@ -544,14 +554,14 @@ class StatsAggregator(Aggregation):
             Set of required tags for the aggregation.
         """
         tags = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             tags = tags.union(expr.required_tags())
         tags = tags.union(self.event_expression.required_tags()) if self.event_expression else tags
         return tags
 
     def required_container_tags(self) -> set[str]:
         tags = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             tags = tags.union(expr.required_container_tags())
         if self.event_expression is not None:
             tags = tags.union(self.event_expression.required_container_tags())
@@ -559,7 +569,7 @@ class StatsAggregator(Aggregation):
 
     def required_container_metrics(self) -> set[str]:
         metrics = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             metrics = metrics.union(expr.required_container_metrics())
         if self.event_expression is not None:
             metrics = metrics.union(self.event_expression.required_container_metrics())
@@ -575,7 +585,7 @@ class StatsAggregator(Aggregation):
             Combined selector expression for the aggregation.
         """
         selector_expr = None
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             expr_selector = expr.get_selector_expr()
             if selector_expr is None:
                 selector_expr = expr_selector
@@ -603,7 +613,7 @@ class StatsAggregator(Aggregation):
             Set of required tag expressions for the aggregation.
         """
         tag_exprs = set()
-        for expr in self.input_expressions:
+        for expr in self.declared_inputs:
             tag_exprs = tag_exprs.union(expr.get_required_tag_exprs())
         tag_exprs = (
             tag_exprs.union(self.event_expression.get_required_tag_exprs())
@@ -613,6 +623,7 @@ class StatsAggregator(Aggregation):
         return tag_exprs
 
     def get_selectors(self) -> list[TimeSeriesSelector]:
+        # Over the where nodes, so the event counts once per input: matches the optimizer's walk.
         result: list[TimeSeriesSelector] = []
         for expr in self.input_expressions:
             result.extend(expr.get_selectors())
