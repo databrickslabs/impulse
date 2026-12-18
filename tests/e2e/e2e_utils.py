@@ -10,7 +10,7 @@ import pyspark.sql.functions as F
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.runtime import dbutils
 from databricks.sdk.service.workspace import ImportFormat
-from fingerprints import describe_diff, fingerprint, fingerprint_diff
+from fingerprints import SUM_RTOL, describe_diff, fingerprint, fingerprint_diff
 from pyspark.sql import SparkSession, Window
 from pyspark.testing import assertDataFrameEqual
 
@@ -260,8 +260,6 @@ def assert_windows_tile(windows, containers, length):
     assert bad.count() == 0, f"windows don't tile the containers: {bad.take(5)}"
 
 
-# Sums may differ in the last digits; `rows_hash` is exact.
-FINGERPRINT_RTOL = 1e-9
 # Larger gold tables aren't uploaded on a mismatch.
 MAX_UPLOAD_ROWS = 200_000
 
@@ -275,7 +273,7 @@ def check_fingerprint(p, prefix, expected_name):
     if os.path.exists(path):
         with open(path) as f:
             expected_fp = json.load(f)
-    diff = fingerprint_diff(actual, expected_fp, FINGERPRINT_RTOL, exact_hashes=True)
+    diff = fingerprint_diff(actual, expected_fp, SUM_RTOL, exact_hashes=True)
     if not diff:
         print(f"{prefix}: fingerprint OK ({len(actual)} values, {expected_name}.json)")
         return

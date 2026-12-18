@@ -9,6 +9,9 @@ from pyspark.sql import types as T
 NONDETERMINISTIC_TABLES = {"calculated_channel_metrics"}
 # `rows_hash` is a sum modulo 2^52, so that it's exact as a double.
 ROWS_HASH_MODULUS = 2**52
+# Relative tolerance of the column sums: Spark sums in no fixed order, which moves a sum of many
+# rows by up to ~1e-9 relative (more with cancellation); `rows_hash` is exact.
+SUM_RTOL = 1e-6
 
 
 def _hashable(field):
