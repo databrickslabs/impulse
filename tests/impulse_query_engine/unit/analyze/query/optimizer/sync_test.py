@@ -10,7 +10,10 @@ import pytest
 from pyspark.sql import SparkSession
 
 from impulse_query_engine.analyze.metadata.tag_expression import TagSelector
-from impulse_query_engine.analyze.metadata.time_series_expression import TimeSeriesSelector
+from impulse_query_engine.analyze.metadata.time_series_expression import (
+    SeriesType,
+    TimeSeriesSelector,
+)
 from impulse_query_engine.analyze.query.aggregations.stats_aggregator import StatsAggregator
 from impulse_query_engine.analyze.query.channels.calculated_channel import CalculatedChannel
 from impulse_query_engine.analyze.query.optimizer import (
@@ -143,6 +146,17 @@ class TestPlanning:
         described = [p.describe() for p in plan.pushdowns_by_variant.values()]
         assert len(described) == len(pushed)
         assert all(any(d.startswith(p) for d in described) for p in pushed)
+
+    def test_where_of_a_points_in_time_channel_stays_in_pandas(self):
+        # Its samples are points, not a continuous series: only the condition is pushed down.
+        dtc = TimeSeriesSelector(
+            TagSelector("channel_name") == "dtc", series_type=SeriesType.POINTS_IN_TIME
+        )
+        expr = dtc.where(V > 1)
+        plan = _plan(expr)
+        assert plan.variant_of(expr) is None and plan.sync_layout.is_empty
+        assert plan.describe().startswith("variants [1=condition(op=gt, threshold=1.0")
+        assert plan.raw_selector_ids == {dtc.selector_id}
 
     def test_trees_on_other_channels_are_variants_of_one_template(self):
         plan = _plan(X.where(V > 1), Y.where(V > 1), X.where(V > 2))
