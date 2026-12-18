@@ -2,6 +2,7 @@
 """DefaultSolver with ``enable_pushdown``: identical results, fewer rows into the UDF."""
 
 import dataclasses
+import logging
 import re
 from collections import Counter
 from functools import partial
@@ -650,6 +651,31 @@ def test_the_udf_decodes_rules_that_are_not_built_in(
 def test_pushdown_chunk_rows_must_be_positive(spark: SparkSession):
     with pytest.raises(ValueError, match="pushdown_chunk_rows must be >= 1"):
         DefaultSolver(spark, enable_pushdown=True, pushdown_chunk_rows=0)
+
+
+@pytest.mark.parametrize("enable_pushdown", [False, True])
+def test_unknown_disabled_pushdown_rules_are_rejected(spark: SparkSession, enable_pushdown):
+    with pytest.raises(ValueError, match="unknown pushdown rules \\['wher'\\]; available"):
+        DefaultSolver(spark, enable_pushdown=enable_pushdown, disabled_pushdown_rules=["wher"])
+
+
+def test_disabled_pushdown_rules_are_not_in_the_optimizer(spark: SparkSession):
+    solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=["map"])
+    assert "map" not in {rule.name for rule in solver.optimizer.rules}
+    assert "condition" in {rule.name for rule in solver.optimizer.rules}
+
+
+def test_disabling_every_rule_turns_pushdown_off(spark: SparkSession):
+    every_rule = [rule.name for rule in QueryOptimizer().rules]
+    solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=every_rule)
+    assert solver.optimizer is None
+
+
+def test_disabled_pushdown_rules_without_pushdown_warn(spark: SparkSession, caplog):
+    with caplog.at_level(logging.WARNING):
+        solver = DefaultSolver(spark, disabled_pushdown_rules=["map"])
+    assert solver.optimizer is None
+    assert "disabled_pushdown_rules ['map'] has no effect" in caplog.text
 
 
 @pytest.mark.parametrize(
