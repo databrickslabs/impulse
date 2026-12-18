@@ -50,6 +50,9 @@ def spark(tmp_path_factory, worker_id) -> SparkSession:
         .config("spark.sql.ui.retainedExecutions", 20)
         .config("spark.ui.retainedJobs", 50)
         .config("spark.ui.retainedStages", 50)
+        # With one core and 2 GB, memory pages default to 64 MB, and every broadcast hash table
+        # on several keys takes at least one page: a few dozen tiny broadcasts fill the heap.
+        .config("spark.buffer.pageSize", "2m")
     )
     # configure_spark_with_delta_pip resolves the Delta jars via ivy at JVM launch. Under
     # xdist, workers sharing the default ~/.ivy2 race on a cold cache and some fail with
