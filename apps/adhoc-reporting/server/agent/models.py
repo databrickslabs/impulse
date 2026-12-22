@@ -1,7 +1,5 @@
 """Chat models: Unity Gateway model services (catalog.schema.name)."""
 
-import os
-
 GATEWAY = "/ai-gateway/mlflow/v1"
 DEFAULT = (
     "system.ai.claude-sonnet-5-5",
@@ -10,11 +8,6 @@ DEFAULT = (
     "system.ai.claude-sonnet-4-5",
     "system.ai.gpt-5-5",
 )
-
-
-def preferred() -> tuple[str, ...]:
-    configured = [name.strip() for name in os.environ.get("IMPULSE_MODELS", "").split(",") if name.strip()]
-    return tuple(configured) or DEFAULT
 
 
 def chat(client, model: str, body: dict) -> dict:
@@ -27,8 +20,8 @@ def services(client) -> set[str]:
 
 
 def listed(client) -> list[str]:
-    """The preferred model services the user can query, in preferred order.
+    """The built-in model services the user can query, in preferred order.
 
-    The Unity Gateway models list has no task, so only the model services named in preferred() are offered."""
+    The Unity Gateway models list has no task, so Settings offers these and takes any other model service by name."""
     queryable = services(client)
-    return [name for name in preferred() if name in queryable]
+    return [name for name in DEFAULT if name in queryable]

@@ -202,13 +202,6 @@ def test_settings_require_forwarded_identity():
     assert TestClient(app).get("/api/settings").status_code == 401
 
 
-def test_configured_model_order(monkeypatch):
-    monkeypatch.setenv("IMPULSE_MODELS", " system.ai.claude-sonnet-5 , system.ai.claude-sonnet-5-5")
-    services = ["system.ai.claude-sonnet-5-5", "system.ai.claude-sonnet-5"]
-    assert models.preferred() == ("system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5-5")
-    assert loop.default_model(User(EMAIL, client(services=services), obo=True)) == "system.ai.claude-sonnet-5"
-
-
 def test_chat_queries_the_model_service():
     c = client()
     models.chat(c, "system.ai.claude-sonnet-5", {"messages": []})
@@ -224,12 +217,13 @@ def test_put_accepts_a_model_service(frozen):
     assert rejected.status_code == 400 and rejected.json()["error"]["code"] == "invalid_model"
 
 
-def test_configured_list_adds_custom_model_services(monkeypatch):
+def test_custom_model_service_can_be_saved_and_used(frozen):
+    frozen(warehouse_id="app-warehouse")
     user = User(EMAIL, client(services=["main.team.assistant", "system.ai.claude-sonnet-5"]), obo=True)
-    monkeypatch.setenv("IMPULSE_MODELS", "main.team.assistant,system.ai.claude-sonnet-5")
-    body = api(user).get("/api/settings/options").json()
-    assert [m["name"] for m in body["models"]] == ["main.team.assistant", "system.ai.claude-sonnet-5"]
-
+    http = api(user)
+    assert [m["name"] for m in http.get("/api/settings/options").json()["models"]] == ["system.ai.claude-sonnet-5"]
+    assert http.put("/api/settings", json={"warehouse_id": "", "serving_endpoint": "main.team.assistant"}).status_code == 200
+    assert loop.pick_model(user) == "main.team.assistant"
 
 def test_settings_load_when_the_model_list_fails(frozen):
     frozen(warehouse_id="app-warehouse")

@@ -11,6 +11,7 @@ export function SettingsMenu() {
   const [options, setOptions] = useState<SettingsOptions>();
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string>();
+  const [other, setOther] = useState("");
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const open = !!anchor;
@@ -117,6 +118,17 @@ export function SettingsMenu() {
                   </option>
                 ))}
               </select>
+              <input
+                className="input mono"
+                aria-label="Other model service"
+                value={other}
+                disabled={loading}
+                placeholder="Other model service: catalog.schema.name"
+                onChange={(e) => setOther(e.target.value.trim())}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && other) void save({ serving_endpoint: other }).then(() => setOther(""));
+                }}
+              />
               {options?.models_error && <span className="hint bad">{options.models_error}</span>}
             </div>
             <Problems messages={error ? [error] : []} />

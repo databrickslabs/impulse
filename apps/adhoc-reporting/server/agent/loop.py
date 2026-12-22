@@ -120,8 +120,8 @@ def default_model(user: User) -> str | None:
 
 def pick_model(user: User) -> str:
     saved = preferences.get(user).serving_endpoint
-    available = models.listed(user.client)
-    model = saved if saved in available else next(iter(available), None)
+    queryable = models.services(user.client)
+    model = saved if saved in queryable else next((name for name in models.DEFAULT if name in queryable), None)
     if not model:
         raise ApiError(503, "no_model", "No chat model is available to you")
     return model
