@@ -48,6 +48,7 @@ from impulse_reporting.events.basic_event import BasicEvent
 from impulse_reporting.events.container_event import ContainerEvent
 from impulse_reporting.events.points_in_time_event import PointsInTimeEvent
 from impulse_reporting.events.time_window_event import TimeWindowEvent
+from pyspark.sql import functions as F
 
 BENCHMARK_VERSION = 5
 
@@ -60,6 +61,15 @@ SCENARIO_VERSIONS: dict[str, int] = {}
 def scenario_version(scenario):
     """*scenario*'s version in `SCENARIO_VERSIONS`, 0 if it has none."""
     return SCENARIO_VERSIONS.get(scenario, 0)
+
+
+def of_current_scenario_version():
+    """A condition on results rows: of their scenario's current version. Rows from before the
+    `scenario_version` column are of version 0."""
+    current = F.lit(0)
+    for scenario, version in SCENARIO_VERSIONS.items():
+        current = F.when(F.col("scenario") == scenario, version).otherwise(current)
+    return F.coalesce(F.col("scenario_version"), F.lit(0)) == current
 
 
 # Scenarios of each run task (by task key), in order, and their schema suffix.

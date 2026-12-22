@@ -645,7 +645,13 @@ def test_scan_budget_per_pushdown_pass():
     assert plan_map["solve.max.extra_narrow_scans"] == 1
     # Scan widths unknown: no widths, no budget facts.
     unknown = bp.QueryPlan("4", [bp.Operator(bp.SCAN, table=_CHANNELS)])
-    assert not {"extra_full_scans", "channel_full_scans"} & set(bp.facts(unknown, _CHANNELS))
+    widths = {
+        "channel_full_scans",
+        "channel_narrow_scans",
+        "extra_full_scans",
+        "extra_narrow_scans",
+    }
+    assert not widths & set(bp.facts(unknown, _CHANNELS))
 
 
 def test_failed_queries_are_counted_but_not_measured():

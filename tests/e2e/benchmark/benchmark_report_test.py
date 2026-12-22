@@ -6,6 +6,9 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from pyspark.sql import SparkSession
+
+from tests.conftest import spark
 
 # The notebooks import the benchmark modules from their folder.
 sys.path.insert(0, os.path.dirname(__file__))
@@ -88,3 +91,26 @@ def test_scenario_versions():
     unlisted = set(br.SCENARIOS) - set(br.SCENARIO_VERSIONS)
     assert all(br.scenario_version(s) == 0 for s in unlisted)
     assert all(br.scenario_version(s) == v for s, v in br.SCENARIO_VERSIONS.items())
+
+
+def test_baselines_take_rows_of_the_current_scenario_version(spark: SparkSession, monkeypatch):
+    rows = spark.createDataFrame(
+        [
+            ("full", None),
+            ("full", 0),
+            ("full_pushdown", None),
+            ("full_pushdown", 1),
+            ("limits", 1),
+        ],
+        "scenario string, scenario_version int",
+    )
+
+    def kept():
+        selected = rows.where(br.of_current_scenario_version())
+        return [tuple(r) for r in selected.orderBy("scenario", "scenario_version").collect()]
+
+    # Rows from before the column are of version 0.
+    assert kept() == [("full", None), ("full", 0), ("full_pushdown", None)]
+    monkeypatch.setattr(br, "SCENARIO_VERSIONS", {"full_pushdown": 1, "limits": 2})
+    # A bump restarts only that scenario's baseline.
+    assert kept() == [("full", None), ("full", 0), ("full_pushdown", 1)]

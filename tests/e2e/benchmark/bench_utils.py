@@ -16,7 +16,7 @@ from benchmark_report import (  # noqa: E402
     BENCHMARK_VERSION,
     MEASUREMENT_DIMENSIONS,
     REFERENCE_MODES,
-    SCENARIO_VERSIONS,
+    of_current_scenario_version,
 )
 from e2e_utils import config, spark  # noqa: E402
 
@@ -165,14 +165,6 @@ def run_info(p):
     }
 
 
-def _current_scenario_version():
-    """Each row's scenario's current version (`SCENARIO_VERSIONS`), as a column."""
-    version = F.lit(0)
-    for scenario, number in SCENARIO_VERSIONS.items():
-        version = F.when(F.col("scenario") == scenario, number).otherwise(version)
-    return version
-
-
 def verified_rows(p, info, exclude_job_run_id=None):
     """Verified `baseline_ref` rows of `info`'s version and compute, and of their scenario's
     current version, newest first."""
@@ -185,7 +177,7 @@ def verified_rows(p, info, exclude_job_run_id=None):
         & (F.col("benchmark_version") == info["benchmark_version"])
         & (F.col("compute") == info["compute"])
         & (F.col("config_overrides") == "{}")
-        & (F.coalesce(F.col("scenario_version"), F.lit(0)) == _current_scenario_version())
+        & of_current_scenario_version()
     )
     if exclude_job_run_id is not None:
         rows = rows.where(F.col("job_run_id") != exclude_job_run_id)
