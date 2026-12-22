@@ -16,6 +16,7 @@ from benchmark_report import (  # noqa: E402
     BENCHMARK_VERSION,
     MEASUREMENT_DIMENSIONS,
     REFERENCE_MODES,
+    of_current_scenario_version,
 )
 from e2e_utils import config, spark  # noqa: E402
 
@@ -74,6 +75,8 @@ RESULTS_SCHEMA = T.StructType(
         # Set by `compare`: whether the scenario regressed; such rows never join a baseline. Null
         # in rows from before the column, whose run's `gate_passed` decides instead.
         T.StructField("regressed", T.BooleanType()),
+        # The scenario's `SCENARIO_VERSIONS` entry; null (version 0) in rows from before the column.
+        T.StructField("scenario_version", T.IntegerType()),
     ]
 )
 
@@ -163,7 +166,8 @@ def run_info(p):
 
 
 def verified_rows(p, info, exclude_job_run_id=None):
-    """Verified `baseline_ref` rows of `info`'s version and compute, newest first."""
+    """Verified `baseline_ref` rows of `info`'s version and compute, and of their scenario's
+    current version, newest first."""
     results = spark.read.table(p.results)
     rows = results.where(
         (F.col("status") == "success")
@@ -173,6 +177,7 @@ def verified_rows(p, info, exclude_job_run_id=None):
         & (F.col("benchmark_version") == info["benchmark_version"])
         & (F.col("compute") == info["compute"])
         & (F.col("config_overrides") == "{}")
+        & of_current_scenario_version()
     )
     if exclude_job_run_id is not None:
         rows = rows.where(F.col("job_run_id") != exclude_job_run_id)

@@ -80,6 +80,7 @@ COUNT_FACTS = [
     "chunk_shuffles",
     "chunk_reuses",
     "sync_shuffles",
+    "pushdown_passes",
 ]
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
 _STATS = {"max": max, "min": min, "sum": sum}
@@ -595,8 +596,11 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
     """Counts of one query's operators: `COUNT_FACTS`, the channel scans by width and `op.*`,
     plus its `measures`.
 
-    `channel_full_scans` (reading `VALUE_COLUMN`) and `channel_narrow_scans` are only present
-    when every channel scan's columns are known.
+    `pushdown_passes` counts the pushdown pipeline's shuffles of the samples. Each pass may read
+    the channel data once in full and once narrowly (its chunk bounds): `extra_full_scans` and
+    `extra_narrow_scans` are the scans beyond that. They, `channel_full_scans` (reading
+    `VALUE_COLUMN`) and `channel_narrow_scans` are only present when every channel scan's columns
+    are known.
     """
     result = dict.fromkeys(COUNT_FACTS, 0.0)
     scans = [o for o in plan.operators if o.name == SCAN and _same_table(o.table, channel_table)]
@@ -611,6 +615,10 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
     for fact, name in (("chunk_shuffles", SHUFFLE), ("chunk_reuses", REUSED)):
         result[fact] = float(sum(o.name == name and CHUNK_KEY in o.detail for o in plan.operators))
     result["sync_shuffles"] = float(sum(_sync_shuffle(o) for o in plan.operators))
+    passes = result["pushdown_passes"] = result["chunk_shuffles"]
+    if "channel_full_scans" in result:
+        result["extra_full_scans"] = result["channel_full_scans"] - passes
+        result["extra_narrow_scans"] = result["channel_narrow_scans"] - passes
     for name, count in names.items():
         result[f"op.{name}"] = float(count)
     result.update(measures(plan, channel_table))

@@ -18,7 +18,9 @@
 `REFERENCE_SCENARIOS` run only when needed; otherwise `compare` uses their stored rows.
 
 Bump `BENCHMARK_VERSION` when a change alters what an existing scenario measures (its report, its
-config or its compute); new scenarios start their own baselines without a bump.
+config or its compute); new scenarios start their own baselines without a bump. A change that
+alters what one scenario costs on purpose, e.g. an accepted regression, bumps that scenario's entry
+in `SCENARIO_VERSIONS` instead.
 """
 
 import math
@@ -46,8 +48,29 @@ from impulse_reporting.events.basic_event import BasicEvent
 from impulse_reporting.events.container_event import ContainerEvent
 from impulse_reporting.events.points_in_time_event import PointsInTimeEvent
 from impulse_reporting.events.time_window_event import TimeWindowEvent
+from pyspark.sql import functions as F
 
 BENCHMARK_VERSION = 5
+
+# Per scenario, a version that restarts only its baseline: bump it when a change alters what that
+# scenario costs or measures on purpose, e.g. an accepted regression, and say why and in which PR.
+# Its next runs start a new baseline; the other scenarios keep theirs. Default 0.
+SCENARIO_VERSIONS: dict[str, int] = {}
+
+
+def scenario_version(scenario):
+    """*scenario*'s version in `SCENARIO_VERSIONS`, 0 if it has none."""
+    return SCENARIO_VERSIONS.get(scenario, 0)
+
+
+def of_current_scenario_version():
+    """A condition on results rows: of their scenario's current version. Rows from before the
+    `scenario_version` column are of version 0."""
+    current = F.lit(0)
+    for scenario, version in SCENARIO_VERSIONS.items():
+        current = F.when(F.col("scenario") == scenario, version).otherwise(current)
+    return F.coalesce(F.col("scenario_version"), F.lit(0)) == current
+
 
 # Scenarios of each run task (by task key), in order, and their schema suffix.
 TASKS = {
@@ -148,42 +171,46 @@ def pair_reference(reference, current, stored):
 # pairs, so that a run shows what pushdown changes in the plans.
 PLAN_SCENARIOS = {*PUSHDOWN_PAIRS, *PUSHDOWN_PAIRS.values()}
 
-# Every pushed solve: one shuffle of the samples by chunk, which the chunk summaries reuse, and
-# one narrow read of the channel data for the series boundaries. The count guards keep the bounds
-# from holding because no solve query was detected.
+# Plan invariants of a scenario: bounds on keys of its `plan` map, per solve query (`solve.*`) or
+# per solve query with a chunk shuffle (`chunk.*`). Scan budget: each pass of the pushdown pipeline
+# (one shuffle of the samples, `pushdown_passes`) may read the channel data once in full and once
+# narrowly, for its chunk bounds; channels a solve also uses raw add one full read. The bounds are
+# on the scans beyond that (`extra_full_scans`, `extra_narrow_scans`).
+#
+# Every pushed solve: one shuffle of the samples by chunk, which the chunk summaries reuse, and no
+# narrow read beyond the budget. The count guards keep the bounds from holding because no solve
+# query was detected.
 _PUSHED_PLAN = [
     PlanInvariant("solve.count", ">=", 1),
     PlanInvariant("chunk.count", ">=", 1),
     PlanInvariant("chunk.max.chunk_shuffles", "<=", 1),
     PlanInvariant("chunk.min.chunk_reuses", ">=", 1),
-    PlanInvariant("chunk.max.channel_narrow_scans", "<=", 1),
+    PlanInvariant("solve.max.extra_narrow_scans", "<=", 0),
 ]
-# Plan invariants of a scenario: bounds on keys of its `plan` map, per solve query (`solve.*`) or
-# per solve query with a chunk shuffle (`chunk.*`). A pushed channel is read once in full (and
-# narrowly); channels the solve also uses raw add a full read.
 _PLAN_INVARIANTS = {
-    "full_pushdown": [*_PUSHED_PLAN, PlanInvariant("solve.max.channel_full_scans", "<=", 2)],
+    # Its solves also use channels raw: one more full read.
+    "full_pushdown": [*_PUSHED_PLAN, PlanInvariant("solve.max.extra_full_scans", "<=", 1)],
     "limits_pushdown": [
         *_PUSHED_PLAN,
-        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        PlanInvariant("solve.max.extra_full_scans", "<=", 0),
         # Every solve holds comparisons only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
     "limits_debounced_pushdown": [
         *_PUSHED_PLAN,
-        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        PlanInvariant("solve.max.extra_full_scans", "<=", 0),
         # Every solve holds debounced and merged comparisons only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
     "limits_resampled_10hz_pushdown": [
         *_PUSHED_PLAN,
-        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        PlanInvariant("solve.max.extra_full_scans", "<=", 0),
         # Every solve holds comparisons of resampled signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
     "limits_aliased_mapped_pushdown": [
         *_PUSHED_PLAN,
-        PlanInvariant("solve.max.channel_full_scans", "<=", 1),
+        PlanInvariant("solve.max.extra_full_scans", "<=", 0),
         # Every solve holds comparisons of mapped, converted signals only: no pandas UDF.
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
