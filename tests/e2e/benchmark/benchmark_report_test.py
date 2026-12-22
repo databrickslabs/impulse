@@ -110,6 +110,7 @@ def test_baselines_take_rows_of_the_current_scenario_version(spark: SparkSession
         return [tuple(r) for r in selected.orderBy("scenario", "scenario_version").collect()]
 
     # Rows from before the column are of version 0.
+    monkeypatch.setattr(br, "SCENARIO_VERSIONS", {})
     assert kept() == [("full", None), ("full", 0), ("full_pushdown", None)]
     monkeypatch.setattr(br, "SCENARIO_VERSIONS", {"full_pushdown": 1, "limits": 2})
     # A bump restarts only that scenario's baseline.

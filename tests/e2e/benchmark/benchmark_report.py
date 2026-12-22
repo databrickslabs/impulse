@@ -55,7 +55,11 @@ BENCHMARK_VERSION = 5
 # Per scenario, a version that restarts only its baseline: bump it when a change alters what that
 # scenario costs or measures on purpose, e.g. an accepted regression, and say why and in which PR.
 # Its next runs start a new baseline; the other scenarios keep theirs. Default 0.
-SCENARIO_VERSIONS: dict[str, int] = {}
+SCENARIO_VERSIONS: dict[str, int] = {
+    # #201: the sync pass shuffles the samples once more, and reads the channels it synchronizes
+    # once more (+17 % wall, +11 % executor time on the job cluster); an accepted cost.
+    "full_pushdown": 1,
+}
 
 
 def scenario_version(scenario):
@@ -221,6 +225,8 @@ _PLAN_INVARIANTS = {
         PlanInvariant("solve.min.sync_shuffles", ">=", 1),
         PlanInvariant("solve.max.sync_shuffles", "<=", 1),
         PlanInvariant("solve.max.chunk_shuffles", "==", 0),
+        PlanInvariant("solve.max.extra_full_scans", "<=", 0),
+        PlanInvariant("solve.max.extra_narrow_scans", "<=", 0),
         PlanInvariant("solve.max.python_udf_ops", "==", 0),
     ],
 }

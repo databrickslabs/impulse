@@ -557,6 +557,7 @@ def test_sync_shuffles_are_the_shuffles_of_samples_by_group_and_chunk():
     plan = bp.QueryPlan("1", operators, complete=True, measured=True)
     facts = bp.facts(plan, _CHANNELS)
     assert facts["sync_shuffles"] == 1 and facts["shuffles"] == 3
+    assert facts["pushdown_passes"] == 1
     assert facts["sync_shuffle_rows"] == 10
 
 
@@ -609,10 +610,14 @@ def test_query_profile_without_plans(state, complete, final):
     assert bp.profile_is_final(response) is final
 
 
-def _text_plan(query_id, *, chunk=True, udf=False, scans=2, narrow=0):
+def _text_plan(query_id, *, chunk=True, sync=False, udf=False, scans=2, narrow=0):
     lines = ["*(1) Project [a#1]"]
     if udf:
         lines.append("+- FlatMapGroupsInPandas [a#1], f(a#1)#2, [a#1]")
+    if sync:
+        lines.append(
+            "+- Exchange hashpartitioning(container_id#1L, _ps_group#5, _ps_chunk#6L, 200)"
+        )
     if chunk:
         lines.append("+- Exchange hashpartitioning(container_id#1L, _pd_chunk#2L, 200)")
         lines.append("+- ReusedExchange [a#1], Exchange hashpartitioning(_pd_chunk#2L, 200)")
@@ -658,6 +663,10 @@ def test_scan_budget_per_pushdown_pass():
     assert plan_map["chunk.max.extra_full_scans"] == 1
     assert plan_map["chunk.max.extra_narrow_scans"] == 0
     assert plan_map["solve.max.extra_narrow_scans"] == 1
+    # The sync pass is a pass too: with the ordered pass and raw channels, one extra full read.
+    both = bp.facts(_text_plan("5", sync=True, scans=3, narrow=2), _CHANNELS)
+    assert (both["sync_shuffles"], both["pushdown_passes"]) == (1, 2)
+    assert (both["extra_full_scans"], both["extra_narrow_scans"]) == (1, 0)
     # Scan widths unknown: no widths, no budget facts.
     unknown = bp.QueryPlan("4", [bp.Operator(bp.SCAN, table=_CHANNELS)])
     widths = {
