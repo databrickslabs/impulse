@@ -11,7 +11,7 @@ export function SettingsMenu() {
   const [options, setOptions] = useState<SettingsOptions>();
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string>();
-  const [other, setOther] = useState("");
+  const [typed, setTyped] = useState<string>();
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const open = !!anchor;
@@ -20,6 +20,7 @@ export function SettingsMenu() {
     if (!open) return;
     setError(undefined);
     setSaved(false);
+    setTyped(undefined);
     api.settings().then(setCurrent, (e: Error) => setError(e.message));
     api.settingsOptions().then(setOptions, (e: Error) => setError(e.message));
     const close = () => setAnchor(undefined);
@@ -68,6 +69,13 @@ export function SettingsMenu() {
 
   const warehouses = options?.warehouses ?? [];
   const models = options?.models ?? [];
+  const model = typed ?? current?.serving_endpoint ?? "";
+  const prefix = model.toLowerCase();
+  const suggestions = prefix ? models.filter((m) => m.name.toLowerCase().startsWith(prefix)).slice(0, 50) : models.filter((m) => m.preferred);
+  const pick = async (value: string) => {
+    setTyped(undefined);
+    if (value !== (current?.serving_endpoint ?? "")) await save({ serving_endpoint: value });
+  };
   const loading = !current || !options;
   const fallback = current && (warehouses.find((w) => w.id === current.default_warehouse_id)?.name ?? current.default_warehouse_id);
 
@@ -101,34 +109,30 @@ export function SettingsMenu() {
             </div>
             <div className="field">
               <label htmlFor="settings-model">Chat model</label>
-              <select
-                id="settings-model"
-                className="select"
-                value={current?.serving_endpoint ?? ""}
-                disabled={loading}
-                onChange={(e) => void save({ serving_endpoint: e.target.value })}
-              >
-                <option value="">{loading ? "Loading…" : current?.default_model ? `Automatic · ${current.default_model}` : "Automatic"}</option>
-                {current?.serving_endpoint && !models.some((m) => m.name === current.serving_endpoint) && (
-                  <option value={current.serving_endpoint}>{current.serving_endpoint}</option>
-                )}
-                {models.map((m) => (
-                  <option key={m.name} value={m.name}>
-                    {m.ready ? m.name : `${m.name} · not ready`}
-                  </option>
-                ))}
-              </select>
               <input
+                id="settings-model"
                 className="input mono"
-                aria-label="Other model service"
-                value={other}
+                list="settings-models"
+                autoComplete="off"
+                value={model}
                 disabled={loading}
-                placeholder="Other model service: catalog.schema.name"
-                onChange={(e) => setOther(e.target.value.trim())}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && other) void save({ serving_endpoint: other }).then(() => setOther(""));
+                placeholder={loading ? "Loading…" : current?.default_model ? `Automatic · ${current.default_model}` : "Automatic"}
+                onChange={(e) => {
+                  const value = e.target.value.trim();
+                  setTyped(value);
+                  if (models.some((m) => m.name === value)) void pick(value);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void pick(model);
+                }}
+                onBlur={() => void pick(model)}
               />
+              <datalist id="settings-models">
+                {suggestions.map((m) => (
+                  <option key={m.name} value={m.name} />
+                ))}
+              </datalist>
+              <span className="hint">Type to search all model services you can query, or clear it for automatic.</span>
               {options?.models_error && <span className="hint bad">{options.models_error}</span>}
             </div>
             <Problems messages={error ? [error] : []} />

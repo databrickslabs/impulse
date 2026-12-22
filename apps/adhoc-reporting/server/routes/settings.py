@@ -58,7 +58,11 @@ def _listed(load, user: User) -> tuple[list[dict], str | None]:
 
 
 def _chat_models(user: User) -> list[dict]:
-    return [{"name": name, "ready": True} for name in models.listed(user.client)]
+    """Every model service the user can query; the built-in chat models first and marked preferred."""
+    queryable = models.services(user.client)
+    builtin = [name for name in models.DEFAULT if name in queryable]
+    others = sorted(queryable - set(builtin), key=str.lower)
+    return [{"name": name, "ready": True, "preferred": name in builtin} for name in builtin + others]
 
 
 @router.get("/options")

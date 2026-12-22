@@ -187,7 +187,12 @@ def test_options_lists_chat_models_and_warehouses():
     body = api(User(EMAIL, client(warehouses=warehouses, services=services), obo=True)).get("/api/settings/options").json()
     assert [w["id"] for w in body["warehouses"]] == ["w1", "w2"]
     assert body["warehouses"][1] == {"id": "w2", "name": "beta", "state": "STOPPED", "size": "Small"}
-    assert body["models"] == [{"name": "system.ai.claude-sonnet-5-5", "ready": True}, {"name": "system.ai.claude-sonnet-5", "ready": True}]
+    assert body["models"] == [
+        {"name": "system.ai.claude-sonnet-5-5", "ready": True, "preferred": True},
+        {"name": "system.ai.claude-sonnet-5", "ready": True, "preferred": True},
+        {"name": "main.team.assistant", "ready": True, "preferred": False},
+        {"name": "system.ai.gte-large-en", "ready": True, "preferred": False},
+    ]
     assert body["warehouses_error"] is None and body["models_error"] is None
 
 
@@ -221,7 +226,7 @@ def test_custom_model_service_can_be_saved_and_used(frozen):
     frozen(warehouse_id="app-warehouse")
     user = User(EMAIL, client(services=["main.team.assistant", "system.ai.claude-sonnet-5"]), obo=True)
     http = api(user)
-    assert [m["name"] for m in http.get("/api/settings/options").json()["models"]] == ["system.ai.claude-sonnet-5"]
+    assert [m["name"] for m in http.get("/api/settings/options").json()["models"] if m["preferred"]] == ["system.ai.claude-sonnet-5"]
     assert http.put("/api/settings", json={"warehouse_id": "", "serving_endpoint": "main.team.assistant"}).status_code == 200
     assert loop.pick_model(user) == "main.team.assistant"
 

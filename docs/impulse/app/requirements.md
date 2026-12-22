@@ -15,9 +15,9 @@ title: Requirements
 - **Chat models** for the assistant through [Unity Gateway](https://docs.databricks.com/aws/en/ai-gateway/)
   model services (in [Unity Gateway regions](https://docs.databricks.com/aws/en/resources/feature-region-support)),
   such as `system.ai.claude-sonnet-5`. The app uses the first Claude Sonnet or GPT model service the
-  user can query. Under Settings each user can pick another of these or enter any other model service
-  they can query, for example a custom model service that wraps an external or provisioned throughput
-  model. Legacy serving endpoints aren't supported.
+  user can query. Under Settings each user can pick another one: the chat model field suggests these
+  and, as you type, any other model service the user can query, for example a custom model service
+  that wraps an external or provisioned throughput model. Legacy serving endpoints aren't supported.
 - **Access from serverless compute to PyPI**, or to a Python package repository set up for the
   workspace. The Databricks Apps runtime installs the app's Python dependencies from it, and report
   jobs install `lz4`, the only dependency of the Impulse wheel that comes with the app.
