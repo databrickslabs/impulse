@@ -6,7 +6,9 @@ a few samples, so every service has to carry information across chunk boundaries
 """
 
 import contextlib
+import functools
 import io
+import operator
 import re
 
 import numpy as np
@@ -371,11 +373,15 @@ _SHAPES = {
     "debounced": None,
     "gated": None,
     "gated_mixed": None,
+    "combined": None,
 }
 #: Sync shapes: limits of each channel gated by one channel ``g``, in one group; ``gated_mixed``
 #: with gates of other thresholds, same-channel gates of maps, a debounce above and absorbed
-#: limits of ``g``.
-_SYNC_SHAPES = {"gated", "gated_mixed"}
+#: limits of ``g``; ``combined`` with ``&``, ``|``, products and comparisons with ``g``.
+_SYNC_SHAPES = {"gated", "gated_mixed", "combined"}
+#: Sync trees of one shape whose leaves grow with the channels: a sum and an ``&`` of all
+#: channels (folds of that many inputs), and trees gated by ``&`` of two channels.
+_WIDE_SHAPES = {"sum", "and_chain", "shared_and"}
 
 
 def _gated(spark, channels: int, shape: str):
@@ -386,6 +392,8 @@ def _gated(spark, channels: int, shape: str):
         x = TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}")
         if shape == "gated":
             exprs += [x.where(g > 1.0) > 1.0 + ch, x.where(g > 1.0) <= -1.0 - ch]
+        elif shape == "combined":
+            exprs += [(x > 1.0 + ch) & (g > 1.0), (x > ch) | (g > 2.0), x * g > ch, x > g]
         else:
             exprs += [
                 (x.where(g > 0.5 + ch) > 1.0 + ch).debounce(0.5 + ch),
@@ -397,10 +405,29 @@ def _gated(spark, channels: int, shape: str):
     return ship(spark, data, exprs, T.DoubleType(), chunk_rows=5).finished
 
 
+def _wide(spark, channels: int, shape: str):
+    """The finished rows of the sync trees of *shape* (:data:`_WIDE_SHAPES`) on *channels*."""
+    xs = [TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}") for ch in range(channels)]
+    if shape == "sum":
+        total = functools.reduce(operator.add, xs)
+        exprs = [total > 1.0, total * 0.5]
+    elif shape == "and_chain":
+        both = functools.reduce(operator.and_, [x > ch for ch, x in enumerate(xs)])
+        exprs = [both, xs[0].where(both)]
+    else:
+        g, h = (TimeSeriesSelector(TagSelector("channel_name") == n) for n in ("g", "h"))
+        exprs = [x.where((g > 1.0) & (h > 2.0)) > ch for ch, x in enumerate(xs)]
+    samples = ([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], [0.0, 1.0, 2.0])
+    data = {(1, name): samples for name in ["g", "h", *[f"x{ch}" for ch in range(channels)]]}
+    return ship(spark, data, exprs, T.DoubleType(), chunk_rows=5).finished
+
+
 def _limits(spark, channels: int, shape: str):
     """The shipped rows of a high and a low limit per channel, on a series of *shape*."""
     if shape in _SYNC_SHAPES:
         return _gated(spark, channels, shape)
+    if shape in _WIDE_SHAPES:
+        return _wide(spark, channels, shape)
     classify = Classifier(default_rules())
     pushdowns, series = {}, {}
     for ch in range(channels):
@@ -444,6 +471,11 @@ _JIT_LIMIT = 8000
         *[(shape, channels) for shape in _SHAPES for channels in (2, 24)],
         # The feeds of 200 gated selectors: a literal map.
         ("gated", 200),
+        # Folds of 2 and 7 inputs, and 20 trees sharing an & of conditions.
+        ("sum", 2),
+        ("sum", 7),
+        ("and_chain", 7),
+        ("shared_and", 20),
     ],
 )
 def test_generated_methods_stay_below_the_jit_limit(spark, shape, channels):

@@ -3,9 +3,12 @@
 A *sync node* (a pushdown of a :class:`~.rules.sync.SyncRule`) combines two inputs that may lie
 on different channels, e.g. ``eng_spd.where(veh_spd > 0)``.  Each input is a *leaf*: a channel's
 samples, scalar maps of them (:class:`~.rules.map.MapPushdownRule`), or a comparison of them
-(:class:`~.rules.condition.ConditionPushdownRule`) as merged intervals.  A sync node and its
-leaves form a *sync tree*; the links above it (:attr:`~.pushdown.Pushdown.links`) run as row-local
-steps in the sync pass and as levels of the finishing pass.
+(:class:`~.rules.condition.ConditionPushdownRule`) as merged intervals; or a *nested* sync node
+computed in the pass alone (``where``, ``&``, arithmetic), possibly with scalar maps above it,
+e.g. ``(a + b) / 2`` in ``((a + b) / 2) * c``.  A sync node, its nested nodes and its leaves form
+a *sync tree*, folded in the order the expression nests; the links above its root
+(:attr:`~.pushdown.Pushdown.links`) run as row-local steps in the sync pass and as levels of the
+finishing pass, where a root that finishes (``|``, comparisons of two series) runs first.
 
 Per solve, the selectors of each tree are linked; *groups* are the connected components.  Per
 container, the channels feeding a group's trees share its time slices and its one shuffle.  A
@@ -14,7 +17,10 @@ phase is computed by the sync pass too, as a tree of that one leaf, so its chann
 once (it is *absorbed*).
 
 The pass relies on the input contract: within a channel, samples neither overlap nor share a
-``tstart``, and only a channel's last sample may be zero-duration.
+``tstart``, and only a channel's last sample may be zero-duration.  Outside it, a tree of three or
+more leaves can miss the closed last point of its result on zero-duration samples inside a series,
+and a tree nested on the right (``x.where(a & b)``) can pair fewer segments than pandas on NaN ends
+inside a series.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from .contract import Phase, Shape
 from .pushdown import RAW_VARIANT, VARIANTS_COL, Pushdown
 from .rules.condition import ConditionPushdownRule
 from .rules.map import MapPushdownRule
-from .rules.sync import RawInputRule
+from .rules.sync import RawInputRule, SyncRule
 
 #: Column of the variants frame: what a channel feeds, one code per (group, node, role, leaf).
 FEEDS_COL = "__impulse_sync_feeds"
@@ -39,6 +45,8 @@ FEEDS_COL = "__impulse_sync_feeds"
 #: rather than a struct, so the variants frame stays in Photon.
 _FEED_BITS = {"group": 16, "node": 20, "role": 4, "leaf": 20}
 _FEED_SHIFTS = {"group": 44, "node": 24, "role": 20, "leaf": 0}
+#: The most leaves of a tree: its roles fit the role field of a feed code.
+MAX_LEAVES = 1 << _FEED_BITS["role"]
 _NO_FEEDS = T.ArrayType(T.LongType())
 
 
@@ -62,17 +70,20 @@ def feed_field(code: Column, name: str) -> Column:
     return F.coalesce(field, F.lit(0))
 
 
-#: The phase letters of a sync chain: the node, row-local steps, then the finishing pass.
-_RUNNABLE = re.compile(r"SR*(L?K(R|K)*)?")
+#: The phase letters of a sync chain: the root, then row-local steps and the finishing pass; a
+#: root that finishes runs first in the finishing pass.
+_RUNNABLE = re.compile(r"S(K(R|K)*|R*(L?K(R|K)*)?)")
 
 
 @dataclass(frozen=True, eq=False)
 class Tree:
-    """A sync node and its two operands: subtrees or leaves (their role in the tree)."""
+    """A sync node, its two operands (subtrees, or leaves by their role in the tree), and the
+    scalar maps the pass applies to the node's values, in order (*steps*)."""
 
     pushdown: Pushdown
     left: Tree | int
     right: Tree | int
+    steps: tuple[Pushdown, ...] = ()
 
 
 @dataclass(eq=False)
@@ -130,16 +141,70 @@ def runs_leaf(pushdown: Pushdown) -> bool:
     return pushdown.contract.emits is Shape.INTERVALS
 
 
+def nested_links(pushdown: Pushdown) -> tuple[Pushdown, tuple[Pushdown, ...]] | None:
+    """The sync node and the scalar maps above it, if *pushdown* joins its parent's tree.
+
+    That is a sync node computed in the pass alone (a ``SYNC`` phase only), and scalar maps on
+    its values that do not convert them.  Its rule must not keep segments by ``holds`` nor ship
+    its inputs: the pass does both only at a tree's root.
+    """
+    links = pushdown.links
+    if links is None or pushdown.chain is not None:
+        return None
+    node, *maps = links
+    if not node.rule.sync or node.contract.phases != (Phase.SYNC,):
+        return None
+    if node.rule.ships_inputs or type(node.rule).holds is not SyncRule.holds:
+        return None
+    if not all(isinstance(link.rule, MapPushdownRule) and not link.converts for link in maps):
+        return None
+    return node, tuple(maps)
+
+
 def build_tree(base: Pushdown) -> tuple[Tree, tuple[Pushdown, ...]] | None:
     """The tree of the sync node *base* and its leaves by role, or ``None`` if the pass can't.
 
-    Both operands of the node must be leaves (:func:`leaf_links`).
+    Each operand is a leaf (:func:`leaf_links`) or a nested sync node (:func:`nested_links`);
+    the leaves get their roles depth first, in operand order, at most :data:`MAX_LEAVES`.
     """
-    if not base.rule.sync or len(base.sources) != 2:
+    roles: list[Pushdown] = []
+
+    def walk(node: Pushdown, steps: tuple[Pushdown, ...]) -> Tree | None:
+        if not node.rule.sync or len(node.sources) != 2:
+            return None
+        operands = []
+        for source in node.sources:
+            nested = nested_links(source)
+            if nested is not None:
+                operand = walk(*nested)
+            elif leaf_links(source) is not None:
+                roles.append(source)
+                operand = len(roles) - 1
+            else:
+                return None
+            if operand is None:
+                return None
+            operands.append(operand)
+        return Tree(node, *operands, steps=steps)
+
+    tree = walk(base, ())
+    if tree is None or len(roles) > MAX_LEAVES:
         return None
-    if any(leaf_links(source) is None for source in base.sources):
-        return None
-    return Tree(base, 0, 1), base.sources
+    return tree, tuple(roles)
+
+
+def tree_roles(tree: Tree | int) -> list[int]:
+    """The roles of *tree*'s leaves, in order."""
+    if isinstance(tree, int):
+        return [tree]
+    return [*tree_roles(tree.left), *tree_roles(tree.right)]
+
+
+def tree_nodes(tree: Tree | int) -> list[Pushdown]:
+    """The sync nodes of *tree* and the maps between them, from the root."""
+    if isinstance(tree, int):
+        return []
+    return [tree.pushdown, *tree.steps, *tree_nodes(tree.left), *tree_nodes(tree.right)]
 
 
 def computes(pushdown: Pushdown) -> bool:
@@ -285,6 +350,11 @@ class SyncLayout:
     def runs(self) -> dict[int, bool]:
         """By leaf id, whether the pass computes the leaf's merged intervals as runs."""
         return {lid: runs_leaf(leaf) for lid, leaf in self.leaves.items()}
+
+    @property
+    def any_runs(self) -> bool:
+        """Whether the pass computes runs for any leaf."""
+        return any(self.runs.values())
 
     def channel_feeds(self, selector_ids: Column) -> Column:
         """What a matched channel feeds, given its distinct ``selector_ids`` (as ``long``).

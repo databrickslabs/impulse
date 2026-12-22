@@ -298,12 +298,18 @@ class TestMatch:
             _LIMIT.debounce(width=2),
             # Not on intervals of a pushdown.
             _X.filter(2),
-            ((_X > 1) & (_X < 3)).debounce(1),
+            (_X > 1).expand(1).debounce(1),
             _X.resample(2).filter(1),
         ],
     )
     def test_not_matched(self, expr):
         assert self._CLASSIFY(expr) is None
+
+    def test_matched_on_an_and_of_comparisons(self):
+        # & of comparisons is a pushdown of intervals (the sync pass): the debounce builds on it.
+        pushdown = self._CLASSIFY(((_X > 1) & (_X < 3)).debounce(1))
+        assert pushdown.rule.name == "debounce"
+        assert [s.rule.name for s in pushdown.sources] == ["interval_and"]
 
     def test_nan_thresholds_are_one_variant(self):
         a = self._CLASSIFY(self._LIMIT.debounce(math.nan))

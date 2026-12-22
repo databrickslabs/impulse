@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import operator
 from collections.abc import Mapping
 
 import pyspark.sql.functions as F
@@ -16,7 +15,15 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 
 from ..context import RowsContext, Sample, SeriesContext, StepContext
 from ..contract import LinkContract, Phase, Shape
-from ._common import at_most, equal, greater, run_ends, run_keep, run_row, run_start
+from ._common import (
+    COMPARISON_NAMES,
+    at_most,
+    compared,
+    greater,
+    merge_columns,
+    run_keep,
+    run_row,
+)
 from ..pushdown import (
     Operand,
     Pushdown,
@@ -27,16 +34,6 @@ from ..pushdown import (
 )
 
 _OP, _THRESHOLD, _ALIAS = "op", "threshold", "alias"
-#: The comparisons by parameter name; ``ne`` treats NaN differently (see ``_holds``).
-_OPS = {
-    "gt": operator.gt,
-    "ge": operator.ge,
-    "lt": operator.lt,
-    "le": operator.le,
-    "eq": operator.eq,
-    "ne": operator.ne,
-}
-_OP_NAMES = {fn: name for name, fn in _OPS.items()}
 #: ``scalar op x`` as the same comparison with the series first.
 _FLIPPED = {"gt": "lt", "ge": "le", "lt": "gt", "le": "ge", "eq": "eq", "ne": "ne"}
 
@@ -179,15 +176,8 @@ class ConditionPushdownRule(PushdownRule):
     # --- pass 2: merge ---------------------------------------------------------------
 
     def finish_columns(self, ctx: RowsContext) -> Mapping[str, Column]:
-        starts = ctx.col("starts")
-        trailing_point = ctx.is_last & equal(ctx.tstart, ctx.tend) & equal(ctx.prev.tend, ctx.tend)
-        return {
-            # The piece starts a merged interval (pandas: tstarts[i] > tends[i - 1]); a
-            # trailing zero-duration piece ending with the previous one stays apart.
-            "starts": ctx.is_first | ~at_most(ctx.tstart, ctx.prev.tend) | trailing_point,
-            "start": run_start(ctx, starts),
-            "ends": run_ends(ctx, starts),
-        }
+        # A piece starts a merged interval as a sample does in pandas' merge_overlaps.
+        return merge_columns(ctx)
 
     def finish_keep(self, ctx: RowsContext) -> Column:
         return run_keep(ctx)
@@ -201,7 +191,7 @@ def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, 
 
     A scalar first (``500 < rpm``) is flipped to the series first.
     """
-    operands = series_and_scalar(node, _OP_NAMES)
+    operands = series_and_scalar(node, COMPARISON_NAMES)
     if operands is None:
         return None
     series, op, threshold, scalar_first = operands
@@ -215,11 +205,6 @@ def _holds(pushdown: Pushdown, value: Column) -> Column:
     """
     params = dict(pushdown.params)
     op, threshold = params[_OP], params[_THRESHOLD]
-    missing = value.isNull() | F.isnan(value)
-    nan = not isinstance(threshold, Column) and math.isnan(threshold)
-    if op == "ne":
-        return F.lit(True) if nan else missing | (value != F.lit(threshold))
-    if nan:
-        return F.lit(False)
-    compared = _OPS[op](value, F.lit(threshold))
-    return ~missing & F.coalesce(compared, F.lit(False))
+    if not isinstance(threshold, Column) and math.isnan(threshold):
+        return F.lit(op == "ne")
+    return compared(op, value, F.lit(threshold), value.isNull() | F.isnan(value))

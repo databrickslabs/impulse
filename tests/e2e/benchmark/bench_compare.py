@@ -57,7 +57,7 @@ from benchmark_report import (
     broken_pair_invariants,
     pair_reference,
 )
-from fingerprints import fingerprint_diff
+from fingerprints import SUM_RTOL, fingerprint_diff
 
 p = params()
 BASELINE_RUNS = 5
@@ -65,10 +65,6 @@ BASELINE_RUNS = 5
 GATED = GATED[compute_kind()]
 WARNED = WARNED[compute_kind()]
 GATED_SCENARIOS = ALL_GATED_SCENARIOS & set(p.selected(COMPUTE_SCENARIOS[compute_kind()]))
-# Fingerprint sums may differ in the last digits, as Spark sums in any order.
-FINGERPRINT_RTOL = 1e-6
-# With and without pushdown, in one run: the sums of the gold tables without `rows_hash`.
-PUSHDOWN_RTOL = 1e-12
 
 results = spark.read.table(p.results)
 current = {r.scenario: r for r in results.where(F.col("job_run_id") == p.job_run_id).collect()}
@@ -194,7 +190,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
             f"| `{metric}` | {fmt(metric, value)} | {fmt(metric, median)} | {delta_text} |"
         )
     if run.fingerprint is not None and base and base[0].fingerprint is not None:
-        diff = fingerprint_diff(run.fingerprint, base[0].fingerprint, FINGERPRINT_RTOL)
+        diff = fingerprint_diff(run.fingerprint, base[0].fingerprint, SUM_RTOL)
         if diff:
             warnings.append(f"{scenario}: gold tables differ from the baseline: {diff[:10]}")
     if scenario in PLAN_SCENARIOS:
@@ -211,7 +207,7 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
 # Re-ingested trips give the same gold tables again.
 full, delta = current.get("full"), current.get("incremental_delta")
 if full and delta and full.fingerprint is not None and delta.fingerprint is not None:
-    diff = fingerprint_diff(delta.fingerprint, full.fingerprint, FINGERPRINT_RTOL)
+    diff = fingerprint_diff(delta.fingerprint, full.fingerprint, SUM_RTOL)
     if diff:
         warnings.append(f"incremental_delta: gold tables differ from full's: {diff[:10]}")
 
@@ -231,7 +227,7 @@ for name, reference in PUSHDOWN_PAIRS.items():
         failure = f"{name}: no fingerprint to compare with {reference}'s"
     else:
         diff = fingerprint_diff(
-            pushdown.fingerprint, plain.fingerprint, rtol=PUSHDOWN_RTOL, exact_hashes=True
+            pushdown.fingerprint, plain.fingerprint, rtol=SUM_RTOL, exact_hashes=True
         )
         hashed = sorted(
             k.removesuffix(".rows_hash") for k in plain.fingerprint if k.endswith(".rows_hash")
@@ -246,7 +242,7 @@ for name, reference in PUSHDOWN_PAIRS.items():
             lines += [
                 "",
                 f"✅ `{name}`: gold tables bit-identical to `{reference}`'s {source} "
-                f"({', '.join(hashed)}); the others' sums within {PUSHDOWN_RTOL:g}.",
+                f"({', '.join(hashed)}); the sums within {SUM_RTOL:g}.",
             ]
     if failure:
         # Either half may be wrong; a stored reference was verified in its run.

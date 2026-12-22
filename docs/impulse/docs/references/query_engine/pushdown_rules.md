@@ -19,6 +19,10 @@ down](query_solvers.md#spark-pushdown-opt-in)); otherwise it runs in pandas as b
 | [`merge_intervals`](#debounce-merge_intervals-filter) | `(channel > k).merge_intervals(d)` | `Intervals` | Yes |
 | [`filter`](#debounce-merge_intervals-filter) | `(channel > k).filter(d)` | `Intervals` | Yes |
 | [`where`](#where) | `x.where(other > k)`, also `x.where(x > k)` | `SampleSeries` | As a calculated channel; comparisons of it: yes |
+| [`interval_and`](#interval_and-interval_or) | `(a > k) & (b > m)` | `Intervals` | Yes |
+| [`interval_or`](#interval_and-interval_or) | `(a > k) \| (b > m)` | `Intervals` | Yes |
+| [`series_arithmetic`](#series_arithmetic-series_comparison) | `a * b`, also `+`, `-`, `/` | `SampleSeries` | As a calculated channel; comparisons of it: yes |
+| [`series_comparison`](#series_arithmetic-series_comparison) | `a > b`, also `>=`, `<`, `<=`, `==`, `!=` | `Intervals` | Yes |
 
 All apply to continuous `channel()` and `channel_with_alias()` selections, and their subtree can
 sit anywhere in an expression, e.g. `veh_spd.resample(1e6).cumtrapz()` or
@@ -105,29 +109,34 @@ see [map](#map).
 
 - **Matches** `x.where(c)` where `x` is a channel or a map of one (`rpm * 60`), and `c` a
   comparison of a channel or of a map of one with a number (`veh_spd > 0`), on another channel or
-  on the same one: `eng_spd.where(veh_spd > 0)`, `veh_spd.where(veh_spd < 100)`.
+  on the same one: `eng_spd.where(veh_spd > 0)`, `veh_spd.where(veh_spd < 100)`. `x` may also be
+  the result of `series_arithmetic` or another `where`, also through maps, and `c` an `&` of
+  comparisons: `(current * voltage / 1000).where((current < -5) & (veh_spd > 1))`
+  ([Synchronized trees](#synchronized-trees)).
 - **Computes** the samples of `x` clipped to the merged intervals of `c`, each with its value of
   `x`, like `SampleSeries.where`: the channels are synchronized in Spark (zero-order hold, ties and
   the closed last point as pandas resolves them). Aliased selections use the unit-converted
   values.
 - **Also matches** comparisons, maps, `debounce`, `merge_intervals` and `filter` on its result,
   e.g. `(eng_spd.where(veh_spd > 0) > 3000).debounce(5e5)` ([Compositions](#compositions)).
-- **How it runs:** the channels a solve's `where` subtrees combine form a sync group per
+- **How it runs:** the channels a solve's synchronized subtrees combine form a sync group per
   measurement: one more read of their data and one shuffle of their samples, by time slices of the
   group, however many subtrees read them. Comparisons and maps on a channel of a group run in the
   same pass, so the channel is shuffled once. Only the result rows reach the pandas UDF; the
   condition's channel ships none.
 - **Runs in pandas:** a `where` on intervals that only finish after all of a measurement's rows
-  are seen, e.g. `x.where((c > k).debounce(d))`, or on `&`, `|` and other interval operations;
-  `x.where(a).where(b)` (the inner `where` is pushed down); resampled operands, e.g.
-  `x.resample(1e6).where(c > k)`; and a resample above it.
+  are seen, e.g. `x.where((c > k).debounce(d))`, `x.where(a | b)` or `x.where(a > b)` (the
+  intervals are pushed down); resampled operands, e.g. `x.resample(1e6).where(c > k)`; and a
+  resample above it.
 - **Input contract:** within a channel, samples neither overlap nor share a `tstart`, and only a
-  channel's last sample may last zero time. Silver tables built by the engine meet it. To check a
+  channel's last sample may last zero time or have no end (`tend` NaN or null). Silver tables
+  built by the engine meet it. To check a
   table (internal column names):
 
   ```sql
   SELECT count_if(tstart = tend AND next_ts IS NOT NULL) AS zero_duration_not_last,
-         count_if(next_ts = tstart) AS duplicate_timestamps
+         count_if(next_ts = tstart) AS duplicate_timestamps,
+         count_if((tend IS NULL OR isnan(tend)) AND next_ts IS NOT NULL) AS missing_end_not_last
   FROM (
     SELECT tstart, tend,
            lead(tstart) OVER (PARTITION BY container_id, channel_id ORDER BY tstart) AS next_ts
@@ -135,7 +144,14 @@ see [map](#map).
   )
   ```
 
-  With zero-duration samples inside a series, `where` still equals pandas.
+  Outside the contract, operations of two inputs still equal pandas, while
+  [synchronized trees](#synchronized-trees) of three or more inputs can differ:
+  - with zero-duration samples inside a series, a tree such as `x.where((a > 1) & (b > 2))` or
+    `a + b + c` can miss a zero-duration interval or sample at the very end of its result, which
+    pandas keeps as the closed last point;
+  - with NaN or null ends inside a series, a tree nested on the right, such as
+    `x.where((a > 1) & (b > 2))` or `a + (b * c)`, can return fewer segments than pandas, which
+    pairs the left input with overlapping segments of the inner operation.
 - **Without the UDF:** solves whose selections are all comparisons of it, also debounced, merged or
   filtered ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)), and
   batches of calculated channels that are all pushed down, e.g. `eng_spd.where(veh_spd > 0)`.
@@ -145,13 +161,71 @@ see [map](#map).
 - **API:** [`WherePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md),
   [`sync`](../api/impulse_query_engine/analyze/query/optimizer/sync.md)
 
+## interval_and, interval_or
+
+- **Match** `a & b` and `a | b` where `a` and `b` are comparisons of a channel or of a map of one
+  with a number, on any channels: `(idle_req == 1) & (pedal == 0)`. `&` also matches `&` of such
+  results, e.g. `((a > 1) & (b > 2)) & (c > 3)`, and `|` matches `|` of `&` results.
+- **Compute** the intervals of the pandas evaluation:
+  - `a & b`: the pairwise intersections of both inputs' merged intervals, in time order;
+  - `a | b`: both inputs' merged intervals, merged where one starts at or before the largest end
+    so far (NaN ends ignored), so an interval of one input inside one of the other stays inside
+    it. A zero-duration last interval at that largest end stays apart.
+- **How they run:** in the sync pass, like [where](#where). `&` is final there; `|` ships both
+  inputs' merged intervals, which are merged after a measurement's rows are all seen.
+- **Also match** `debounce`, `merge_intervals` and `filter` on their result, e.g.
+  `((a > 1) | (b > 2)).debounce(5e5)`; `where` and `&` on an `&` result.
+- **Runs in pandas:** `&`, `|` and `where` on a `|` result, e.g. `(a | b) & c` or
+  `(a | b) | c` (the inner `|` is pushed down), and `&` on intervals that only finish after all rows are seen, e.g.
+  `(a > 1).debounce(d) & (b > 2)` or `(x.where(c > 0) > 1) & (b > 2)`.
+- **Without the UDF:** solves whose selections are all such intervals or comparisons
+  ([Solves without the pandas UDF](query_solvers.md#solves-without-the-pandas-udf)).
+- **API:** [`IntervalAndPushdownRule`, `IntervalOrPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md)
+
+## series_arithmetic, series_comparison
+
+- **Match** `a op b` with `+`, `-`, `*`, `/` and `a cmp b` with `>`, `>=`, `<`, `<=`, `==`, `!=`
+  of two series: channels, maps of them, or the results of `where` and `series_arithmetic`, also
+  through maps: `speed * torque`, `t_in > t_out`, `a + (b * c)`, `((a + b) / 2) * c`.
+- **Compute** the pandas evaluation on the synchronized samples (zero-order hold, as
+  `SampleSeries.synchronized`):
+  - `a op b`: each segment's values combined in float64 arithmetic like numpy, also division by
+    zero (`inf`, `-inf` or NaN, with the sign of `-0.0`);
+  - `a cmp b`: the segments where the comparison holds, merged like
+    `Intervals(..., merge_overlaps=True)`. Comparisons follow numpy: NaN and null values satisfy
+    only `!=`.
+
+  Aliased selections use the unit-converted values.
+- **How they run:** in the sync pass, like [where](#where). `a op b` is final there;
+  `a cmp b` ships the segments where it holds, which are merged after a measurement's rows are all
+  seen.
+- **Also match** comparisons, maps and interval operations on the result, e.g.
+  `current * voltage > 20000` ([Compositions](#compositions)).
+- **Runs in pandas:** `&` and `where` on `a cmp b`, e.g. `(a > b) & (c > 1)` (the comparison is
+  pushed down); resampled operands, e.g. `a.resample(1e6) * b`; `%`, `**` and `k / channel`.
+- **Without the UDF:** solves whose selections are all comparisons of them, also debounced,
+  merged or filtered, and batches of calculated channels that are all pushed down, e.g.
+  `rpm * torque / 9549`.
+- **API:** [`SeriesArithmeticPushdownRule`,
+  `SeriesComparisonPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md)
+
+## Synchronized trees
+
+`where`, `&` and `series_arithmetic` nest: in `x.where((a > 1) & (b > 2))` or
+`(a + b).where(c > 0)`, the whole expression is one tree of the sync pass, swept once and folded
+in the order the expression nests, so the result equals pandas evaluating the inner operation
+first. Maps between them belong to the tree, e.g. `/ 1000` in
+`(voltage * current / 1000).where(c > 0)`. `|` and comparisons of two series only end a tree,
+since they finish after all rows are seen. The tree's channels share one group, however many
+there are. Results ship on the channel of its first input present in a measurement.
+
 ## Compositions
 
 A rule can compute on the result of another pushed-down subtree: in `rpm.resample(1e6) > 4000`,
 the comparison runs on the resampled rows, in the same Spark pass as the resample. The whole
 expression is pushed down, with the result of the pandas evaluation, and without additional reads
-or shuffles of the channel data. A `where` combines two subtrees, possibly on two channels, in the
-sync pass ([where](#where)).
+or shuffles of the channel data. `where`, `&`, `|` and operations of two series combine subtrees,
+possibly on several channels, in the sync pass ([Synchronized trees](#synchronized-trees)).
 
 | Composition | Example | Solve without the UDF |
 |-------------|---------|-----------------------|
@@ -163,6 +237,11 @@ sync pass ([where](#where)).
 | `where` of mapped channels | `(rpm * 60).where((veh_spd * 3.6) > 10)` | As a calculated channel |
 | Comparisons and interval operations on a `where` | `(eng_spd.where(veh_spd > 0) > 3000).debounce(5e5)` | Yes |
 | Maps of a `where` | `eng_spd.where(veh_spd > 0) * 60` | As a calculated channel |
+| `where` and `&` of `&` | `x.where((a > 1) & (b > 2))`, `((a > 1) & (b > 2)) & (c > 3)` | As a calculated channel; `&`: yes |
+| Nested arithmetic, also through maps | `a + (b * c)`, `((a + b) / 2) * c` | As a calculated channel |
+| `where` of arithmetic | `(current * voltage / 1000).where(veh_spd > 1)` | As a calculated channel |
+| Comparisons of arithmetic | `current * voltage > 20000` | Yes |
+| Interval operations on `\|` and on comparisons of two series | `((a > 1) \| (b > 2)).debounce(5e5)`, `(a > b).filter(1e6)` | Yes |
 
 Compositions on the same pushed-down subtree share its computation: with
 `rpm.resample(1e6) > 4000` and `rpm.resample(1e6) <= 900` in one solve, the resample is computed
@@ -188,8 +267,9 @@ solver = DefaultSolver(spark, enable_pushdown=True, disabled_pushdown_rules=["co
 
 The subtrees of a disabled rule are evaluated in pandas, and results are unchanged. Rules that
 compute on a disabled rule's result stop too: with `condition` disabled, `debounce`,
-`merge_intervals` and `filter` of comparisons and `where` also run in pandas, and with `resample`
-disabled, `rpm.resample(1e6) > 4000` does. Unknown names fail validation, and the error lists the
+`merge_intervals` and `filter` of comparisons, `where`, `&` and `|` of them also run in pandas;
+with `resample` disabled, `rpm.resample(1e6) > 4000` does; and with `series_arithmetic` disabled,
+`current * voltage > 20000` does. Unknown names fail validation, and the error lists the
 available rules. The list is empty by default, so all rules are on, including new ones. The log
 line `Spark pushdown plan` names the rules each solve used.
 
@@ -240,7 +320,8 @@ interpreted (`test_generated_methods_stay_below_the_jit_limit` checks the built-
 
 ## Planned rules
 
-- **Compositions across channels** beyond `where`, e.g. `(a > 1) & (b > 2)`, `rpm * torque` or
-  `eng_rpm * eng_torque.resample(5)`.
-- **Interval operations**: `&`, `|`, `~`, `expand`, `shrink`.
+- **Compositions across channels** on resampled operands, e.g. `eng_rpm * eng_torque.resample(5)`,
+  and `where` and `&` on intervals that finish after all rows are seen, e.g.
+  `x.where((c > k).debounce(d))`.
+- **Interval operations**: `~`, `expand`, `shrink`.
 - **Per-series aggregates**: statistics and histograms in Spark.

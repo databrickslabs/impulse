@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import operator
 
 import pyspark.sql.functions as F
 from pyspark.sql import Column
@@ -23,11 +22,9 @@ from ..pushdown import (
     series_and_scalar,
     series_input,
 )
+from ._common import ARITHMETIC, ARITHMETIC_NAMES
 
 _OP, _SCALAR, _SCALAR_FIRST, _ALIAS = "op", "scalar", "scalar_first", "alias"
-#: The operations by parameter name.
-_OPS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul, "div": operator.truediv}
-_OP_NAMES = {fn: name for name, fn in _OPS.items()}
 #: Operations whose operands commute bit for bit in IEEE arithmetic.
 _COMMUTATIVE = {"add", "mul"}
 #: The contracts by alias flag: one row per row read, aliased maps on converted values.
@@ -106,7 +103,7 @@ def _arithmetic(
     ``scalar_first`` is ``False`` for commutative operations, so ``2 * x`` and ``x * 2``
     share a variant.
     """
-    operands = series_and_scalar(node, _OP_NAMES)
+    operands = series_and_scalar(node, ARITHMETIC_NAMES)
     if operands is None:
         return None
     series, op, scalar, scalar_first = operands
@@ -124,4 +121,4 @@ def _apply(pushdown: Pushdown, value: Column) -> Column:
     params = dict(pushdown.params)
     scalar = F.lit(params[_SCALAR])
     first, second = (scalar, value) if params[_SCALAR_FIRST] else (value, scalar)
-    return _OPS[params[_OP]](first, second)
+    return ARITHMETIC[params[_OP]](first, second)

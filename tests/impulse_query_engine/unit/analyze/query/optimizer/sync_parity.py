@@ -3,6 +3,7 @@ used by ``sync_parity_test.py`` and the code-size tests of ``pipeline_test.py``.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import zlib
 from collections.abc import Callable, Mapping
@@ -22,6 +23,7 @@ from impulse_query_engine.analyze.query.optimizer import (
     PushdownContext,
     PushdownPlan,
     QueryOptimizer,
+    VARIANT_COL,
     apply_pushdowns,
     finish_rows,
     with_raw_fallback,
@@ -49,10 +51,18 @@ Selectors = Callable[..., TimeSeriesSelector]
 @dataclass(frozen=True)
 class Case:
     """Expressions solved together, built on selectors of the channels ``a`` to ``d``, and the
-    conversion factors of aliased channels by name."""
+    conversion factors of aliased channels by name.
+
+    ``inner_points``: whether the case is exact on series with zero-duration samples inside
+    them; trees of three or more leaves can miss the closed last point there (decision 4).
+    ``inner_nan_ends``: whether it is exact on series with NaN ends inside them; trees nested on
+    the right can differ there.  Both are outside the input contract.
+    """
 
     build: Callable[[Selectors], list]
     factors: Mapping[str, float] = field(default_factory=dict)
+    inner_points: bool = True
+    inner_nan_ends: bool = True
 
     def exprs(self, selectors: Selectors = sel) -> list:
         return self.build(selectors)
@@ -93,6 +103,46 @@ CASES: dict[str, Case] = {
         lambda s: [s("a").where(s("b") > 4), s("a").max(), s("c").where(s("b") < 3)]
     ),
     "alias": Case(_where_alias, factors={"a": 2.5, "b": 0.1, "c": 1.7}),
+    "and": Case(lambda s: [(s("a") > 4) & (s("b") > 3)]),
+    # A window gate on one channel: each sample feeds both comparisons, as two leaves.
+    "and_same_channel": Case(
+        lambda s: [(s("b") > 2) & (s("b") < 7), (s("b") >= 3) & (s("b") <= 3)]
+    ),
+    "and3": Case(lambda s: [((s("a") > 4) & (s("b") > 3)) & (s("c") > 2)], inner_points=False),
+    "or": Case(lambda s: [(s("a") > 4) | (s("b") > 3)]),
+    # Long intervals of one operand around short ones of the other.
+    "or_nested": Case(lambda s: [(s("a") > 1) | (s("b") > 7), (s("a") >= 8) | (s("b") < 9)]),
+    "or_of_and": Case(
+        lambda s: [((s("a") > 4) & (s("b") > 3)) | (s("c") > 2)], inner_points=False
+    ),
+    "add": Case(lambda s: [s("a") + s("b")]),
+    # Divisors 0, -0.0 and NaN: numpy's division.
+    "sub_div": Case(lambda s: [s("a") - s("b"), s("a") / s("b"), s("a") / (s("b") * -1.0)]),
+    "mul4": Case(lambda s: [((s("a") * s("b")) * s("c")) * s("d")], inner_points=False),
+    "nested_right": Case(
+        lambda s: [s("a") + (s("b") * s("c"))], inner_points=False, inner_nan_ends=False
+    ),
+    "compare": Case(lambda s: [s("a") > s("b"), s("a") <= s("b"), s("a") != s("b")]),
+    "above_arith": Case(lambda s: [(s("a") + s("b")) > 8, (s("a") + s("b")) * 0.5]),
+    "where_and": Case(
+        lambda s: [s("a").where((s("b") > 3) & (s("c") > 5))],
+        inner_points=False,
+        inner_nan_ends=False,
+    ),
+    "where_and_same_channel": Case(
+        lambda s: [
+            s("a").where((s("b") > 2) & (s("b") < 8)),
+            s("b").where((s("b") > 1) & (s("b") < 9)),
+        ],
+        inner_points=False,
+        inner_nan_ends=False,
+    ),
+    "where_of_arith": Case(lambda s: [(s("a") + s("b")).where(s("c") > 4)], inner_points=False),
+    "arith_of_where": Case(lambda s: [s("a").where(s("c") > 4) + s("b")], inner_points=False),
+    "nested_map": Case(
+        lambda s: [((s("a") + s("b")) / 2) * s("c"), (s("a") * s("b") / 4).where(s("c") > 3)],
+        inner_points=False,
+    ),
 }
 
 
@@ -153,9 +203,12 @@ def random_series(rng, n: int, config: DataConfig) -> tuple[list, list, list]:
 
 
 def make_data(case: str, config: str, containers: int, seed: int = 0) -> dict:
-    """``(container_id, name) -> series`` for *case* and *config*, seeded by their names."""
+    """``(container_id, name) -> series`` for *case* and *config*, seeded by their names; without
+    NaN ends inside a series for a case that is not exact on them."""
     rng = np.random.default_rng([seed, zlib.crc32(f"{case}|{config}".encode())])
     data_config = CONFIGS[config]
+    if case in CASES and not CASES[case].inner_nan_ends:
+        data_config = dataclasses.replace(data_config, p_inner_nan_end=0.0)
     data = {
         (cid, name): random_series(rng, int(rng.integers(0, 13)), data_config)
         for cid in range(1, containers + 1)
@@ -310,7 +363,38 @@ def compare(
             got = None if derived is None else expr.build(derived)
             if got is None or not same(got, expected):
                 mismatches.append((i, cid, show(expected), show(got)))
+            elif isinstance(expected, Intervals) and rows_in is not None:
+                native = _native_rows(shipped.plan, expr, rows_in)
+                if native is not None and not all(
+                    np.array_equal(n, e, equal_nan=True)
+                    for n, e in zip(native, (expected.tstarts, expected.tends), strict=True)
+                ):
+                    mismatches.append(
+                        (i, cid, show(expected), ("native", list(zip(*native, strict=True))))
+                    )
     return Result(mismatches, shipped.plan, len(finished))
+
+
+def _native_rows(plan: PushdownPlan, expr, rows) -> tuple[np.ndarray, np.ndarray] | None:
+    """The starts and ends of *expr*'s pushed interval rows as a native solve reads them: in
+    series order, none dropped (decoding drops empty ones); ``None`` if it is not pushed.
+
+    The rows are those the decoding reads: on the first of the node's selectors whose channel
+    has rows of its variant.
+    """
+    node = next((n for n in plan.pushed_nodes if n.node is expr), None)
+    if node is None:
+        return None
+    variant = rows[rows[VARIANT_COL] == node.variant]
+    mine = variant.iloc[0:0]
+    for selector in node.selectors:
+        on = variant[[selector.selector_id in set(ids) for ids in variant["selector_ids"]]]
+        if len(on):
+            mine = on
+            break
+    ts, te = (mine[c].to_numpy(dtype=np.float64) for c in ("tstart", "tend"))
+    order = np.lexsort((te, ts))
+    return ts[order], te[order]
 
 
 def _local(df: DataFrame):
@@ -339,6 +423,8 @@ def sweep(spark, time_type: T.DataType, chunk_rows: int, containers: int) -> lis
         origin += [(name, i) for i in range(len(built))]
         factors.update({f"{n}{k}": f for n, f in case.factors.items()})
         for j, config in enumerate(configs):
+            if config == "inner_points" and not case.inner_points:
+                continue
             for (cid, channel), series in make_data(name, config, containers).items():
                 data[(j * containers + cid, f"{channel}{k}")] = series
     result = compare(spark, data, exprs, time_type, chunk_rows, factors)

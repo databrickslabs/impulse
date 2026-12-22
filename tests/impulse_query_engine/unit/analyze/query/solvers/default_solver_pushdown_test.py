@@ -26,6 +26,8 @@ from impulse_query_engine.analyze.query.optimizer import (
     Classifier,
     DebouncePushdownRule,
     FilterPushdownRule,
+    IntervalAndPushdownRule,
+    IntervalOrPushdownRule,
     LinkContract,
     MapPushdownRule,
     MergeIntervalsPushdownRule,
@@ -37,6 +39,8 @@ from impulse_query_engine.analyze.query.optimizer import (
     QueryOptimizer,
     ConditionPushdownRule,
     ResamplePushdownRule,
+    SeriesArithmeticPushdownRule,
+    SeriesComparisonPushdownRule,
     Shape,
     WherePushdownRule,
 )
@@ -580,6 +584,10 @@ class TestTimeSeriesCacheVariants:
             MergeIntervalsPushdownRule,
             FilterPushdownRule,
             WherePushdownRule,
+            IntervalAndPushdownRule,
+            IntervalOrPushdownRule,
+            SeriesArithmeticPushdownRule,
+            SeriesComparisonPushdownRule,
         ]
 
 

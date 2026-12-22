@@ -14,7 +14,14 @@ from tests.conftest import spark
 sys.path.insert(0, os.path.dirname(__file__))
 import benchmark_report as br  # noqa: E402
 
-REFERENCES = {"limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped", "limits_gated"}
+REFERENCES = {
+    "limits_debounced",
+    "limits_resampled_10hz",
+    "limits_aliased_mapped",
+    "limits_gated",
+    "limits_combined",
+    "power_limits",
+}
 
 
 def test_references_are_pushdown_pairs_and_not_gated():

@@ -175,8 +175,8 @@ rule-based optimizer finds expression subtrees that Spark can compute natively, 
 
 [Pushdown Rules](pushdown_rules.md) lists the subtrees Spark computes today (`resample`,
 comparisons and arithmetic with a number, `debounce`, `merge_intervals` and `filter` of
-comparisons, and `where` on a comparison of the same or another channel), their limits and the
-planned rules. The subtree can sit anywhere in
+comparisons, `where` on a comparison of the same or another channel, `&` and `|` of comparisons,
+and arithmetic and comparisons of two series), their limits and the planned rules. The subtree can sit anywhere in
 an expression, inside a `CalculatedChannel`, an aggregation, or an event condition; only the
 pushed-down part runs in Spark.
 
@@ -202,8 +202,9 @@ no rows to what a selection ships to the pandas UDF, e.g. not for `rpm * 2` next
 When every selection of a `solve()` call (in a report: of a solve batch) is a pushed-down
 expression as a whole **and** Spark can produce its result, the result is computed entirely in
 Spark and no pandas UDF runs. Spark produces the results of comparisons (lists of intervals),
-also of resampled, mapped and gated (`where`) channels and also debounced, merged or filtered;
-this is the case for lightweight outlier detection and limit detection, e.g.
+also of resampled, mapped and gated (`where`) channels and of arithmetic of two series, `&` and
+`|` of them, and also debounced, merged or filtered; this is the case for lightweight outlier
+detection and limit detection, e.g.
 
 ```python
 rpm = q.channel(channel_name="eng_rpm")
@@ -215,6 +216,8 @@ q.select(
     ((rpm * 60 / 1000) > 300).alias("rpm_high_k"),
     (rpm > 5000).debounce(5e5).merge_intervals(2e6).alias("rpm_limit"),
     (rpm.where(speed > 1) > 4000).alias("rpm_high_moving"),
+    ((rpm > 4000) & (speed < 5)).alias("rpm_high_standstill"),
+    (rpm * speed > 2e5).alias("load_high"),
 ).solve(spark, solver=solver)
 ```
 
@@ -259,7 +262,7 @@ Auto-generated symbol-level docs:
   [`ConditionPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/condition.md)
   — comparisons with a number;
   [`WherePushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/sync.md) and
-  [`sync`](../api/impulse_query_engine/analyze/query/optimizer/sync.md) — `where` on the same
-  or another channel, synchronized in Spark.
+  [`sync`](../api/impulse_query_engine/analyze/query/optimizer/sync.md) — `where`, `&`, `|` and
+  operations of two series on the same or other channels, synchronized in Spark.
 - [`MapPushdownRule`](../api/impulse_query_engine/analyze/query/optimizer/rules/map.md): arithmetic
   with a number.
