@@ -31,6 +31,10 @@ inside a series.
 
 Column of the variants frame: what a channel feeds, one code per (group, node, role, leaf).
 
+#### MAX\_LEAVES
+
+The most leaves of a tree: its roles fit the role field of a feed code.
+
 #### feed\_code
 
 ```python
@@ -105,7 +109,8 @@ def nested_links(
 The sync node and the scalar maps above it, if *pushdown* joins its parent's tree.
 
 That is a sync node computed in the pass alone (a ``SYNC`` phase only), and scalar maps on
-its values that do not convert them.
+its values that do not convert them.  Its rule must not keep segments by ``holds`` nor ship
+its inputs: the pass does both only at a tree's root.
 
 #### build\_tree
 
@@ -116,7 +121,15 @@ def build_tree(base: Pushdown) -> tuple[Tree, tuple[Pushdown, ...]] | None
 The tree of the sync node *base* and its leaves by role, or ``None`` if the pass can't.
 
 Each operand is a leaf (`leaf_links`) or a nested sync node (`nested_links`);
-the leaves get their roles depth first, in operand order.
+the leaves get their roles depth first, in operand order, at most `MAX_LEAVES`.
+
+#### tree\_roles
+
+```python
+def tree_roles(tree: Tree | int) -> list[int]
+```
+
+The roles of *tree*'s leaves, in order.
 
 #### tree\_nodes
 
