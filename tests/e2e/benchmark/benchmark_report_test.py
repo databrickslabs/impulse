@@ -1,11 +1,14 @@
 # pylint: disable=missing-function-docstring
-"""The benchmark's pandas references: which run, and what pushdown scenarios compare with."""
+"""The benchmark's pandas references, plan invariants and scenario versions."""
 
 import os
 import sys
 from types import SimpleNamespace
 
 import pytest
+from pyspark.sql import SparkSession
+
+from tests.conftest import spark
 
 # The notebooks import the benchmark modules from their folder.
 sys.path.insert(0, os.path.dirname(__file__))
@@ -71,3 +74,43 @@ def test_pair_invariants():
     pair = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 2.0}
     assert br.broken_pair_invariants(pushdown, pair) == []
     assert br.broken_pair_invariants(pair, pushdown)
+
+
+def test_every_pushdown_scenario_has_a_scan_budget():
+    budget = {"solve.max.extra_full_scans", "solve.max.extra_narrow_scans"}
+    for compute, scenarios in br.PLAN_INVARIANTS.items():
+        assert set(scenarios) == set(br.PUSHDOWN_PAIRS), compute
+        for invariants in scenarios.values():
+            assert budget <= {i.key for i in invariants}
+
+
+def test_scenario_versions():
+    assert set(br.SCENARIO_VERSIONS) <= set(br.SCENARIOS)
+    assert all(isinstance(v, int) and v >= 1 for v in br.SCENARIO_VERSIONS.values())
+    # Scenarios without an entry are at version 0, as rows from before the column.
+    unlisted = set(br.SCENARIOS) - set(br.SCENARIO_VERSIONS)
+    assert all(br.scenario_version(s) == 0 for s in unlisted)
+    assert all(br.scenario_version(s) == v for s, v in br.SCENARIO_VERSIONS.items())
+
+
+def test_baselines_take_rows_of_the_current_scenario_version(spark: SparkSession, monkeypatch):
+    rows = spark.createDataFrame(
+        [
+            ("full", None),
+            ("full", 0),
+            ("full_pushdown", None),
+            ("full_pushdown", 1),
+            ("limits", 1),
+        ],
+        "scenario string, scenario_version int",
+    )
+
+    def kept():
+        selected = rows.where(br.of_current_scenario_version())
+        return [tuple(r) for r in selected.orderBy("scenario", "scenario_version").collect()]
+
+    # Rows from before the column are of version 0.
+    assert kept() == [("full", None), ("full", 0), ("full_pushdown", None)]
+    monkeypatch.setattr(br, "SCENARIO_VERSIONS", {"full_pushdown": 1, "limits": 2})
+    # A bump restarts only that scenario's baseline.
+    assert kept() == [("full", None), ("full", 0), ("full_pushdown", 1)]

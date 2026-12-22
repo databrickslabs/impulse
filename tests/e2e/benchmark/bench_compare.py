@@ -1,20 +1,20 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Benchmark: compare
-# MAGIC Compares each scenario with the median of its last 5 runs on `baseline_ref` in which it didn't
-# MAGIC regress (same benchmark version and compute, no config overrides). Returns markdown, stores the
-# MAGIC verdicts in `gate_passed` (the run) and `regressed` (each scenario), and sets the task value
-# MAGIC `regressions` for `gate`. A memory metric at most `MEMORY_NOISE_SHARE` or `MEMORY_NOISE_BYTES`
-# MAGIC above the baseline, whichever is larger, is noise, not a regression. Warns when gold
-# MAGIC tables differ from the baseline's, or `incremental_delta`'s from `full`'s. Gold tables of a
-# MAGIC pushdown scenario (`PUSHDOWN_PAIRS`, e.g. `full_pushdown`) that aren't bit-identical to
-# MAGIC those of its scenario without pushdown (`full`, `rows_hash`) are a regression of both; a pair
-# MAGIC whose other half failed or didn't run doesn't join a baseline either. A pandas reference
-# MAGIC that didn't run is replaced by its stored row; `WARNED` metrics only warn, and
-# MAGIC `PAIR_INVARIANTS` where not `PAIR_INVARIANTS_GATED`. Reports the plan
-# MAGIC facts of `PLAN_SCENARIOS` and checks the invariants of `PLAN_INVARIANTS`: broken or
-# MAGIC unverifiable ones are a regression where `PLAN_INVARIANTS_GATED`, else a warning, like plan
-# MAGIC facts that differ from the baseline's.
+# MAGIC Compares each scenario with the median of its last 5 runs on `baseline_ref` in which it
+# MAGIC didn't regress (same benchmark version, scenario version and compute, no config overrides).
+# MAGIC Returns markdown, stores the verdicts in `gate_passed` (the run) and `regressed` (each
+# MAGIC scenario), and sets the task value `regressions` for `gate`. A memory metric at most
+# MAGIC `MEMORY_NOISE_SHARE` or `MEMORY_NOISE_BYTES` above the baseline, whichever is larger, is
+# MAGIC noise, not a regression. Warns when gold tables differ from the baseline's, or
+# MAGIC `incremental_delta`'s from `full`'s. Gold tables of a pushdown scenario (`PUSHDOWN_PAIRS`,
+# MAGIC e.g. `full_pushdown`) that aren't bit-identical to those of its scenario without pushdown
+# MAGIC (`full`, `rows_hash`) are a regression of both; a pair whose other half failed or didn't
+# MAGIC run doesn't join a baseline either. A pandas reference that didn't run is replaced by its
+# MAGIC stored row; `WARNED` metrics only warn, and `PAIR_INVARIANTS` where not
+# MAGIC `PAIR_INVARIANTS_GATED`. Reports the plan facts of `PLAN_SCENARIOS` and checks the
+# MAGIC invariants of `PLAN_INVARIANTS`: broken or unverifiable ones are a regression where
+# MAGIC `PLAN_INVARIANTS_GATED`, else a warning, like plan facts that differ from the baseline's.
 
 # COMMAND ----------
 
@@ -162,7 +162,8 @@ for scenario in p.selected(COMPUTE_SCENARIOS[compute_kind()]):
         regress(scenario, f"{scenario} failed")
         continue
     if not base:
-        lines += ["No baseline yet: this run starts it.", ""]
+        version = f" of scenario version {run.scenario_version}" if run.scenario_version else ""
+        lines += [f"No baseline{version} yet: this run starts it.", ""]
     lines += [f"| Metric | This run | Baseline (n={len(base)}) | Δ |", "|---|---|---|---|"]
     for metric in METRICS:
         value = run[metric]
