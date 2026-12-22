@@ -68,6 +68,7 @@ from benchmark_report import (
     build_wide_report,
     references_to_run,
     scenario_config as scenario_settings,
+    scenario_version,
     signal_aliases,
     wide_signal_stats,
 )
@@ -192,6 +193,7 @@ def record(scenario, status, metrics=None, error=None, prints=None, plan=None, p
         "gated": scenario in GATED_SCENARIOS,
         "pushdown_pair": PUSHDOWN_PAIRS.get(scenario),
         "plan_broken": plan_broken,
+        "scenario_version": scenario_version(scenario),
     }
     df = spark.createDataFrame([row], RESULTS_SCHEMA)
     df.write.mode("append").option("mergeSchema", "true").saveAsTable(p.results)
