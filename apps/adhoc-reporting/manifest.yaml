@@ -4,7 +4,7 @@ description: Build and run Impulse reports on measurement data
 user_api_scopes:
   - sql
   - workspace.workspace
-  - model-serving
+  - ai-gateway
   - catalog.catalogs:read
   - catalog.schemas:read
   - catalog.tables:read

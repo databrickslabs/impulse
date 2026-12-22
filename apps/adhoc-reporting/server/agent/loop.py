@@ -7,11 +7,10 @@ import uuid
 from dataclasses import dataclass, field
 
 from databricks.sdk.errors import DatabricksError, NotFound
-from databricks.sdk.service.serving import EndpointStateReady
 from databricks.sdk.service.workspace import ImportFormat
 
 from server import datamodel, preferences, store
-from server.agent import prompt, tools
+from server.agent import models, prompt, tools
 from server.errors import ApiError
 from server.settings import report_root
 from server.user import User
@@ -23,15 +22,6 @@ MAX_TOOL_RESULT = 24000
 HISTORY_TURNS = 8
 HISTORY_TOOL_RESULT = 1500
 TURN_TTL = 3600
-MODEL_TTL = 600
-PREFERRED = (
-    "databricks-claude-sonnet-5-5",
-    "databricks-claude-sonnet-5",
-    "databricks-claude-sonnet-4-6",
-    "databricks-claude-sonnet-4-5",
-    "databricks-gpt-5-5",
-    "databricks-gpt-5",
-)
 LABELS = {
     "list_reports": "Listing reports",
     "create_report": "Creating report",
@@ -82,7 +72,6 @@ class Turn:
 
 _turns: dict[str, Turn] = {}
 _active: dict[tuple[str, str], str] = {}
-_models: dict[str, tuple[float, str]] = {}
 _lock = threading.Lock()
 
 
@@ -122,27 +111,19 @@ def clear_history(user: User, report: str | None) -> None:
 
 
 def default_model(user: User) -> str | None:
-    now = time.monotonic()
-    with _lock:
-        hit = _models.get(user.email)
-    if hit and now - hit[0] < MODEL_TTL:
-        return hit[1]
-    for name in PREFERRED:
-        try:
-            endpoint = user.client.serving_endpoints.get(name)
-        except DatabricksError:
-            continue
-        if endpoint.state and endpoint.state.ready == EndpointStateReady.READY:
-            with _lock:
-                _models[user.email] = (now, name)
-            return name
-    return None
+    try:
+        return next(iter(models.listed(user.client)), None)
+    except DatabricksError as e:
+        logger.warning("Listing chat models failed: %s", e)
+        return None
 
 
 def pick_model(user: User) -> str:
-    model = preferences.get(user).serving_endpoint or default_model(user)
+    saved = preferences.get(user).serving_endpoint
+    queryable = models.services(user.client)
+    model = saved if saved in queryable else next((name for name in models.DEFAULT if name in queryable), None)
     if not model:
-        raise ApiError(503, "no_model", "No chat model endpoint is available to you")
+        raise ApiError(503, "no_model", "No chat model is available to you")
     return model
 
 
@@ -181,11 +162,7 @@ def _run(turn: Turn, user: User, report: str | None, message: str) -> None:
         time_unit = datamodel.load().time_unit
         for _ in range(MAX_ROUNDS):
             system = {"role": "system", "content": prompt.system(_report_summary(user, ctx.report), time_unit)}
-            response = user.client.api_client.do(
-                "POST",
-                f"/serving-endpoints/{model}/invocations",
-                body={"messages": [system, *messages], "tools": schemas, "max_tokens": 4000},
-            )
+            response = models.chat(user.client, model, {"messages": [system, *messages], "tools": schemas, "max_tokens": 4000})
             reply = response["choices"][0]["message"]
             text = _text(reply.get("content"))
             calls = reply.get("tool_calls") or []

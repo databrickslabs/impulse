@@ -192,7 +192,7 @@ export type UserSettings = Choices & { default_warehouse_id: string; default_mod
 
 export type SettingsOptions = {
   warehouses: { id: string; name: string; state: string; size: string }[];
-  models: { name: string; ready: boolean }[];
+  models: { name: string; ready: boolean; preferred: boolean }[];
   warehouses_error: string | null;
   models_error: string | null;
 };

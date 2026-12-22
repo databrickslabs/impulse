@@ -72,7 +72,7 @@ Without Git and the CLI, create the app from GitHub in the workspace:
    app** on this page skips the next step.
 3. Under **Configure**, add the resource **SQL warehouse** with the permission **Can use** and keep
    its resource key `sql-warehouse`. Add the user authorization scopes `sql`, `workspace.workspace`,
-   `model-serving`, `catalog.catalogs:read`, `catalog.schemas:read` and `catalog.tables:read`.
+   `ai-gateway`, `catalog.catalogs:read`, `catalog.schemas:read` and `catalog.tables:read`.
 4. Click **Create app**. The app deploys as soon as its compute is running.
 5. Click **Share** and give the group `users` **Can use**.
 
@@ -110,3 +110,8 @@ app installed from the UI, open the menu next to **Deploy** on the app's page, c
 using a different source**, and deploy the new tag from Git with the source code path
 `apps/adhoc-reporting`. Reports are stored in each user's workspace folder and keep working; each
 report job uses the Impulse version pinned by the deployed app.
+
+For an app installed from the UI, also check the release notes for changed user authorization
+scopes and update them under **Edit** > **Configure**. For example, an upgrade to model services
+needs `ai-gateway` and no longer `model-serving`. The CLI deploy applies the scopes from
+`databricks.yml`.
