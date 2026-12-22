@@ -93,6 +93,15 @@ class TestPlanning:
         (node,) = plan.sync_layout.nodes
         assert node.selectors == tuple(s.selector_id for s in selectors)
 
+    def test_a_window_gate_on_one_channel_feeds_two_leaves(self):
+        # x.where((v > 0) & (v < 300)): each sample of v feeds both comparisons, as two leaves.
+        plan = _plan(X.where((V > 0) & (V < 300)))
+        (node,) = plan.sync_layout.nodes
+        assert node.selectors == (X.selector_id, V.selector_id, V.selector_id)
+        feeds = plan.sync_layout.feeds[V.selector_id]
+        assert [role for _, _, role, _ in feeds] == [1, 2]
+        assert len({leaf for *_, leaf in feeds}) == 2
+
     def test_maps_between_nested_nodes_are_steps_of_the_tree(self):
         expr = ((X + V) / 2) * Y
         pushdown, _ = _plan(expr).variant_of(expr)

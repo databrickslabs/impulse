@@ -104,6 +104,10 @@ CASES: dict[str, Case] = {
     ),
     "alias": Case(_where_alias, factors={"a": 2.5, "b": 0.1, "c": 1.7}),
     "and": Case(lambda s: [(s("a") > 4) & (s("b") > 3)]),
+    # A window gate on one channel: each sample feeds both comparisons, as two leaves.
+    "and_same_channel": Case(
+        lambda s: [(s("b") > 2) & (s("b") < 7), (s("b") >= 3) & (s("b") <= 3)]
+    ),
     "and3": Case(lambda s: [((s("a") > 4) & (s("b") > 3)) & (s("c") > 2)], inner_points=False),
     "or": Case(lambda s: [(s("a") > 4) | (s("b") > 3)]),
     # Long intervals of one operand around short ones of the other.
@@ -122,6 +126,14 @@ CASES: dict[str, Case] = {
     "above_arith": Case(lambda s: [(s("a") + s("b")) > 8, (s("a") + s("b")) * 0.5]),
     "where_and": Case(
         lambda s: [s("a").where((s("b") > 3) & (s("c") > 5))],
+        inner_points=False,
+        inner_nan_ends=False,
+    ),
+    "where_and_same_channel": Case(
+        lambda s: [
+            s("a").where((s("b") > 2) & (s("b") < 8)),
+            s("b").where((s("b") > 1) & (s("b") < 9)),
+        ],
         inner_points=False,
         inner_nan_ends=False,
     ),

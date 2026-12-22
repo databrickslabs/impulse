@@ -17,7 +17,17 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.sync_parity import 
 
 #: Every data configuration for the basic shapes (two inputs), two for the compositions.
 _ALL = ("double", "long", "nslong", "missing", "inner_points")
-_BASIC = ("where", "where_same_channel", "alias", "and", "or", "add", "sub_div", "compare")
+_BASIC = (
+    "where",
+    "where_same_channel",
+    "alias",
+    "and",
+    "and_same_channel",
+    "or",
+    "add",
+    "sub_div",
+    "compare",
+)
 _RUNS = [
     *[(case, config) for case in _BASIC for config in _ALL],
     *[(case, config) for case in CASES if case not in _BASIC for config in ("double", "nslong")],
