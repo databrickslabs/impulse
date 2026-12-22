@@ -14,7 +14,7 @@ from tests.conftest import spark
 sys.path.insert(0, os.path.dirname(__file__))
 import benchmark_report as br  # noqa: E402
 
-REFERENCES = {"limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped"}
+REFERENCES = {"limits_debounced", "limits_resampled_10hz", "limits_aliased_mapped", "limits_gated"}
 
 
 def test_references_are_pushdown_pairs_and_not_gated():
@@ -110,6 +110,7 @@ def test_baselines_take_rows_of_the_current_scenario_version(spark: SparkSession
         return [tuple(r) for r in selected.orderBy("scenario", "scenario_version").collect()]
 
     # Rows from before the column are of version 0.
+    monkeypatch.setattr(br, "SCENARIO_VERSIONS", {})
     assert kept() == [("full", None), ("full", 0), ("full_pushdown", None)]
     monkeypatch.setattr(br, "SCENARIO_VERSIONS", {"full_pushdown": 1, "limits": 2})
     # A bump restarts only that scenario's baseline.

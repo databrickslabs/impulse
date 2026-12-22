@@ -199,6 +199,31 @@ class Pushdown:
         """What the pushdown declares as a link (:meth:`PushdownRule.contract`)."""
         return self.rule.contract(self)
 
+    @cached_property
+    def sync_base(self) -> Pushdown | None:
+        """The sync node its links build on, or ``None``: the first link, down single sources,
+        whose rule synchronizes several inputs (:attr:`PushdownRule.sync`)."""
+        link = self
+        while not link.rule.sync:
+            if len(link.sources) != 1:
+                return None
+            link = link.sources[0]
+        return link
+
+    @cached_property
+    def links(self) -> tuple[Pushdown, ...] | None:
+        """:attr:`chain`, or the sync node (:attr:`sync_base`) and the links above it."""
+        chain = self.chain
+        if chain is not None:
+            return chain
+        base = self.sync_base
+        if base is None:
+            return None
+        links = [self]
+        while links[-1] is not base:
+            links.append(links[-1].sources[0])
+        return tuple(reversed(links))
+
     @property
     def finishes(self) -> bool:
         """Whether the pushdown's rows need the finishing pass: a link has a ``CONTAINER`` phase."""
@@ -207,12 +232,12 @@ class Pushdown:
 
     @cached_property
     def pass_chain(self) -> tuple[Pushdown, ...] | None:
-        """The links of :attr:`chain` the pipeline pass computes, or ``None`` unless a chain.
+        """The links of :attr:`links` a pass computes, or ``None`` unless a chain or sync chain.
 
         Up to the first link with a ``CONTAINER`` phase, the :attr:`pass_head`; all links
         when none has one.  The links above it (:attr:`tail`) compute on its finished rows.
         """
-        chain = self.chain
+        chain = self.links
         if chain is None:
             return None
         for i, link in enumerate(chain):
@@ -229,17 +254,25 @@ class Pushdown:
     @property
     def tail(self) -> tuple[Pushdown, ...]:
         """The links above the :attr:`pass_head`, computed in the finishing pass."""
-        chain, links = self.chain, self.pass_chain
+        chain, links = self.links, self.pass_chain
         return () if chain is None else chain[len(links) :]
 
     @cached_property
     def on_converted_values(self) -> bool:
-        """Whether it computes on converted values: its contract says so, its selector is aliased."""
-        return self.contract.converted and bool(self.selector.uses_alias)
+        """Whether it computes on converted values: its contract says so, its selector is aliased.
+
+        A sync node never does: its inputs carry converted values.
+        """
+        return not self.rule.sync and self.contract.converted and bool(self.selector.uses_alias)
 
     @cached_property
     def values_converted(self) -> bool:
-        """Whether its rows carry unit-converted values: it or a link below it converts."""
+        """Whether its rows carry unit-converted values: it or a link below it converts.
+
+        A sync node's always do: the sync pass converts the values of aliased inputs.
+        """
+        if self.rule.sync:
+            return True
         return self.on_converted_values or any(s.values_converted for s in self.sources)
 
     @cached_property
@@ -251,7 +284,7 @@ class Pushdown:
     def row_source(self) -> Pushdown | None:
         """The link whose rows it ships, the topmost one not keeping the row count; ``None``
         when every link keeps it: as many rows as the raw channel."""
-        for link in reversed(self.chain or (self,)):
+        for link in reversed(self.links or (self,)):
             if not link.contract.keeps_row_count:
                 return link
         return None
@@ -260,14 +293,19 @@ class Pushdown:
     def variant_key(self) -> tuple:
         """Identity of the derived series, independent of the input channel.
 
-        A link that converts its values is a series of its own: its key says so.
+        A link that converts its values is a series of its own: its key says so.  A sync
+        node's key holds its inputs' selector ids: its rows depend on several channels.
         """
         key = (self.rule.name, self.params)
         if self.on_converted_values:
             key = (*key, "converted")
         if not self.sources:
             return key
-        return (*key, tuple(source.variant_key for source in self.sources))
+        key = (*key, tuple(source.variant_key for source in self.sources))
+        if self.rule.sync:
+            # Its rows depend on every input's channel, not only the one they ship on.
+            key = (*key, tuple(source.selector.selector_id for source in self.sources))
+        return key
 
     @property
     def template(self) -> tuple:
@@ -405,6 +443,8 @@ class PushdownRule(abc.ABC):
     #: Unique rule name, part of every :attr:`Pushdown.variant_key`; lowercase
     #: letters, digits and single underscores (see :func:`check_name`).
     name: ClassVar[str]
+    #: Whether its pushdowns synchronize several inputs, computed by the sync pass (:mod:`.sync`).
+    sync: ClassVar[bool] = False
 
     @abc.abstractmethod
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:

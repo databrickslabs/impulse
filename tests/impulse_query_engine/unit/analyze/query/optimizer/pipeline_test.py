@@ -36,6 +36,7 @@ from impulse_query_engine.analyze.query.optimizer import (
 )
 from impulse_query_engine.model.series.sample_series import SampleSeries
 from tests.conftest import spark
+from tests.impulse_query_engine.unit.analyze.query.optimizer.sync_parity import ship
 from tests.impulse_query_engine.unit.analyze.query.optimizer.pipeline_helpers import (
     CONFIG,
     DiffRule,
@@ -347,10 +348,15 @@ def _normalized_plan(df) -> str:
     for pattern, repl in (
         (r"#\d+L?", "#"),
         (r"\b(\w+?)_\d+#", r"\1#"),
+        # Spark prints a short IN list as such and a long one as INSET.
+        (r"IN \(([-\d,]+)\)", r"INSET \1"),
         (r"INSET [-\w., ]+", "INSET"),
         (r"\[(?:null|true|false|-?[\d.E]+)(?:,(?:null|true|false|-?[\d.E]+))*\]", "[]"),
     ):
         text = re.sub(pattern, repl, text)
+    # Literal lists of lists, at any depth, e.g. the feeds and variant ids of the sync trees.
+    while (masked := re.sub(r"\[\[\](?:,\[\])*\]", "[]", text)) != text:
+        text = masked
     return text
 
 
@@ -363,11 +369,38 @@ _SHAPES = {
     "mapped_resampled": lambda x: x.resample(2) * 1.8 + 32,
     "maps": None,
     "debounced": None,
+    "gated": None,
+    "gated_mixed": None,
 }
+#: Sync shapes: limits of each channel gated by one channel ``g``, in one group; ``gated_mixed``
+#: with gates of other thresholds, same-channel gates of maps, a debounce above and absorbed
+#: limits of ``g``.
+_SYNC_SHAPES = {"gated", "gated_mixed"}
+
+
+def _gated(spark, channels: int, shape: str):
+    """The finished rows of the gated limits of *shape* on *channels* channels."""
+    g = TimeSeriesSelector(TagSelector("channel_name") == "g")
+    exprs = []
+    for ch in range(channels):
+        x = TimeSeriesSelector(TagSelector("channel_name") == f"x{ch}")
+        if shape == "gated":
+            exprs += [x.where(g > 1.0) > 1.0 + ch, x.where(g > 1.0) <= -1.0 - ch]
+        else:
+            exprs += [
+                (x.where(g > 0.5 + ch) > 1.0 + ch).debounce(0.5 + ch),
+                (x * 2).where(x > ch) <= -1.0 - ch,
+                g > 5.0 + ch,
+            ]
+    samples = ([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], [0.0, 1.0, 2.0])
+    data = {(1, name): samples for name in ["g", *[f"x{ch}" for ch in range(channels)]]}
+    return ship(spark, data, exprs, T.DoubleType(), chunk_rows=5).finished
 
 
 def _limits(spark, channels: int, shape: str):
     """The shipped rows of a high and a low limit per channel, on a series of *shape*."""
+    if shape in _SYNC_SHAPES:
+        return _gated(spark, channels, shape)
     classify = Classifier(default_rules())
     pushdowns, series = {}, {}
     for ch in range(channels):
@@ -405,8 +438,14 @@ def test_expressions_do_not_grow_with_the_channels(spark, shape):
 _JIT_LIMIT = 8000
 
 
-@pytest.mark.parametrize("channels", [2, 24])
-@pytest.mark.parametrize("shape", list(_SHAPES))
+@pytest.mark.parametrize(
+    "shape, channels",
+    [
+        *[(shape, channels) for shape in _SHAPES for channels in (2, 24)],
+        # The feeds of 200 gated selectors: a literal map.
+        ("gated", 200),
+    ],
+)
 def test_generated_methods_stay_below_the_jit_limit(spark, shape, channels):
     # Every stage of the pass compiles to methods the JVM JIT-compiles, for any number of
     # channels.  Sizes are read from the plan without adaptive execution, whose plan only

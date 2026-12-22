@@ -44,6 +44,15 @@ def spark(tmp_path_factory, worker_id) -> SparkSession:
         .config("spark.ui.enabled", "false")
         # One session serves all of a worker's tests; the 1 GB default runs out.
         .config("spark.driver.memory", "2g")
+        # The status store keeps the plan and task metrics of every retained execution, also
+        # without the UI: with large plans (the sync pass), a session's hundreds of tests fill
+        # the heap. No test reads it.
+        .config("spark.sql.ui.retainedExecutions", 20)
+        .config("spark.ui.retainedJobs", 50)
+        .config("spark.ui.retainedStages", 50)
+        # With one core and 2 GB, memory pages default to 64 MB, and every broadcast hash table
+        # on several keys takes at least one page: a few dozen tiny broadcasts fill the heap.
+        .config("spark.buffer.pageSize", "2m")
     )
     # configure_spark_with_delta_pip resolves the Delta jars via ivy at JVM launch. Under
     # xdist, workers sharing the default ~/.ivy2 race on a cold cache and some fail with

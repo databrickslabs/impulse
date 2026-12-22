@@ -45,7 +45,8 @@
                         "references/api/impulse_query_engine/analyze/query/optimizer/rules/condition",
                         "references/api/impulse_query_engine/analyze/query/optimizer/rules/intervals",
                         "references/api/impulse_query_engine/analyze/query/optimizer/rules/map",
-                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/resample"
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/resample",
+                        "references/api/impulse_query_engine/analyze/query/optimizer/rules/sync"
                       ],
                       "label": "impulse_query_engine.analyze.query.optimizer.rules",
                       "type": "category"
@@ -56,7 +57,9 @@
                     "references/api/impulse_query_engine/analyze/query/optimizer/pipeline",
                     "references/api/impulse_query_engine/analyze/query/optimizer/plan",
                     "references/api/impulse_query_engine/analyze/query/optimizer/pushdown",
-                    "references/api/impulse_query_engine/analyze/query/optimizer/query_optimizer"
+                    "references/api/impulse_query_engine/analyze/query/optimizer/query_optimizer",
+                    "references/api/impulse_query_engine/analyze/query/optimizer/sync",
+                    "references/api/impulse_query_engine/analyze/query/optimizer/sync_pass"
                   ],
                   "label": "impulse_query_engine.analyze.query.optimizer",
                   "type": "category"

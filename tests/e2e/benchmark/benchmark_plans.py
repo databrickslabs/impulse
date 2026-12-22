@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 
 #: Column of the pushdown pipeline's chunk id: its hash shuffles partition by it.
 CHUNK_KEY = "_pd_chunk"
+#: Keys of the sync pass's one shuffle of a group's samples: container, group and chunk.
+SYNC_KEYS = ("container_id", "_ps_group", "_ps_chunk")
 #: The channel data's value column: scans reading it are full scans.
 VALUE_COLUMN = "value"
 #: The container column: a shuffle by it alone is the container repartition.
@@ -77,6 +79,7 @@ COUNT_FACTS = [
     *_COUNTED,
     "chunk_shuffles",
     "chunk_reuses",
+    "sync_shuffles",
     "pushdown_passes",
 ]
 #: Statistics of the facts per subset of queries; operator counts (`op.*`) get `max` and `sum`.
@@ -493,6 +496,7 @@ _STRUCTURAL_TAGS = {
     "BROADCAST_QUERY_STAGE_EXEC",
     "REUSED_EXCHANGE_EXEC",
     "SUBQUERY_EXEC",
+    "REUSED_SUBQUERY_EXEC",
     "COLLECT_LIMIT_EXEC",
     "WHOLE_STAGE_CODEGEN_EXEC",
     "UNKNOWN.ColumnarToRow",
@@ -592,11 +596,12 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
     """Counts of one query's operators: `COUNT_FACTS`, the channel scans by width and `op.*`,
     plus its `measures`.
 
-    `pushdown_passes` counts the pushdown pipeline's shuffles of the samples. Each pass may read
-    the channel data once in full and once narrowly (its chunk bounds): `extra_full_scans` and
-    `extra_narrow_scans` are the scans beyond that. They, `channel_full_scans` (reading
-    `VALUE_COLUMN`) and `channel_narrow_scans` are only present when every channel scan's columns
-    are known.
+    `pushdown_passes` counts the pushdown pipeline's shuffles of the samples: by chunk in the
+    ordered pass (`chunk_shuffles`), by group and chunk in the sync pass (`sync_shuffles`). Each
+    pass may read the channel data once in full and once narrowly (its chunk bounds):
+    `extra_full_scans` and `extra_narrow_scans` are the scans beyond that. They,
+    `channel_full_scans` (reading `VALUE_COLUMN`) and `channel_narrow_scans` are only present when
+    every channel scan's columns are known.
     """
     result = dict.fromkeys(COUNT_FACTS, 0.0)
     scans = [o for o in plan.operators if o.name == SCAN and _same_table(o.table, channel_table)]
@@ -610,7 +615,8 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
         result[fact] = float(names.get(name, 0))
     for fact, name in (("chunk_shuffles", SHUFFLE), ("chunk_reuses", REUSED)):
         result[fact] = float(sum(o.name == name and CHUNK_KEY in o.detail for o in plan.operators))
-    passes = result["pushdown_passes"] = result["chunk_shuffles"]
+    result["sync_shuffles"] = float(sum(_sync_shuffle(o) for o in plan.operators))
+    passes = result["pushdown_passes"] = result["chunk_shuffles"] + result["sync_shuffles"]
     if "channel_full_scans" in result:
         result["extra_full_scans"] = result["channel_full_scans"] - passes
         result["extra_narrow_scans"] = result["channel_narrow_scans"] - passes
@@ -618,6 +624,11 @@ def facts(plan: QueryPlan, channel_table: str) -> dict[str, float]:
         result[f"op.{name}"] = float(count)
     result.update(measures(plan, channel_table))
     return result
+
+
+def _sync_shuffle(operator: Operator) -> bool:
+    """Whether *operator* is the sync pass's shuffle of samples (`SYNC_KEYS`)."""
+    return operator.name == SHUFFLE and tuple(operator.keys or ()) == SYNC_KEYS
 
 
 def _total(values) -> float | None:
@@ -640,6 +651,7 @@ def measures(plan: QueryPlan, channel_table: str) -> dict[str, float]:
             o.rows for o in ops if o.name == SCAN and _same_table(o.table, channel_table)
         ),
         "chunk_shuffle_rows": _total(o.rows for o in shuffles if CHUNK_KEY in (o.keys or ())),
+        "sync_shuffle_rows": _total(o.rows for o in shuffles if _sync_shuffle(o)),
         "container_shuffle_rows": _total(
             o.rows for o in shuffles if tuple(o.keys or ()) == (CONTAINER_KEY,)
         ),

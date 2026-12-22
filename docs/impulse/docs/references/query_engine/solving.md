@@ -76,43 +76,35 @@ aliased channels, their source and target units.
 
 Pushed-down subtrees are computed **in Spark, before any pandas code runs**, and only the rest of
 each expression is left for the pandas UDF. The optimizer is rule-based: each rule computes one
-kind of subtree on the rows of one channel, e.g. `resample(...)` or comparisons such as
-`veh_spd > 0` (see [Available rules](#available-rules)). All rules share the same reads of the
-channel data (see [Spark pushdown](query_solvers.md#spark-pushdown-opt-in)).
+kind of subtree, e.g. `resample(...)`, comparisons such as `veh_spd > 0`, or a `where` that
+synchronizes two channels (see [Available rules](#available-rules)). All rules share the same
+reads of the channel data (see [Spark pushdown](query_solvers.md#spark-pushdown-opt-in)).
 
-The example expression forms this tree (`event` is used twice, so it appears twice). It shows
-how the optimizer cuts out subtrees once a `where` rule is available, a planned rule:
+The example expression forms this tree (`event` is used twice, so it appears twice):
 
 ```
 histogram2d(rpm_bins, speed_bins)          pandas UDF
-├── where                                  pandas UDF
-│   ├── eng_rpm                            raw rows
-│   └── veh_spd > 0                        ① Spark: condition → Intervals
-└── veh_spd.where(veh_spd > 0)             ② Spark: filter → SampleSeries
+├── eng_rpm.where(veh_spd > 0)             ① Spark: where → SampleSeries
+└── veh_spd.where(veh_spd > 0)             ② Spark: where → SampleSeries
 ```
 
 The optimizer cuts out a subtree when
 
-1. **a rule matches it.** It takes the largest matching subtree: ② as a whole, not just the event
-   inside it.
-2. **it reads a single channel.** `eng_rpm.where(veh_spd > 0)` and `histogram2d` combine two
-   channels and stay in pandas.
-3. **every use of its channel is cut out.** All three uses of `veh_spd` lie in ① or ②, so its raw
-   rows are no longer needed. `eng_rpm` is read by pandas directly, so its raw rows are shipped as
-   before.
+1. **a rule matches it.** It takes the largest matching subtree: ① and ② as a whole, not just the
+   event inside them. `histogram2d` has no rule and stays in pandas.
+2. **every use of its channels is cut out.** All uses of `eng_rpm` and `veh_spd` lie in ① or ②,
+   so their raw rows are no longer needed.
 
-The results of cut-out subtrees are **derived rows** that replace the raw rows of their channel.
-Here, instead of the full `veh_spd` channel, the UDF receives the event intervals ① (usually a few
-rows) and the samples with `veh_spd > 0` ②. A channel can ship several derived results like this.
-
-With the rules available today, nothing in the example is pushed down: ② has no rule, so it
-reads `veh_spd` raw, and that keeps ① in pandas too (condition 3).
+The results of cut-out subtrees are **derived rows** that replace the raw rows of their channels.
+Here, instead of the full `eng_rpm` and `veh_spd` channels, the UDF receives their samples while
+the vehicle moves, ① and ②. A channel can ship several derived results like this.
 
 ### Available rules
 
 Today Spark computes `resample(...)`, comparisons with a number such as `veh_spd > 0`,
-arithmetic with a number such as `veh_spd * 3.6`, and `debounce`, `merge_intervals` and `filter`
-of comparisons such as `(veh_spd > 0).debounce(1e6)`; until a rule covers a subtree, it is evaluated in
+arithmetic with a number such as `veh_spd * 3.6`, `debounce`, `merge_intervals` and `filter`
+of comparisons such as `(veh_spd > 0).debounce(1e6)`, and `where` on a comparison of the same or
+another channel such as `eng_rpm.where(veh_spd > 0)`; until a rule covers a subtree, it is evaluated in
 stage 5 as before. A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
 e.g. not `veh_spd * 3.6` next to `veh_spd > 0`. [Pushdown Rules](pushdown_rules.md)
 describes each rule, its limits and the planned rules.
@@ -124,9 +116,8 @@ describes each rule, its limits and the planned rules.
 - A `TimeSeriesCache` serves the container's channels, its container tags and metrics, and the
   results of pushed-down subtrees.
 - Each expression is **evaluated bottom-up, except for its pushed-down subtrees**: those arrive as
-  finished results from stage 4. In the example, with the planned `where` rule, the UDF clips the raw `eng_rpm` rows to the
-  precomputed event intervals ① and computes the 2D histogram against the precomputed `veh_spd`
-  samples ②. Every other leaf loads its channel from the cache as a `SampleSeries` (or
+  finished results from stage 4. In the example, the UDF computes the 2D histogram of the
+  precomputed samples ① and ②. Every other leaf loads its channel from the cache as a `SampleSeries` (or
   `PointsInTimeSeries` for POI channels), multiplied by the conversion factor for aliased
   selectors, and each operation then works on its children's results.
 - Each result is encoded for the output. `solve()` serializes it into its column: `SampleSeries`

@@ -1993,6 +1993,12 @@
                       },
                       {
                         "value": "limits_aliased_mapped_pushdown"
+                      },
+                      {
+                        "value": "limits_gated"
+                      },
+                      {
+                        "value": "limits_gated_pushdown"
                       }
                     ]
                   }
@@ -2118,6 +2124,14 @@
                       {
                         "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
+                      },
+                      {
+                        "value": "limits_gated",
+                        "color": "#665191"
+                      },
+                      {
+                        "value": "limits_gated_pushdown",
+                        "color": "#A05195"
                       }
                     ]
                   },
@@ -2248,6 +2262,14 @@
                       {
                         "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
+                      },
+                      {
+                        "value": "limits_gated",
+                        "color": "#665191"
+                      },
+                      {
+                        "value": "limits_gated_pushdown",
+                        "color": "#A05195"
                       }
                     ]
                   },
@@ -2378,6 +2400,14 @@
                       {
                         "value": "limits_aliased_mapped_pushdown",
                         "color": "#2F4B7C"
+                      },
+                      {
+                        "value": "limits_gated",
+                        "color": "#665191"
+                      },
+                      {
+                        "value": "limits_gated_pushdown",
+                        "color": "#A05195"
                       }
                     ]
                   },

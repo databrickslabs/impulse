@@ -19,7 +19,10 @@ from .rules import (
     MapPushdownRule,
     MergeIntervalsPushdownRule,
     ResamplePushdownRule,
+    WherePushdownRule,
 )
+from .sync import build_tree
+from .sync import computes as sync_computes
 from .traversal import Classifier, discover
 
 
@@ -32,6 +35,7 @@ def default_rules() -> tuple[PushdownRule, ...]:
         DebouncePushdownRule(),
         MergeIntervalsPushdownRule(),
         FilterPushdownRule(),
+        WherePushdownRule(),
     )
 
 
@@ -43,11 +47,13 @@ class QueryOptimizer:
     candidates; a node that is not supported leaves its operands as candidates.
 
     All selections of a solve share the raw data of their physical channels, so
-    a subtree is pushed down only when **every** occurrence of its input selector,
+    a subtree is pushed down only when **every** occurrence of its input selectors,
     across all selections, sits inside a pushed-down subtree.  Then the raw rows
-    of that selector are no longer needed and are replaced by the derived rows.
+    of those selectors are no longer needed and are replaced by the derived rows.
     Selectors used anywhere else keep their raw data, and their subtrees are
-    evaluated in pandas as before.
+    evaluated in pandas as before.  A subtree on several selectors that is not pushed
+    (e.g. ``eng_spd.where(veh_spd > 0)`` next to ``eng_spd.max()``) leaves its operands
+    as candidates (here ``veh_spd > 0``).
 
     A pushdown that keeps the row count of its source (e.g. ``rpm * 2``,
     ``rpm.resample(1e6) * 2``) is pushed only where it adds no rows to what its selector
@@ -162,8 +168,55 @@ def _candidates(
     """The accepted candidates pushed at every use of their selectors, and the selector counts.
 
     Pushdowns in *refused* (by selector id and variant key) are not accepted, so the walk
-    descends to their operands.
+    descends to their operands.  So does it below a candidate on several selectors (a sync
+    chain) that is not pushed at every use: its operands may still be.  Only the ones not
+    pushed at the first count are refused at a time, since dropping them may change the
+    counts of the others.
     """
+    refused = set(refused)
+    while True:
+        candidates, total = _discovered(selections, classify, context, refused)
+        first = _not_pushed_at_every_use(candidates, total)
+        if first - refused:
+            refused |= first
+            continue
+        kept = _pushed_at_every_use(candidates, total)
+        dropped = _keys(p for _, p in candidates if _several_selectors(p)) - _keys(
+            p for _, p in kept
+        )
+        if dropped <= refused:
+            return kept, total
+        refused |= dropped
+
+
+def _keys(pushdowns: Iterable[Pushdown]) -> set[tuple[int, tuple]]:
+    return {(p.selector.selector_id, p.variant_key) for p in pushdowns}
+
+
+def _several_selectors(pushdown: Pushdown) -> bool:
+    return len({s.selector_id for s in pushdown.consumed}) > 1
+
+
+def _not_pushed_at_every_use(
+    candidates: list[tuple[TimeSeriesExpression, Pushdown]], total: Counter[int]
+) -> set[tuple[int, tuple]]:
+    """The keys of the candidates on several selectors of which one has a use outside them."""
+    consumed = Counter(s.selector_id for _, p in candidates for s in p.consumed)
+    return _keys(
+        p
+        for _, p in candidates
+        if _several_selectors(p)
+        and any(consumed[s.selector_id] < total[s.selector_id] for s in p.consumed)
+    )
+
+
+def _discovered(
+    selections: list[TimeSeriesExpression],
+    classify: Classifier,
+    context: PushdownContext,
+    refused: set[tuple[int, tuple]],
+) -> tuple[list[tuple[TimeSeriesExpression, Pushdown]], Counter[int]]:
+    """The accepted candidates of *selections*, not in *refused*, and the selector counts."""
 
     def accept(node: TimeSeriesExpression, pushdown: Pushdown) -> bool:
         key = (pushdown.selector.selector_id, pushdown.variant_key)
@@ -181,9 +234,13 @@ def _candidates(
         # of the tree; its candidates can't be trusted to cover all occurrences.
         if walked == expected:
             candidates.extend(found)
+    return candidates, total
 
-    # Candidates read a single selector, so the operands of a dropped candidate
-    # read one whose raw rows are shipped anyway and need not be reconsidered.
+
+def _pushed_at_every_use(
+    candidates: list[tuple[TimeSeriesExpression, Pushdown]], total: Counter[int]
+) -> list[tuple[TimeSeriesExpression, Pushdown]]:
+    """The *candidates* whose selectors are pushed at every use (*total*), until none drops."""
     while True:
         consumed = Counter(s.selector_id for _, p in candidates for s in p.consumed)
         fully_pushed = {sid for sid, count in consumed.items() if count == total[sid]}
@@ -193,7 +250,7 @@ def _candidates(
             if all(s.selector_id in fully_pushed for s in pushdown.consumed)
         ]
         if len(kept) == len(candidates):
-            return kept, total
+            return kept
         candidates = kept
 
 
@@ -236,15 +293,14 @@ def _duplicates(candidates: list[tuple[TimeSeriesExpression, Pushdown]]) -> set[
 def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownContext) -> bool:
     """Whether the pipeline can compute *pushdown* for *node* on the channel data.
 
-    The pipeline computes chains on one channel (:attr:`Pushdown.chain`).  The links'
-    contracts decide (:func:`~.pipeline.computes`): each link reads what the one below
-    it emits, the links below a chunk-by-chunk phase keep the series order, and the
-    pipeline runs the links' phases in this order.
+    The pipeline computes chains on one channel (:attr:`Pushdown.chain`) and sync chains
+    (:func:`_accepted_sync`).  The links' contracts decide (:func:`~.pipeline.computes`):
+    each link reads what the one below it emits, the links below a chunk-by-chunk phase
+    keep the series order, and the pipeline runs the links' phases in this order.
     """
     chain = pushdown.chain
     if chain is None:
-        # Several sources need their channels synchronized, which no pass does yet.
-        return False
+        return _accepted_sync(node, pushdown, context)
     # One channel: every consumed selector and every link's selector is the pushdown's.
     selectors = [*pushdown.consumed, *(link.selector for link in chain)]
     if any(s.selector_id != pushdown.selector.selector_id for s in selectors):
@@ -252,6 +308,23 @@ def _accepted(node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownC
     if not computes(chain):
         return False
     return all(link.rule.supports(link, context) for link in chain) and _has_result_type(
+        node, pushdown
+    )
+
+
+def _accepted_sync(
+    node: TimeSeriesExpression, pushdown: Pushdown, context: PushdownContext
+) -> bool:
+    """Whether the sync pass and the finishing pass compute the sync chain *pushdown*.
+
+    Its tree (:func:`~.sync.build_tree`) and the links above it (:func:`~.sync.computes`),
+    and every link, its leaves' included, supports the channel data.
+    """
+    if not sync_computes(pushdown):
+        return False
+    _, roles = build_tree(pushdown.links[0])
+    links = [*pushdown.links, *(link for role in roles for link in role.chain)]
+    return all(link.rule.supports(link, context) for link in links) and _has_result_type(
         node, pushdown
     )
 
