@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.9.2">
 <title data-rh="true">How a Query Is Solved | Impulse</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" name="twitter:image" content="https://databrickslabs.github.io/impulse/img/impulse_icon.svg"><meta data-rh="true" property="og:url" content="https://databrickslabs.github.io/impulse/docs/references/query_engine/solving"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="How a Query Is Solved | Impulse"><meta data-rh="true" name="description" content="One solve() call evaluates every selected expression for every matching container. The"><meta data-rh="true" property="og:description" content="One solve() call evaluates every selected expression for every matching container. The"><link data-rh="true" rel="icon" href="/impulse/img/impulse_icon.svg"><link data-rh="true" rel="canonical" href="https://databrickslabs.github.io/impulse/docs/references/query_engine/solving"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/query_engine/solving" hreflang="en"><link data-rh="true" rel="alternate" href="https://databrickslabs.github.io/impulse/docs/references/query_engine/solving" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Reference","item":"https://databrickslabs.github.io/impulse/docs/references/"},{"@type":"ListItem","position":2,"name":"Query Engine","item":"https://databrickslabs.github.io/impulse/docs/references/query_engine/"},{"@type":"ListItem","position":3,"name":"How a Query Is Solved","item":"https://databrickslabs.github.io/impulse/docs/references/query_engine/solving"}]}</script><link rel="stylesheet" href="/impulse/assets/css/styles.260698c9.css">
-<script src="/impulse/assets/js/runtime~main.430e9860.js" defer="defer"></script>
-<script src="/impulse/assets/js/main.581ecae6.js" defer="defer"></script>
+<script src="/impulse/assets/js/runtime~main.a2b22a2c.js" defer="defer"></script>
+<script src="/impulse/assets/js/main.4e683267.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <svg style="display: none;"><defs>
@@ -67,31 +67,26 @@ stage 4.</li>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="4-compute-subtrees-natively-spark-pushdown-opt-in">4. Compute subtrees natively (Spark pushdown, opt-in)<a href="#4-compute-subtrees-natively-spark-pushdown-opt-in" class="hash-link" aria-label="Direct link to 4. Compute subtrees natively (Spark pushdown, opt-in)" title="Direct link to 4. Compute subtrees natively (Spark pushdown, opt-in)" translate="no">​</a></h2>
 <p>Pushed-down subtrees are computed <strong>in Spark, before any pandas code runs</strong>, and only the rest of
 each expression is left for the pandas UDF. The optimizer is rule-based: each rule computes one
-kind of subtree on the rows of one channel, e.g. <code>resample(...)</code> or comparisons such as
-<code>veh_spd &gt; 0</code> (see <a href="#available-rules" class="">Available rules</a>). All rules share the same reads of the
-channel data (see <a class="" href="/impulse/docs/references/query_engine/query_solvers#spark-pushdown-opt-in">Spark pushdown</a>).</p>
-<p>The example expression forms this tree (<code>event</code> is used twice, so it appears twice). It shows
-how the optimizer cuts out subtrees once a <code>where</code> rule is available, a planned rule:</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">histogram2d(rpm_bins, speed_bins)          pandas UDF</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">├── where                                  pandas UDF</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">│   ├── eng_rpm                            raw rows</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">│   └── veh_spd &gt; 0                        ① Spark: condition → Intervals</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">└── veh_spd.where(veh_spd &gt; 0)             ② Spark: filter → SampleSeries</span><br></span></code></pre></div></div>
+kind of subtree, e.g. <code>resample(...)</code>, comparisons such as <code>veh_spd &gt; 0</code>, or a <code>where</code> that
+synchronizes two channels (see <a href="#available-rules" class="">Available rules</a>). All rules share the same
+reads of the channel data (see <a class="" href="/impulse/docs/references/query_engine/query_solvers#spark-pushdown-opt-in">Spark pushdown</a>).</p>
+<p>The example expression forms this tree (<code>event</code> is used twice, so it appears twice):</p>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-background-color:hsl(220, 13%, 18%);--prism-color:hsl(220, 14%, 71%)"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="background-color:hsl(220, 13%, 18%);color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><code class="codeBlockLines_e6Vv"><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">histogram2d(rpm_bins, speed_bins)          pandas UDF</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">├── eng_rpm.where(veh_spd &gt; 0)             ① Spark: where → SampleSeries</span><br></span><span class="token-line" style="color:hsl(220, 14%, 71%);text-shadow:0 1px rgba(0, 0, 0, 0.3)"><span class="token plain">└── veh_spd.where(veh_spd &gt; 0)             ② Spark: where → SampleSeries</span><br></span></code></pre></div></div>
 <p>The optimizer cuts out a subtree when</p>
 <ol>
-<li class=""><strong>a rule matches it.</strong> It takes the largest matching subtree: ② as a whole, not just the event
-inside it.</li>
-<li class=""><strong>it reads a single channel.</strong> <code>eng_rpm.where(veh_spd &gt; 0)</code> and <code>histogram2d</code> combine two
-channels and stay in pandas.</li>
-<li class=""><strong>every use of its channel is cut out.</strong> All three uses of <code>veh_spd</code> lie in ① or ②, so its raw
-rows are no longer needed. <code>eng_rpm</code> is read by pandas directly, so its raw rows are shipped as
-before.</li>
+<li class=""><strong>a rule matches it.</strong> It takes the largest matching subtree: ① and ② as a whole, not just the
+event inside them. <code>histogram2d</code> has no rule and stays in pandas.</li>
+<li class=""><strong>every use of its channels is cut out.</strong> All uses of <code>eng_rpm</code> and <code>veh_spd</code> lie in ① or ②,
+so their raw rows are no longer needed.</li>
 </ol>
-<p>The results of cut-out subtrees are <strong>derived rows</strong> that replace the raw rows of their channel.
-Here, instead of the full <code>veh_spd</code> channel, the UDF receives the event intervals ① (usually a few
-rows) and the samples with <code>veh_spd &gt; 0</code> ②. A channel can ship several derived results like this.</p>
-<p>With the rules available today, nothing in the example is pushed down: ② has no rule, so it
-reads <code>veh_spd</code> raw, and that keeps ① in pandas too (condition 3).</p>
+<p>The results of cut-out subtrees are <strong>derived rows</strong> that replace the raw rows of their channels.
+Here, instead of the full <code>eng_rpm</code> and <code>veh_spd</code> channels, the UDF receives their samples while
+the vehicle moves, ① and ②. A channel can ship several derived results like this.</p>
 <h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="available-rules">Available rules<a href="#available-rules" class="hash-link" aria-label="Direct link to Available rules" title="Direct link to Available rules" translate="no">​</a></h3>
 <p>Today Spark computes <code>resample(...)</code>, comparisons with a number such as <code>veh_spd &gt; 0</code>,
-arithmetic with a number such as <code>veh_spd * 3.6</code>, and <code>debounce</code>, <code>merge_intervals</code> and <code>filter</code>
-of comparisons such as <code>(veh_spd &gt; 0).debounce(1e6)</code>; until a rule covers a subtree, it is evaluated in
+arithmetic with a number such as <code>veh_spd * 3.6</code>, <code>debounce</code>, <code>merge_intervals</code> and <code>filter</code>
+of comparisons such as <code>(veh_spd &gt; 0).debounce(1e6)</code>, and <code>where</code> on a comparison of the same or
+another channel such as <code>eng_rpm.where(veh_spd &gt; 0)</code>; until a rule covers a subtree, it is evaluated in
 stage 5 as before. A map is pushed down only where it adds no rows to what a selection ships to the pandas UDF,
 e.g. not <code>veh_spd * 3.6</code> next to <code>veh_spd &gt; 0</code>. <a class="" href="/impulse/docs/references/query_engine/pushdown_rules">Pushdown Rules</a>
 describes each rule, its limits and the planned rules.</p>
@@ -102,9 +97,8 @@ describes each rule, its limits and the planned rules.</p>
 <li class="">A <code>TimeSeriesCache</code> serves the container&#x27;s channels, its container tags and metrics, and the
 results of pushed-down subtrees.</li>
 <li class="">Each expression is <strong>evaluated bottom-up, except for its pushed-down subtrees</strong>: those arrive as
-finished results from stage 4. In the example, with the planned <code>where</code> rule, the UDF clips the raw <code>eng_rpm</code> rows to the
-precomputed event intervals ① and computes the 2D histogram against the precomputed <code>veh_spd</code>
-samples ②. Every other leaf loads its channel from the cache as a <code>SampleSeries</code> (or
+finished results from stage 4. In the example, the UDF computes the 2D histogram of the
+precomputed samples ① and ②. Every other leaf loads its channel from the cache as a <code>SampleSeries</code> (or
 <code>PointsInTimeSeries</code> for POI channels), multiplied by the conversion factor for aliased
 selectors, and each operation then works on its children&#x27;s results.</li>
 <li class="">Each result is encoded for the output. <code>solve()</code> serializes it into its column: <code>SampleSeries</code>
