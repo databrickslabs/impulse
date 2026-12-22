@@ -594,7 +594,7 @@ def test_query_profile_without_plans(state, complete, final):
     assert bp.profile_is_final(response) is final
 
 
-def _text_plan(query_id, *, chunk=True, udf=False, scans=2):
+def _text_plan(query_id, *, chunk=True, udf=False, scans=2, narrow=0):
     lines = ["*(1) Project [a#1]"]
     if udf:
         lines.append("+- FlatMapGroupsInPandas [a#1], f(a#1)#2, [a#1]")
@@ -602,6 +602,7 @@ def _text_plan(query_id, *, chunk=True, udf=False, scans=2):
         lines.append("+- Exchange hashpartitioning(container_id#1L, _pd_chunk#2L, 200)")
         lines.append("+- ReusedExchange [a#1], Exchange hashpartitioning(_pd_chunk#2L, 200)")
     lines += ["+- FileScan parquet cat.sch.channels[container_id#1L,value#3] Batched"] * scans
+    lines += ["+- FileScan parquet cat.sch.channels[container_id#1L,tstart#4] Batched"] * narrow
     return bp.parse_spark_plan_text(query_id, "\n".join(lines))
 
 
@@ -623,6 +624,28 @@ def test_aggregate_over_solve_and_chunk_queries():
     # Operator counts: max and sum only.
     assert plan_map["solve.max.op.raw.Project"] == 1 and "solve.min.op.raw.Project" not in plan_map
     assert plan_map["plan_failed"] == 0
+
+
+def test_scan_budget_per_pushdown_pass():
+    # Each pass (shuffle of the samples by chunk) may read once in full and once narrowly.
+    plans = [
+        _text_plan("1", scans=1, narrow=1),
+        # Raw channels too: one more full read.
+        _text_plan("2", scans=2, narrow=1),
+        # No pass: every read is beyond the budget.
+        _text_plan("3", chunk=False, scans=1, narrow=1),
+    ]
+    per_query = [bp.facts(p, _CHANNELS) for p in plans]
+    assert [f["pushdown_passes"] for f in per_query] == [1, 1, 0]
+    assert [f["extra_full_scans"] for f in per_query] == [0, 1, 1]
+    assert [f["extra_narrow_scans"] for f in per_query] == [0, 0, 1]
+    _, plan_map = bp.aggregate(plans, _CHANNELS)
+    assert plan_map["chunk.max.extra_full_scans"] == 1
+    assert plan_map["chunk.max.extra_narrow_scans"] == 0
+    assert plan_map["solve.max.extra_narrow_scans"] == 1
+    # Scan widths unknown: no widths, no budget facts.
+    unknown = bp.QueryPlan("4", [bp.Operator(bp.SCAN, table=_CHANNELS)])
+    assert not {"extra_full_scans", "channel_full_scans"} & set(bp.facts(unknown, _CHANNELS))
 
 
 def test_failed_queries_are_counted_but_not_measured():
@@ -707,6 +730,9 @@ def test_facts_agree_with_the_pushdown_tests(
     assert facts["chunk_shuffles"] == sum(bp.CHUNK_KEY in s for s in shuffles(df)) == 1
     assert facts["chunk_reuses"] >= 1
     assert (facts["python_udf_ops"] == 0) == native
+    # One pass, read once in full and once narrowly: within its budget.
+    assert facts["pushdown_passes"] == 1
+    assert (facts["extra_full_scans"], facts["extra_narrow_scans"]) == (0, 0)
 
 
 def test_facts_without_pushdown(spark: SparkSession, key_value_store_db):
@@ -719,3 +745,4 @@ def test_facts_without_pushdown(spark: SparkSession, key_value_store_db):
     facts = bp.facts(plan, "channels")
     assert facts["channel_scans"] == len(channel_data_scans(df)) >= 1
     assert facts["chunk_shuffles"] == 0 and facts["python_udf_ops"] >= 1
+    assert facts["pushdown_passes"] == 0 and facts["extra_narrow_scans"] == 0

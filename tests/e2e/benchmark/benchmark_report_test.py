@@ -1,5 +1,5 @@
 # pylint: disable=missing-function-docstring
-"""The benchmark's pandas references: which run, and what pushdown scenarios compare with."""
+"""The benchmark's pandas references, plan invariants and scenario versions."""
 
 import os
 import sys
@@ -71,3 +71,20 @@ def test_pair_invariants():
     pair = {"plan_incomplete": 0.0, "solve.sum.container_shuffle_rows": 2.0}
     assert br.broken_pair_invariants(pushdown, pair) == []
     assert br.broken_pair_invariants(pair, pushdown)
+
+
+def test_every_pushdown_scenario_has_a_scan_budget():
+    budget = {"solve.max.extra_full_scans", "solve.max.extra_narrow_scans"}
+    for compute, scenarios in br.PLAN_INVARIANTS.items():
+        assert set(scenarios) == set(br.PUSHDOWN_PAIRS), compute
+        for invariants in scenarios.values():
+            assert budget <= {i.key for i in invariants}
+
+
+def test_scenario_versions():
+    assert set(br.SCENARIO_VERSIONS) <= set(br.SCENARIOS)
+    assert all(isinstance(v, int) and v >= 1 for v in br.SCENARIO_VERSIONS.values())
+    # Scenarios without an entry are at version 0, as rows from before the column.
+    unlisted = set(br.SCENARIOS) - set(br.SCENARIO_VERSIONS)
+    assert all(br.scenario_version(s) == 0 for s in unlisted)
+    assert all(br.scenario_version(s) == v for s, v in br.SCENARIO_VERSIONS.items())
