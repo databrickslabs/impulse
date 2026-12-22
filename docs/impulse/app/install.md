@@ -110,3 +110,8 @@ app installed from the UI, open the menu next to **Deploy** on the app's page, c
 using a different source**, and deploy the new tag from Git with the source code path
 `apps/adhoc-reporting`. Reports are stored in each user's workspace folder and keep working; each
 report job uses the Impulse version pinned by the deployed app.
+
+For an app installed from the UI, also check the release notes for changed user authorization
+scopes and update them under **Edit** > **Configure**. For example, an upgrade to model services
+needs `ai-gateway` and no longer `model-serving`. The CLI deploy applies the scopes from
+`databricks.yml`.

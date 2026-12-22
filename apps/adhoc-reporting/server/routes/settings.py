@@ -36,7 +36,10 @@ def put_settings(body: Preferences, user: User = Depends(current_user)) -> dict:
         except DatabricksError as e:
             raise ApiError(400, "invalid_warehouse", f"SQL warehouse {body.warehouse_id} is not available to you: {_message(e)}") from None
     if body.serving_endpoint and body.serving_endpoint not in models.listed(user.client):
-        raise ApiError(400, "invalid_model", f"Model {body.serving_endpoint} is not available to you")
+        if body.serving_endpoint != preferences.get(user).serving_endpoint:
+            raise ApiError(400, "invalid_model", f"Model {body.serving_endpoint} is not available to you")
+        # A saved model the user can no longer query: reset it instead of blocking other changes.
+        body = body.model_copy(update={"serving_endpoint": ""})
     preferences.save(user, body)
     return _state(user)
 

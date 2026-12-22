@@ -245,3 +245,12 @@ def test_pick_model_sees_a_new_grant_at_once():
     user.client.api_client.services.append("system.ai.gpt-5-5")
     preferences.save(user, Preferences(serving_endpoint="system.ai.gpt-5-5"))
     assert loop.pick_model(user) == "system.ai.gpt-5-5"
+
+
+def test_put_resets_a_saved_model_that_is_gone(frozen):
+    frozen(warehouse_id="app-warehouse")
+    user = User(EMAIL, client(warehouses=[warehouse("w1", "Shared")], services=["system.ai.claude-sonnet-5"]), obo=True)
+    preferences.save(user, Preferences(serving_endpoint="databricks-claude-sonnet-5"))
+    saved = api(user).put("/api/settings", json={"warehouse_id": "w1", "serving_endpoint": "databricks-claude-sonnet-5"})
+    assert saved.status_code == 200
+    assert preferences.get(user) == Preferences(warehouse_id="w1")
