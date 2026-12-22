@@ -50,6 +50,16 @@ COMPARISONS = {
     "eq": operator.eq,
     "ne": operator.ne,
 }
+#: The parameter names of the comparisons, by operator function.
+COMPARISON_NAMES = {fn: name for name, fn in COMPARISONS.items()}
+#: The arithmetic operations by parameter name, and their names by operator function.
+ARITHMETIC = {
+    "add": operator.add,
+    "sub": operator.sub,
+    "mul": operator.mul,
+    "div": operator.truediv,
+}
+ARITHMETIC_NAMES = {fn: name for name, fn in ARITHMETIC.items()}
 
 
 def compared(op: str, value: Column, other: Column, missing: Column) -> Column:
@@ -87,17 +97,18 @@ def equal(a: Column, b: Column) -> Column:
     return numpy_compared(a == b, a, b)
 
 
-def merge_columns(ctx: RowsContext) -> dict[str, Column]:
+def merge_columns(ctx: RowsContext, previous_end: Column | None = None) -> dict[str, Column]:
     """The finishing columns merging a series' intervals as ``merge_overlaps`` does.
 
-    A row starts a merged interval if it starts after the previous row's ``tend``; a trailing
-    zero-duration row ending with the previous one stays apart.  With :func:`run_keep` and
-    :func:`run_row` as the keep and row hooks.
+    A row starts a merged interval if it starts after *previous_end*, by default the previous
+    row's ``tend``; a trailing zero-duration row ending there stays apart.  With
+    :func:`run_keep` and :func:`run_row` as the keep and row hooks.
     """
+    previous_end = ctx.prev.tend if previous_end is None else previous_end
     starts = ctx.col("starts")
-    trailing_point = ctx.is_last & equal(ctx.tstart, ctx.tend) & equal(ctx.prev.tend, ctx.tend)
+    trailing_point = ctx.is_last & equal(ctx.tstart, ctx.tend) & equal(previous_end, ctx.tend)
     return {
-        "starts": ctx.is_first | ~at_most(ctx.tstart, ctx.prev.tend) | trailing_point,
+        "starts": ctx.is_first | ~at_most(ctx.tstart, previous_end) | trailing_point,
         "start": run_start(ctx, starts),
         "ends": run_ends(ctx, starts),
     }

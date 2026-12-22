@@ -37,7 +37,7 @@ from .contract import Phase, Shape
 from .pushdown import RAW_VARIANT, VARIANTS_COL, Pushdown
 from .rules.condition import ConditionPushdownRule
 from .rules.map import MapPushdownRule
-from .rules.sync import RawInputRule
+from .rules.sync import RawInputRule, SyncRule
 
 #: Column of the variants frame: what a channel feeds, one code per (group, node, role, leaf).
 FEEDS_COL = "__impulse_sync_feeds"
@@ -45,6 +45,8 @@ FEEDS_COL = "__impulse_sync_feeds"
 #: rather than a struct, so the variants frame stays in Photon.
 _FEED_BITS = {"group": 16, "node": 20, "role": 4, "leaf": 20}
 _FEED_SHIFTS = {"group": 44, "node": 24, "role": 20, "leaf": 0}
+#: The most leaves of a tree: its roles fit the role field of a feed code.
+MAX_LEAVES = 1 << _FEED_BITS["role"]
 _NO_FEEDS = T.ArrayType(T.LongType())
 
 
@@ -143,13 +145,16 @@ def nested_links(pushdown: Pushdown) -> tuple[Pushdown, tuple[Pushdown, ...]] | 
     """The sync node and the scalar maps above it, if *pushdown* joins its parent's tree.
 
     That is a sync node computed in the pass alone (a ``SYNC`` phase only), and scalar maps on
-    its values that do not convert them.
+    its values that do not convert them.  Its rule must not keep segments by ``holds`` nor ship
+    its inputs: the pass does both only at a tree's root.
     """
     links = pushdown.links
     if links is None or pushdown.chain is not None:
         return None
     node, *maps = links
     if not node.rule.sync or node.contract.phases != (Phase.SYNC,):
+        return None
+    if node.rule.ships_inputs or type(node.rule).holds is not SyncRule.holds:
         return None
     if not all(isinstance(link.rule, MapPushdownRule) and not link.converts for link in maps):
         return None
@@ -160,7 +165,7 @@ def build_tree(base: Pushdown) -> tuple[Tree, tuple[Pushdown, ...]] | None:
     """The tree of the sync node *base* and its leaves by role, or ``None`` if the pass can't.
 
     Each operand is a leaf (:func:`leaf_links`) or a nested sync node (:func:`nested_links`);
-    the leaves get their roles depth first, in operand order.
+    the leaves get their roles depth first, in operand order, at most :data:`MAX_LEAVES`.
     """
     roles: list[Pushdown] = []
 
@@ -183,7 +188,16 @@ def build_tree(base: Pushdown) -> tuple[Tree, tuple[Pushdown, ...]] | None:
         return Tree(node, *operands, steps=steps)
 
     tree = walk(base, ())
-    return None if tree is None else (tree, tuple(roles))
+    if tree is None or len(roles) > MAX_LEAVES:
+        return None
+    return tree, tuple(roles)
+
+
+def tree_roles(tree: Tree | int) -> list[int]:
+    """The roles of *tree*'s leaves, in order."""
+    if isinstance(tree, int):
+        return [tree]
+    return [*tree_roles(tree.left), *tree_roles(tree.right)]
 
 
 def tree_nodes(tree: Tree | int) -> list[Pushdown]:

@@ -16,7 +16,7 @@ from impulse_query_engine.analyze.metadata.time_series_expression import (
 from ..context import RowsContext, Sample, SeriesContext, StepContext
 from ..contract import LinkContract, Phase, Shape
 from ._common import (
-    COMPARISONS,
+    COMPARISON_NAMES,
     at_most,
     compared,
     greater,
@@ -34,7 +34,6 @@ from ..pushdown import (
 )
 
 _OP, _THRESHOLD, _ALIAS = "op", "threshold", "alias"
-_OP_NAMES = {fn: name for name, fn in COMPARISONS.items()}
 #: ``scalar op x`` as the same comparison with the series first.
 _FLIPPED = {"gt": "lt", "ge": "le", "lt": "gt", "le": "ge", "eq": "eq", "ne": "ne"}
 
@@ -192,7 +191,7 @@ def _comparison(node: TimeSeriesExpression) -> tuple[TimeSeriesExpression, str, 
 
     A scalar first (``500 < rpm``) is flipped to the series first.
     """
-    operands = series_and_scalar(node, _OP_NAMES)
+    operands = series_and_scalar(node, COMPARISON_NAMES)
     if operands is None:
         return None
     series, op, threshold, scalar_first = operands

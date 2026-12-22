@@ -2,7 +2,10 @@
 """``&``, ``|``, arithmetic and comparisons of two series, and nested sync trees: planning, the
 sync pass's semantics on pinned data, and solves."""
 
+import functools
 import math
+import operator
+from types import SimpleNamespace
 
 import numpy as np
 import pyspark.sql.functions as F
@@ -15,10 +18,21 @@ from impulse_query_engine.analyze.query.optimizer import (
     PRESENCE_VARIANT,
     RAW_VARIANT,
     VARIANT_COL,
+    ConditionPushdownRule,
+    IntervalAndPushdownRule,
     QueryOptimizer,
+    WherePushdownRule,
 )
 from impulse_query_engine.analyze.query.optimizer.rules.sync import _ieee_div
-from impulse_query_engine.analyze.query.optimizer.sync import Tree, build_tree, computes
+from impulse_query_engine.analyze.query.optimizer.sync import (
+    MAX_LEAVES,
+    Tree,
+    build_tree,
+    computes,
+    feed_code,
+)
+from impulse_query_engine.analyze.query.optimizer.sync_pass import SyncPass
+from impulse_query_engine.analyze.query.solvers.solver_config import SolverConfig
 from tests.conftest import spark
 from tests.impulse_query_engine.unit.analyze.query.optimizer import sync_parity
 from tests.impulse_query_engine.unit.analyze.query.optimizer.sync_test import (
@@ -28,6 +42,7 @@ from tests.impulse_query_engine.unit.analyze.query.optimizer.sync_test import (
     W,
     X,
     Y,
+    _ch,
     _plan,
     sample_shuffles,
     shuffle_partitions,
@@ -55,6 +70,15 @@ from tests.impulse_query_engine.unit.analyze.query.solvers.default_solver_pushdo
 
 def _described(plan) -> list[str]:
     return [p.describe() for p in plan.pushdowns_by_variant.values()]
+
+
+class _HoldingAnd(IntervalAndPushdownRule):
+    """An ``&`` that keeps segments by ``holds``, which the pass applies at a tree's root only."""
+
+    name = "holding_and"
+
+    def holds(self, pushdown, left, right):
+        return F.lit(True)
 
 
 class TestPlanning:
@@ -139,6 +163,27 @@ class TestPlanning:
         described = _described(plan)
         assert len(described) == len(pushed), described
         assert all(any(d.startswith(p) for d in described) for p in pushed), described
+
+    def test_trees_of_more_than_16_leaves_stay_in_pandas(self):
+        # A feed code holds a leaf's role in 4 bits: of a sum of 17 channels, the sum of the
+        # first 16 is pushed and the last + runs in pandas.
+        xs = [_ch(f"c{i}") for i in range(MAX_LEAVES + 1)]
+        sixteen = functools.reduce(operator.add, xs[:MAX_LEAVES])
+        seventeen = sixteen + xs[MAX_LEAVES]
+        plan = _plan(seventeen)
+        assert plan.variant_of(seventeen) is None
+        assert plan.variant_of(sixteen) is not None
+        assert plan.raw_selector_ids == {xs[MAX_LEAVES].selector_id}
+        # Every feed fits its code.
+        assert all(feed_code(*f) >= 0 for fs in plan.sync_layout.feeds.values() for f in fs)
+
+    def test_only_a_root_keeps_segments_by_holds(self):
+        # A node with holds does not nest: the where stays in pandas, the & is its own tree.
+        rules = [ConditionPushdownRule(), WherePushdownRule(), _HoldingAnd()]
+        expr = X.where((V > 1) & (Y > 2))
+        plan = QueryOptimizer(rules).optimize([expr], _DOUBLE)
+        assert plan.variant_of(expr) is None
+        assert [d.split("(")[0] for d in _described(plan)] == ["holding_and"]
 
     def test_scalars_stay_maps(self):
         plan = _plan(X + 2, 2 * X, X / 4)
@@ -245,6 +290,37 @@ class TestSemantics:
         assert all(math.isnan(e) for _, e, _ in expected + got)
         exact = [(b * c) + a, b * c, a + b, a + c]
         assert sync_parity.compare(spark, data, exact, T.DoubleType(), 1000).mismatches == []
+
+    def test_a_union_ships_a_nested_input_once(self, spark: SparkSession):
+        # (a > 0) | ((b > 0) & (c > 0)) with all runs starting at 5: the & emits at its own
+        # leaves' rows only, not again at the row of a's run.
+        data = {(1, "a"): _intervals((5, 6)), (1, "b"): _intervals((5, 10))}
+        data[(1, "c")] = _intervals((5, 8))
+        expr = (self.a > 0) | ((self.b > 0) & (sync_parity.sel("c") > 0))
+        shipped = sync_parity.ship(spark, data, [expr], T.DoubleType(), 1000)
+        _, vid = shipped.plan.variant_of(expr)
+        rows = shipped.shipped.where(F.col(VARIANT_COL) == vid).collect()
+        assert sorted((r["tstart"], r["tend"]) for r in rows) == [(5.0, 6.0), (5.0, 8.0)]
+        assert _finished(spark, data, expr, 1000) == [(5.0, 8.0)]
+
+    def test_run_columns_without_comparison_leaves_match_the_run_windows(
+        self, spark: SparkSession
+    ):
+        # Without comparison leaves, the pass adds the run columns as constants: the same names
+        # and types as the run windows, which the summary and the elements read.
+        df = spark.createDataFrame(
+            [(1, 1, 0, 1, 1, 0.0, 1.0, True)],
+            "container_id long, _ps_group int, _ps_chunk long, channel_id long, _ps_leaf int,"
+            " _ps_ts double, _ps_te double, _ps_sel boolean",
+        )
+
+        def added(any_runs: bool) -> dict:
+            sync_pass = SyncPass(SimpleNamespace(any_runs=any_runs), SolverConfig(), 10)
+            out = sync_pass._runs(df)
+            return {f.name: f.dataType for f in out.schema.fields if f.name not in df.columns}
+
+        assert added(False) == added(True)
+        assert len(added(True)) > 0
 
     def test_division_follows_numpy(self, spark: SparkSession):
         values = [0.0, -0.0, 1.0, -2.5, math.inf, -math.inf, math.nan, None]

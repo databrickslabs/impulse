@@ -20,19 +20,16 @@ from ..context import RowsContext, SeriesContext, nan_to_null
 from ..contract import LinkContract, Phase, Shape
 from ..pushdown import Operand, Pushdown, PushdownContext, PushdownRule
 from ._common import (
-    COMPARISONS,
+    ARITHMETIC,
+    ARITHMETIC_NAMES,
+    COMPARISON_NAMES,
     at_most,
     compared,
     empty,
-    equal,
     merge_columns,
-    run_ends,
     run_keep,
     run_row,
-    run_start,
 )
-from .map import _OP_NAMES as _ARITHMETIC_NAMES
-from .map import _OPS as _ARITHMETIC
 
 _ALIAS = "alias"
 _RAW_CONTRACT = LinkContract((Phase.ROW,), keeps_order=True, keeps_row_count=True)
@@ -230,17 +227,14 @@ class IntervalOrPushdownRule(SyncRule):
         return None if inputs is None else self._node(inputs)
 
     def finish_columns(self, ctx: RowsContext) -> Mapping[str, Column]:
+        # The largest earlier end, NaN ignored, takes the place of the previous row's end.
         reach_before = F.max(nan_to_null(ctx.tend)).over(
             ctx.series.rowsBetween(Window.unboundedPreceding, -1)
         )
-        starts = ctx.col("starts")
-        trailing_point = ctx.is_last & equal(ctx.tstart, ctx.tend) & equal(reach_before, ctx.tend)
         return {
-            "starts": ctx.is_first | ~at_most(ctx.tstart, reach_before) | trailing_point,
-            "start": run_start(ctx, starts),
-            "ends": run_ends(ctx, starts),
-            # The largest end so far, NaN ignored: earlier intervals end before the run starts.
-            "reach": F.max(nan_to_null(ctx.tend)).over(ctx.running),
+            **merge_columns(ctx, previous_end=reach_before),
+            # The largest end so far: earlier intervals end before the run starts.
+            "reach": F.greatest(reach_before, nan_to_null(ctx.tend)),
         }
 
     def finish_keep(self, ctx: RowsContext) -> Column:
@@ -287,7 +281,7 @@ class SeriesArithmeticPushdownRule(SyncRule):
     name = "series_arithmetic"
 
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
-        op = _ARITHMETIC_NAMES.get(_operator(node))
+        op = ARITHMETIC_NAMES.get(_operator(node))
         if op is None:
             return None
         inputs = self._inputs(node, operand)
@@ -297,10 +291,7 @@ class SeriesArithmeticPushdownRule(SyncRule):
         op = dict(pushdown.params)["op"]
         if op == "div":
             return _ieee_div(left, right)
-        return _ARITHMETIC[op](left, right)
-
-
-_COMPARISON_NAMES = {fn: name for name, fn in COMPARISONS.items()}
+        return ARITHMETIC[op](left, right)
 
 
 class SeriesComparisonPushdownRule(SyncRule):
@@ -317,7 +308,7 @@ class SeriesComparisonPushdownRule(SyncRule):
     finishing = True
 
     def match(self, node: TimeSeriesExpression, operand: Operand) -> Pushdown | None:
-        op = _COMPARISON_NAMES.get(_operator(node))
+        op = COMPARISON_NAMES.get(_operator(node))
         if op is None:
             return None
         inputs = self._inputs(node, operand)

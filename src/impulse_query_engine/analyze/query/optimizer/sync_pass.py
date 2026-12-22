@@ -59,7 +59,16 @@ from .pipeline import _opaque_join, _stepped_rows, chunk_stage
 from .pushdown import FACTOR_COL, PRESENCE_VARIANT, VARIANT_COL, Pushdown
 from .rules.condition import ConditionPushdownRule
 from .rules.map import MapPushdownRule
-from .sync import FEEDS_COL, SyncLayout, Tree, build_tree, feed_field, leaf_links, steps_above
+from .sync import (
+    FEEDS_COL,
+    SyncLayout,
+    Tree,
+    build_tree,
+    feed_field,
+    leaf_links,
+    steps_above,
+    tree_roles,
+)
 
 #: The in-chunk run columns of :meth:`SyncPass._runs`, as constants when no leaf runs.
 _NO_RUNS = {
@@ -601,13 +610,22 @@ class SyncPass:
             )
             return s["valid"], s["ts"], s["te"], s["value"], s["pt"]
 
+        def own_rows(tree: Tree | int) -> Column:
+            """:func:`emitted` of *tree* at the rows of its own leaves."""
+            if isinstance(tree, int):
+                return emitted(tree)
+            mine = F.col(_ROLE).isin(*tree_roles(tree))
+            return F.when(mine, emitted(tree)).otherwise(_none())
+
         def emitted(tree: Tree | int) -> Column:
             """The elements a row emits for *tree*: its segment if the row starts it; for a
             node that ships its inputs, theirs."""
             if isinstance(tree, int):
                 return F.when(F.col(_ROLE) == tree, F.array(_out(own))).otherwise(_none())
             if tree.pushdown.rule.ships_inputs:
-                return F.concat(emitted(tree.left), emitted(tree.right))
+                # Each input emits at its own leaves' rows only: a nested input's segment starts
+                # at one of them, and the other input's rows would emit it again.
+                return F.concat(*[own_rows(child) for child in (tree.left, tree.right)])
             valid, ts, te, value, _ = fold(tree, root=True)
             segment = F.struct(ts.alias("ts"), te.alias("te"), value.alias("value"))
             return F.when(valid & _eq(ts, own["ts"]), F.array(_out(segment))).otherwise(_none())
