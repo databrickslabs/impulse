@@ -142,6 +142,43 @@ def test_pick_model_prefers_the_users_choice():
     assert loop.pick_model(user) == "my-model"
 
 
+FREE_EDITION = [
+    endpoint("databricks-llama-4-maverick"),
+    endpoint("databricks-gpt-oss-20b"),
+    endpoint("databricks-gemma-3-12b"),
+    endpoint("databricks-qwen3-embedding-0-6b", task="llm/v1/embeddings"),
+    endpoint("databricks-meta-llama-3-3-70b-instruct"),
+    endpoint("databricks-gpt-oss-120b"),
+]
+
+
+def test_default_model_falls_back_when_only_open_models_are_served():
+    user = User(EMAIL, client(endpoints=FREE_EDITION), obo=True)
+    assert loop.default_model(user) == "databricks-gpt-oss-120b"
+    assert loop.pick_model(user) == "databricks-gpt-oss-120b"
+
+
+def test_default_model_prefers_claude_over_fallbacks():
+    user = User(EMAIL, client(endpoints=[*FREE_EDITION, endpoint("databricks-claude-sonnet-4-5")]), obo=True)
+    assert loop.default_model(user) == "databricks-claude-sonnet-4-5"
+
+
+@pytest.mark.parametrize("other", ["databricks-claude-opus-5-5", "databricks-gemini-3-5-flash", "my-custom-chat"])
+def test_no_fallback_while_another_model_is_served(other):
+    user = User(EMAIL, client(endpoints=[*FREE_EDITION, endpoint(other)]), obo=True)
+    assert loop.default_model(user) is None
+
+
+def test_fallback_ignores_models_that_are_not_ready():
+    user = User(EMAIL, client(endpoints=[*FREE_EDITION, endpoint("databricks-claude-opus-5-5", ready=False)]), obo=True)
+    assert loop.default_model(user) == "databricks-gpt-oss-120b"
+
+
+def test_no_fallback_when_endpoints_cannot_be_listed():
+    user = User(EMAIL, client(endpoints=FREE_EDITION, fail_endpoints=True), obo=True)
+    assert loop.default_model(user) is None
+
+
 def test_pick_model_without_any_endpoint():
     user = User(EMAIL, client(), obo=True)
     assert loop.default_model(user) is None

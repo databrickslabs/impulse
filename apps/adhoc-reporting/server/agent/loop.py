@@ -32,6 +32,17 @@ PREFERRED = (
     "databricks-gpt-5-5",
     "databricks-gpt-5",
 )
+# Last resort for workspaces that serve nothing but open models, e.g. Databricks Free Edition. Each one
+# returns well-formed tool calls. Not listed on purpose: databricks-gpt-oss-20b (garbles tool names) and
+# databricks-llama-4-maverick (listed as ready but rejects calls as deprecated).
+FALLBACK = (
+    "databricks-gpt-oss-120b",
+    "databricks-qwen3-next-80b-a3b-instruct",
+    "databricks-qwen35-122b-a10b",
+    "databricks-meta-llama-3-3-70b-instruct",
+)
+OPEN_MODELS = ("databricks-gpt-oss-", "databricks-qwen", "databricks-meta-llama-", "databricks-llama-", "databricks-gemma-")
+CHAT_TASK = "llm/v1/chat"
 LABELS = {
     "list_reports": "Listing reports",
     "create_report": "Creating report",
@@ -121,22 +132,41 @@ def clear_history(user: User, report: str | None) -> None:
         pass
 
 
+def _ready(endpoint) -> bool:
+    return bool(endpoint.state and endpoint.state.ready == EndpointStateReady.READY)
+
+
+def _first_ready(user: User, names: tuple[str, ...]) -> str | None:
+    for name in names:
+        try:
+            if _ready(user.client.serving_endpoints.get(name)):
+                return name
+        except DatabricksError:
+            continue
+    return None
+
+
+def _only_open_models(user: User) -> bool:
+    try:
+        chat = [e.name for e in user.client.serving_endpoints.list() if e.name and e.task == CHAT_TASK and _ready(e)]
+    except DatabricksError:
+        return False
+    return all(name.startswith(OPEN_MODELS) for name in chat)
+
+
 def default_model(user: User) -> str | None:
     now = time.monotonic()
     with _lock:
         hit = _models.get(user.email)
     if hit and now - hit[0] < MODEL_TTL:
         return hit[1]
-    for name in PREFERRED:
-        try:
-            endpoint = user.client.serving_endpoints.get(name)
-        except DatabricksError:
-            continue
-        if endpoint.state and endpoint.state.ready == EndpointStateReady.READY:
-            with _lock:
-                _models[user.email] = (now, name)
-            return name
-    return None
+    name = _first_ready(user, PREFERRED)
+    if not name and _only_open_models(user):
+        name = _first_ready(user, FALLBACK)
+    if name:
+        with _lock:
+            _models[user.email] = (now, name)
+    return name
 
 
 def pick_model(user: User) -> str:
