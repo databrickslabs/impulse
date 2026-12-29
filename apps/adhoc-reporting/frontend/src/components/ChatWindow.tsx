@@ -1,5 +1,5 @@
 import { ArrowUp, Check, Maximize2, MessageSquare, Minimize2, PanelRight, PanelRightClose, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api";
 import { reportHref } from "../hooks";
 import { bridge } from "../report";
@@ -120,6 +120,31 @@ export function ChatWindow({ report }: { report: string | null }) {
   useEffect(() => {
     if (state.mode !== "closed") input.current?.focus();
   }, [state.mode]);
+
+  // Grow the message box with its text; it scrolls only once it reaches its CSS max-height.
+  const fit = useCallback(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const height = el.scrollHeight + el.offsetHeight - el.clientHeight;
+    el.style.height = `${height}px`;
+    el.style.overflowY = height > parseFloat(getComputedStyle(el).maxHeight) ? "auto" : "hidden";
+  }, []);
+
+  useLayoutEffect(fit, [fit, draft, state.mode]);
+
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fit();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fit, state.mode]);
 
   const apply = (event: ChatEvent) => {
     if (event.type === "text") setBubbles((b) => withAssistant(b, (m) => ({ ...m, text: m.text ? `${m.text}\n\n${event.text}` : event.text })));
