@@ -670,13 +670,15 @@ h2 {
   gap: 8px;
   padding: 10px;
   border-top: 1px solid var(--border);
+  align-items: flex-end;
 }
 
 .chat-compose textarea {
   flex: 1;
   resize: none;
   min-height: 38px;
-  max-height: 140px;
+  max-height: min(220px, 40vh);
+  overflow-y: hidden;
   padding: 9px 10px;
   background: var(--bg);
   border: 1px solid var(--border-strong);
